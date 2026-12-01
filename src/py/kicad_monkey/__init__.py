@@ -337,6 +337,7 @@ __all__ = [
     "WksPoint",
     # OOP element classes (lazy loaded)
     "Footprint",
+    "FootprintTransform",
     "Pad",
     "FpText",
     "FpTextBox",
@@ -873,6 +874,7 @@ _LAZY_EXPORT_MODULES: dict[str, str] = {
     'WksCorner': 'kicad_wks_primitives',
     'WksPoint': 'kicad_wks_primitives',
     'Footprint': 'kicad_pcb_footprint',
+    'FootprintTransform': 'kicad_footprint_transform',
     'Pad': 'kicad_pad',
     'FpText': 'kicad_fp_text',
     'FpTextBox': 'kicad_fp_text_box',

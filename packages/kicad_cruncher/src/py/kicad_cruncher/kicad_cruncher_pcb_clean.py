@@ -817,6 +817,7 @@ def _apply_single_footprint_graphic_removals(
     config: dict[str, object],
     tally: _SelectionTally,
 ) -> None:
+    removed_uuids: set[str] = set()
     for collection_name, item_type in _FOOTPRINT_GRAPHIC_COLLECTIONS:
         collection = getattr(footprint, collection_name, None)
         if not isinstance(collection, list):
@@ -826,8 +827,21 @@ def _apply_single_footprint_graphic_removals(
                 _item_layer(item), config
             ):
                 continue
+            uid = str(getattr(item, "uuid", "") or "")
+            if uid:
+                removed_uuids.add(uid)
             collection.remove(item)
             tally.add_candidate(item_type=item_type, layer=_item_layer(item))
+    if removed_uuids and getattr(footprint, "groups", None):
+        kept_groups = []
+        for grp in footprint.groups:
+            members = getattr(grp, "members", None)
+            if isinstance(members, list):
+                grp.members = [m for m in members if str(m) not in removed_uuids]
+                if not grp.members and str(getattr(grp, "name", "") or "").startswith("Virtual_"):
+                    continue
+            kept_groups.append(grp)
+        footprint.groups = kept_groups
 
 
 def _apply_footprint_graphic_removals(
@@ -939,6 +953,13 @@ def _board_cleanup_operations(
         return []
 
     pcb = KiCadPcb(resolved_path)
+    return pcb_clean_operations_on_board(pcb, config)
+
+
+def pcb_clean_operations_on_board(
+    pcb: KiCadPcb, config: dict[str, object],
+) -> list[dict[str, object]]:
+    """Plan the exact cleanup operations for an in-memory board."""
     targets = _section(config, "targets")
     operations: list[dict[str, object]] = []
     if _bool_value(targets, "user_layers", True):

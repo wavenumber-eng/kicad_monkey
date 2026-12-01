@@ -12,10 +12,13 @@
 
 from __future__ import annotations
 
+import fnmatch
 import math
+import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 from msgspec import UNSET
@@ -61,6 +64,7 @@ from ._types import (
     VirtualLayerResult,
 )
 from ._visibility import (
+    _raw_parameter_value,
     is_component_fitted_for_assembly,
     lookup_designator_override,
     resolve_assembly_outline_detail,
@@ -1103,6 +1107,105 @@ def _build_component_outline_strokes(
     return c_strokes, c_points
 
 
+_EXCLUDE_SPLIT_RE = re.compile(r"[,;]+")
+
+
+def _normalize_model_pattern(raw: str) -> str:
+    return raw.strip().replace("\\", "/").casefold()
+
+
+def _effective_excluded_model_patterns(
+    component: FabComponent,
+    options: VirtualLayerOptions,
+) -> tuple[str, ...]:
+    """Resolve effective 3D model HLR exclusion patterns for ``component``.
+
+    Precedence:
+    1. Per-component ``options.assembly_outlines.overrides[ref].exclude_models``
+       when not ``None`` (passing ``()`` clears global exclusions for that part).
+    2. Union of global ``options.assembly_outlines.exclude_models`` and any
+       comma/semicolon-separated patterns in the component/footprint property
+       named by ``exclude_models_parameter`` (default ``ASSEMBLY_HLR_EXCLUDE_MODELS``).
+    """
+    ao_cfg = options.assembly_outlines
+    override = lookup_designator_override(ao_cfg.overrides, component)
+    if override is not None and override.exclude_models is not None:
+        return tuple(
+            p
+            for p in (_normalize_model_pattern(tok) for tok in override.exclude_models)
+            if p
+        )
+    patterns: list[str] = []
+    seen: set[str] = set()
+    for tok in ao_cfg.exclude_models:
+        pat = _normalize_model_pattern(tok)
+        if pat and pat not in seen:
+            seen.add(pat)
+            patterns.append(pat)
+    raw_prop = _raw_parameter_value(component, ao_cfg.exclude_models_parameter)
+    if raw_prop:
+        for tok in _EXCLUDE_SPLIT_RE.split(raw_prop):
+            pat = _normalize_model_pattern(tok)
+            if pat and pat not in seen:
+                seen.add(pat)
+                patterns.append(pat)
+    return tuple(patterns)
+
+
+def _body_matches_exclude_patterns(
+    body: FabBody,
+    patterns: tuple[str, ...],
+    view: FabView,
+    models_by_id: Mapping[str, FabModel],
+) -> bool:
+    """Return True if ``body`` should be skipped for assembly HLR projection."""
+    raw_opacity = getattr(body, "opacity", None)
+    if not isinstance(raw_opacity, type(UNSET)) and raw_opacity is not None:
+        if float(raw_opacity) <= 0.0:
+            return True
+    if not patterns:
+        return False
+
+    candidates: set[str] = set()
+    if isinstance(body.model_name, str) and body.model_name.strip():
+        mname = _normalize_model_pattern(body.model_name)
+        candidates.add(mname)
+        candidates.add(Path(mname).stem)
+    if isinstance(body.model, str) and body.model in models_by_id:
+        fm_name = models_by_id[body.model].name
+        if isinstance(fm_name, str) and fm_name.strip():
+            norm_fm = _normalize_model_pattern(fm_name)
+            candidates.add(norm_fm)
+            candidates.add(Path(norm_fm).stem)
+    path_lookup = getattr(view, "body_model_path", None)
+    if callable(path_lookup) and isinstance(body.id, str):
+        raw_path = path_lookup(body.id)
+        if isinstance(raw_path, str) and raw_path.strip():
+            norm_path = _normalize_model_pattern(raw_path)
+            candidates.add(norm_path)
+            if norm_path.startswith("kicad-embed://"):
+                bare = norm_path.removeprefix("kicad-embed://")
+                candidates.add(bare)
+                candidates.add(Path(bare).name)
+                candidates.add(Path(bare).stem)
+            else:
+                candidates.add(Path(norm_path).name)
+                candidates.add(Path(norm_path).stem)
+    if isinstance(body.id, str) and ":" in body.id:
+        idx_tok = body.id.rsplit(":", 1)[-1].strip()
+        if idx_tok.isdigit():
+            candidates.add(f"#{idx_tok}")
+
+    for pat in patterns:
+        has_glob = any(ch in pat for ch in ("*", "?", "["))
+        if has_glob:
+            if any(fnmatch.fnmatchcase(cand, pat) for cand in candidates):
+                return True
+        elif pat in candidates:
+            return True
+    return False
+
+
 def _collect_side_outlines(
     view: FabView,
     side: Side,
@@ -1145,7 +1248,10 @@ def _collect_side_outlines(
     comp_details: dict[str, AssemblyOutlineDetail] = {
         c.id: _effective_outline_detail(c, options) for c in comps
     }
-    visible_sig = tuple((c.id, comp_details[c.id]) for c in comps)
+    comp_excludes: dict[str, tuple[str, ...]] = {
+        c.id: _effective_excluded_model_patterns(c, options) for c in comps
+    }
+    visible_sig = tuple((c.id, comp_details[c.id], comp_excludes[c.id]) for c in comps)
     cache_key = (
         f"_virtual_assembly_outlines:{side}",
         options.dnp_mode,
@@ -1166,6 +1272,10 @@ def _collect_side_outlines(
         )
 
     comp_by_id = {c.id: c for c in comps}
+    models_by_id = {m.id: m for m in view.models()}
+    global_excludes = tuple(
+        p for p in (_normalize_model_pattern(tok) for tok in ao_cfg.exclude_models) if p
+    )
     pad_fallbacks = _pad_fallbacks_by_component(view, side)
     bodies_by_comp: dict[str | None, list[FabBody]] = {}
     for body in view.bodies():
@@ -1173,6 +1283,9 @@ def _collect_side_outlines(
             continue
         owner_id = body.component if isinstance(body.component, str) else None
         if owner_id is not None and owner_id not in comp_by_id:
+            continue
+        excludes = comp_excludes[owner_id] if owner_id is not None else global_excludes
+        if _body_matches_exclude_patterns(body, excludes, view, models_by_id):
             continue
         bodies_by_comp.setdefault(owner_id, []).append(body)
 

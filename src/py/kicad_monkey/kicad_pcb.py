@@ -121,6 +121,7 @@ from .kicad_pcb_gr_poly import GrPoly
 from .kicad_pcb_gr_curve import GrCurve
 from .kicad_pcb_graphics import GrTextBox  # GrTextBox doesn't need _to_poly
 
+from .kicad_footprint_transform import FIRST_FOOTPRINT_TRANSFORM_VERSION
 from .kicad_pcb_footprint import (
     Pad,
     FpText,
@@ -851,6 +852,10 @@ class KiCadPcb:
 
     def to_sexp(self) -> list:
         """Convert to s-expression list."""
+        if self.version < FIRST_FOOTPRINT_TRANSFORM_VERSION and any(
+            fp.has_native_transform for fp in self.footprints
+        ):
+            raise ValueError("Migrate the PCB to KiCad 11 before writing native footprint transforms")
         result: list = ['kicad_pcb',
                         ['version', self.version],
                         ['generator', QuotedString(self.generator)],

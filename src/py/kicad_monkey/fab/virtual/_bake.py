@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from kicad_monkey.fab.geometry.placed import (
@@ -171,6 +171,7 @@ class BakeLayerReport:
     group_name: str
     items_written: int
     removed_previous: int
+    owners: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ class BakeVirtualLayersReport:
 
     layers: tuple[BakeLayerReport, ...]
     collisions: tuple[UserLayerCollision, ...] = ()
+    layer_names: Mapping[str, str] = field(default_factory=dict)
 
 
 def resolve_kicad_layer_map(
@@ -196,14 +198,16 @@ def resolve_kicad_layer_map(
 
 def _virtual_group_member_uuids(pcb: KiCadPcb, group_names: set[str] | None = None) -> set[str]:
     uuids: set[str] = set()
-    for grp in pcb.groups or ():
-        name = str(getattr(grp, "name", "") or "")
-        if not name.startswith(_VIRTUAL_GROUP_PREFIX):
-            continue
-        if group_names is not None and name not in group_names:
-            continue
-        for member in getattr(grp, "members", ()) or ():
-            uuids.add(str(member))
+    containers = (pcb, *(pcb.footprints or ()))
+    for container in containers:
+        for grp in getattr(container, "groups", None) or ():
+            name = str(getattr(grp, "name", "") or "")
+            if not name.startswith(_VIRTUAL_GROUP_PREFIX):
+                continue
+            if group_names is not None and name not in group_names:
+                continue
+            for member in getattr(grp, "members", ()) or ():
+                uuids.add(str(member))
     return uuids
 
 
@@ -234,6 +238,23 @@ def clear_baked_virtual_layers(
                 and (target_groups is None or str(getattr(g, "name", "")) in target_groups)
             )
         ]
+    for fp in pcb.footprints or ():
+        for attr in ("fp_lines", "fp_arcs", "fp_circles", "fp_polys", "fp_rects"):
+            items = getattr(fp, attr, None)
+            if not items:
+                continue
+            kept = [it for it in items if str(getattr(it, "uuid", "") or "") not in member_uuids]
+            removed += len(items) - len(kept)
+            setattr(fp, attr, kept)
+        if getattr(fp, "groups", None):
+            fp.groups = [
+                g
+                for g in fp.groups
+                if not (
+                    str(getattr(g, "name", "") or "").startswith(_VIRTUAL_GROUP_PREFIX)
+                    and (target_groups is None or str(getattr(g, "name", "")) in target_groups)
+                )
+            ]
     return removed
 
 
@@ -466,7 +487,7 @@ def _user_layer_ordinal(pcb: KiCadPcb, user_index: int) -> int:
 def _apply_user_layer_names(
     pcb: KiCadPcb,
     baked_pairs: Sequence[tuple[str, str]],
-) -> None:
+) -> dict[str, str]:
     """Ensure baked ``User.<N>`` target layers exist in ``pcb.layers`` with readable display names."""
     labels_by_layer: dict[str, list[str]] = {}
     for vkey, klayer in baked_pairs:
@@ -475,14 +496,11 @@ def _apply_user_layer_names(
         bucket = labels_by_layer.setdefault(klayer, [])
         if vkey not in bucket:
             bucket.append(vkey)
-    if not labels_by_layer:
-        return
-
     existing_by_name = {
         str(getattr(layer, "canonical_name", "") or ""): layer for layer in (pcb.layers or ())
     }
-    for klayer, vkeys in labels_by_layer.items():
-        display_name = " / ".join(vkeys)
+    names = {layer: " / ".join(keys) for layer, keys in labels_by_layer.items()}
+    for klayer, display_name in names.items():
         existing = existing_by_name.get(klayer)
         if existing is not None:
             existing.user_name = display_name
@@ -498,6 +516,7 @@ def _apply_user_layer_names(
         )
         pcb.layers.append(new_layer)
         existing_by_name[klayer] = new_layer
+    return names
 
 
 def bake_virtual_layers_to_pcb(
@@ -509,6 +528,8 @@ def bake_virtual_layers_to_pcb(
     from . import build_virtual_layer
 
     opts = options if options is not None else BakeVirtualLayersOptions()
+    if any(fp.transform.scale_x != 1 or fp.transform.scale_y != 1 for fp in pcb.footprints):
+        raise ValueError("Virtual documentation baking of scaled footprints is not supported yet")
     resolved = resolve_kicad_layer_map(opts.layer_map)
 
     collisions = detect_user_layer_collisions(pcb, opts.layers, resolved)
@@ -536,8 +557,12 @@ def bake_virtual_layers_to_pcb(
 
         result = build_virtual_layer(view, spec.key, opts.virtual_options)
         member_uuids: list[str] = []
+        owners: dict[str, str] = {}
         for item in result.placed:
-            member_uuids.extend(_emit_placed_item(pcb, item, klayer))
+            emitted = _emit_placed_item(pcb, item, klayer)
+            member_uuids.extend(emitted)
+            if item.id in result.owners:
+                owners.update((uid, result.owners[item.id]) for uid in emitted)
         if member_uuids:
             pcb.groups.append(
                 Group(
@@ -553,11 +578,11 @@ def bake_virtual_layers_to_pcb(
                 group_name=group_name,
                 items_written=len(member_uuids),
                 removed_previous=removed,
+                owners=owners,
             )
         )
-    if opts.rename_user_layers:
-        _apply_user_layer_names(pcb, baked_pairs)
-    return BakeVirtualLayersReport(layers=tuple(reports), collisions=collisions)
+    names = _apply_user_layer_names(pcb, baked_pairs) if opts.rename_user_layers else {}
+    return BakeVirtualLayersReport(layers=tuple(reports), collisions=collisions, layer_names=names)
 
 
 __all__ = [

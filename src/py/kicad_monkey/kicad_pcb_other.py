@@ -51,20 +51,33 @@ class Layer:
     canonical_name: str
     layer_type: LayerType
     user_name: Optional[str] = None
+    hidden: bool = False
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Layer':
         ordinal = int(sexp[0])
         canonical_name = unquote_string(sexp[1])
         layer_type = LayerType(sexp[2]) if len(sexp) > 2 else LayerType.USER
-        user_name = unquote_string(sexp[3]) if len(sexp) > 3 else None
-        return cls(ordinal=ordinal, canonical_name=canonical_name,
-                   layer_type=layer_type, user_name=user_name)
+        extras = sexp[3:]
+        hidden = False
+        if extras and not isinstance(extras[-1], QuotedString) and str(extras[-1]) == "hide":
+            hidden = True
+            extras = extras[:-1]
+        user_name = unquote_string(extras[0]) if extras else None
+        return cls(
+            ordinal=ordinal,
+            canonical_name=canonical_name,
+            layer_type=layer_type,
+            user_name=user_name,
+            hidden=hidden,
+        )
 
     def to_sexp(self) -> list:
         result: SexpList = [self.ordinal, QuotedString(self.canonical_name), self.layer_type.value]
         if self.user_name:
             result.append(QuotedString(self.user_name))
+        if self.hidden:
+            result.append("hide")
         return result
 
 

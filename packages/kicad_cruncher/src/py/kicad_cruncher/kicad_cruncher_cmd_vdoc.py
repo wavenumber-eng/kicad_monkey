@@ -331,9 +331,197 @@ def _detect_footprint_library_input(file_arg: str | None) -> Path | None:
     return None
 
 
+def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
+    try:
+        from kipy import KiCad
+        from kipy.errors import KiCadError
+    except ImportError:
+        ui.step_err("Live vdoc requires the kicad-python IPC client")
+        return 1
+
+    from kicad_cruncher.kicad_cruncher_vdoc_ipc import (
+        FAB_OUTLINE_LAYERS,
+        apply_live_vdoc,
+        live_board_path,
+        plan_live_vdoc,
+        render_footprint_vdoc,
+    )
+
+    try:
+        incompatible = (
+            ("init_config", "--init-config"),
+            ("preset", "--preset"),
+            ("clean_only", "--clean-only"), ("clear_only", "--clear-only"),
+            ("no_clear", "--no-clear"), ("filter", "--filter"),
+        )
+        for attribute, option in incompatible:
+            if getattr(args, attribute, None):
+                raise ValueError(f"{option} cannot be used with --live")
+        if getattr(args, "clean", None) is True:
+            raise ValueError("--clean cannot be used with --live")
+        reload_board = bool(getattr(args, "reload", False))
+        if reload_board and (getattr(args, "dry_run", False) or getattr(args, "output", None)):
+            raise ValueError("--reload cannot be combined with --dry-run or --output")
+
+        raw_file = getattr(args, "file", None)
+        if raw_file:
+            candidate = Path(raw_file).resolve()
+            if candidate.is_dir() or (
+                candidate.exists()
+                and candidate.suffix.lower() not in {".kicad_pcb", ".kicad_pro"}
+            ):
+                raise ValueError("--live expects a .kicad_pcb or .kicad_pro target")
+        pcb_path, stem = _resolve_pcb_input(
+            raw_file, getattr(args, "pcbdoc", None)
+        )
+        vdoc_cfg, vl_settings, _ = _resolve_configs(
+            pcb_path=pcb_path,
+            config_stem=stem,
+            config_arg=getattr(args, "config", None),
+            dry_run=True,
+        )
+        keys = _split_csv(getattr(args, "layers", None))
+        if keys and getattr(args, "outlines_only", False):
+            raise ValueError("--outlines-only/--fab-only cannot be combined with --layers")
+        mappings = _parse_map_args(getattr(args, "map", None))
+        if keys or mappings:
+            layer_map = _resolve_layer_map(
+                cli_preset=None,
+                cli_map=mappings,
+                cli_layers=keys,
+                config_preset=vdoc_cfg.layer_preset,
+                config_layers=vdoc_cfg.layers,
+            )
+        else:
+            layer_map = FAB_OUTLINE_LAYERS
+
+        is_dry_run = bool(getattr(args, "dry_run", False))
+        output_arg = getattr(args, "output", None)
+        if not is_dry_run and not output_arg and not reload_board:
+            if any(key != "CUTOUTS" for key in layer_map):
+                raise ValueError(
+                    "This KiCad IPC build does not persist new footprint children. "
+                    "Use --live --reload, --live --output, or --live --dry-run for footprint-owned graphics."
+                )
+        if output_arg:
+            output_preview = Path(output_arg).resolve()
+            if output_preview == pcb_path or output_preview.suffix.lower() != ".kicad_pcb":
+                raise ValueError("--live --output requires a separate .kicad_pcb path")
+
+        as_json = bool(getattr(args, "json", False))
+        with KiCad(
+            socket_path=getattr(args, "ipc_socket", None),
+            client_name="kcr-vdoc",
+            timeout_ms=15000,
+        ) as session:
+            board = session.get_board()
+            if live_board_path(board) != pcb_path:
+                raise ValueError(f"The open PCB does not match {pcb_path}")
+            source = board.get_as_string()
+            if not is_dry_run:
+                from kicad_monkey import KiCadPcb
+
+                enabled_layers = {layer.canonical_name for layer in KiCadPcb.from_string(source).layers}
+                missing = sorted({layer for layer in layer_map.values() if layer not in enabled_layers})
+                if missing:
+                    raise ValueError(
+                        f"Enable {', '.join(missing)} on the open PCB before running live vdoc"
+                    )
+            with ui.spinner("Baking Fab graphics from the live PCB..."):
+                plan = plan_live_vdoc(
+                    source,
+                    board_path=pcb_path,
+                    options=BakeVirtualLayersOptions(
+                        layers=tuple(layer_map),
+                        layer_map=layer_map,
+                        virtual_options=build_virtual_layer_options(vl_settings),
+                        rename_user_layers=(
+                            vdoc_cfg.rename_user_layers and not args.no_rename_layers
+                        ),
+                    ),
+                    variant=getattr(args, "variant", None),
+                )
+            count = sum(len(group.graphics) for group in plan.groups)
+            if not as_json:
+                for layer, name in plan.layer_names.items():
+                    ui.step_info(layer, name)
+                for group in plan.groups:
+                    ui.step_info(
+                        group.name.removeprefix("Virtual_"),
+                        f"{len(group.graphics)} graphics on {group.layer}",
+                    )
+            summary: dict[str, object] = {
+                "board": str(pcb_path),
+                "layer_names": dict(plan.layer_names),
+                "layers": [
+                    {
+                        "key": group.name.removeprefix("Virtual_"),
+                        "kicad_layer": group.layer,
+                        "graphics": len(group.graphics),
+                    }
+                    for group in plan.groups
+                ],
+                "total_graphics": count,
+            }
+            if is_dry_run:
+                summary["mode"] = "dry_run"
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    ui.step_ok("Live vdoc preview", f"{count} Fab graphics")
+            elif output_arg:
+                output = Path(output_arg).resolve()
+                rendered = render_footprint_vdoc(source, plan)
+                with output.open("x", encoding="utf-8", newline="\n") as file:
+                    file.write(rendered)
+                summary["mode"] = "output"
+                summary["output"] = str(output)
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    ui.step_ok("Footprint-owned vdoc copy", str(output))
+            elif reload_board:
+                from kicad_cruncher.kicad_cruncher_vdoc_reload import reload_live_vdoc
+
+                written, backup = reload_live_vdoc(
+                    board, source, plan, kicad_cli=getattr(args, "reload_kicad_cli", None)
+                )
+                summary["mode"] = "reload"
+                summary["written_graphics"] = written
+                summary["backup"] = str(backup)
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    ui.step_ok("Footprint-owned vdoc reloaded", f"{written} graphics")
+                    ui.step_info("PCB undo history cleared. Backup", str(backup))
+            else:
+                written = apply_live_vdoc(board, plan)
+                summary["mode"] = "ipc"
+                summary["written_graphics"] = written
+                if as_json:
+                    print(json.dumps(summary, indent=2))
+                else:
+                    ui.step_ok("Live vdoc applied", f"{written} graphics in the open editor")
+    except (TypeError, AttributeError) as exc:
+        ui.step_err(
+            "Live vdoc",
+            f"Incompatible kicad-python client ({exc}). Live IPC requires kicad-python >= 0.10.0.dev0.",
+        )
+        return 1
+    except (OSError, ValueError, RuntimeError, KiCadError) as exc:
+        ui.step_err("Live vdoc", str(exc))
+        return 1
+    return 0
+
+
 def cmd_vdoc(args: argparse.Namespace) -> int:
     """Execute ``kcr vdoc`` / ``kcr virtual-doc``."""
     ui = CruncherUI.from_args(args)
+    if getattr(args, "live", False):
+        return _cmd_live_vdoc(args, ui)
+    if any(getattr(args, option, None) for option in ("ipc_socket", "reload", "reload_kicad_cli")):
+        ui.step_err("--ipc-socket and reload options require --live")
+        return 1
     started = time.perf_counter()
     if bool(getattr(args, "init_config", False)):
         if getattr(args, "config", None):
@@ -500,19 +688,23 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
         )
         return 1
 
-    with ui.spinner(f"Baking {len(selected_keys)} virtual layer(s)..."):
-        report = bake_virtual_layers_to_pcb(
-            pcb,
-            fab_view,
-            BakeVirtualLayersOptions(
-                layers=selected_keys,
-                layer_map=layer_map,
-                virtual_options=vopts,
-                clear_existing=clear_existing,
-                force=force,
-                rename_user_layers=rename_user_layers,
-            ),
-        )
+    try:
+        with ui.spinner(f"Baking {len(selected_keys)} virtual layer(s)..."):
+            report = bake_virtual_layers_to_pcb(
+                pcb,
+                fab_view,
+                BakeVirtualLayersOptions(
+                    layers=selected_keys,
+                    layer_map=layer_map,
+                    virtual_options=vopts,
+                    clear_existing=clear_existing,
+                    force=force,
+                    rename_user_layers=rename_user_layers,
+                ),
+            )
+    except ValueError as exc:
+        ui.step_err("Virtual Doc error", str(exc))
+        return 1
 
     total_written = sum(lr.items_written for lr in report.layers)
     ui.section("Virtual Layers", f"({len(report.layers)})")
@@ -583,6 +775,16 @@ def register_parser(
         ),
     )
     parser.add_argument("--doc", dest="pcbdoc", help="Board filename/stem when input is .kicad_pro")
+    parser.add_argument(
+        "--live", action="store_true",
+        help="Refresh generated Fab layers on the open PCB through KiCad IPC",
+    )
+    parser.add_argument("--ipc-socket", help="KiCad IPC socket for --live")
+    parser.add_argument(
+        "--reload", action="store_true",
+        help="Save, apply the verified footprint-owned bake, and reload the PCB (clears undo)",
+    )
+    parser.add_argument("--reload-kicad-cli", help="KiCad CLI executable for reload verification")
     parser.add_argument("--config", help=f"Path to {VDOC_CONFIG_FILENAME}")
     parser.add_argument(
         "--init-config",

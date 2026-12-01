@@ -241,10 +241,11 @@ class ResistorSettings:
 
 @dataclass(frozen=True, slots=True)
 class AssemblyOutlineOverrideSettings:
-    """Per-component assembly outline visibility and detail override."""
+    """Per-component assembly outline visibility, detail, and 3D model HLR exclusion override."""
 
     enabled: bool | None = None
     detail: VirtualAssemblyOutlineDetail | None = None
+    exclude_models: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +258,8 @@ class AssemblyOutlineSettings:
     stroke_width_mm: float = 0.12
     detail_stroke_width_mm: float = 0.08
     dnp_crossout_stroke_width_mm: float | None = None
+    exclude_models: tuple[str, ...] = ()
+    exclude_models_parameter: str = "ASSEMBLY_HLR_EXCLUDE_MODELS"
     overrides: dict[str, AssemblyOutlineOverrideSettings] = field(default_factory=dict)
 
 
@@ -515,6 +518,17 @@ def _str_tuple(raw: Mapping[str, object], key: str, default: tuple[str, ...]) ->
     val = raw.get(key)
     if val is None:
         return default
+    if isinstance(val, str):
+        return (val,)
+    return tuple(str(x) for x in cast("list[object]", val))
+
+
+def _opt_str_tuple(raw: Mapping[str, object], key: str) -> tuple[str, ...] | None:
+    if key not in raw or raw.get(key) is None:
+        return None
+    val = raw[key]
+    if isinstance(val, str):
+        return (val,)
     return tuple(str(x) for x in cast("list[object]", val))
 
 
@@ -878,12 +892,17 @@ def resolve_virtual_layer_settings(
             ao_raw, "detail_stroke_width_mm", ao_def.detail_stroke_width_mm
         ),
         dnp_crossout_stroke_width_mm=_opt_float(ao_raw, "dnp_crossout_stroke_width_mm"),
+        exclude_models=_str_tuple(ao_raw, "exclude_models", ao_def.exclude_models),
+        exclude_models_parameter=str(ao_raw["exclude_models_parameter"])
+        if ao_raw.get("exclude_models_parameter") is not None
+        else ao_def.exclude_models_parameter,
         overrides={
             ref: AssemblyOutlineOverrideSettings(
                 enabled=_opt_bool(entry, "enabled"),
                 detail=cast(VirtualAssemblyOutlineDetail, entry["detail"])
                 if entry.get("detail") is not None
                 else None,
+                exclude_models=_opt_str_tuple(entry, "exclude_models"),
             )
             for ref, entry in _overrides_mapping(ao_raw).items()
         },
@@ -1245,10 +1264,13 @@ def build_virtual_layer_options(
             dnp_crossout_stroke_width_mm=(
                 settings.assembly_outlines.dnp_crossout_stroke_width_mm
             ),
+            exclude_models=settings.assembly_outlines.exclude_models,
+            exclude_models_parameter=settings.assembly_outlines.exclude_models_parameter,
             overrides={
                 ref: AssemblyOutlineOverride(
                     enabled=entry.enabled,
                     detail=entry.detail,
+                    exclude_models=entry.exclude_models,
                 )
                 for ref, entry in settings.assembly_outlines.overrides.items()
             },
@@ -1580,6 +1602,16 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
                 else {}
             ),
             **(
+                {"exclude_models": list(outlines.exclude_models)}
+                if outlines.exclude_models
+                else {}
+            ),
+            **(
+                {"exclude_models_parameter": outlines.exclude_models_parameter}
+                if outlines.exclude_models_parameter != "ASSEMBLY_HLR_EXCLUDE_MODELS"
+                else {}
+            ),
+            **(
                 {
                     "overrides": {
                         k: {
@@ -1589,6 +1621,11 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
                                 else {}
                             ),
                             **({"detail": v.detail} if v.detail is not None else {}),
+                            **(
+                                {"exclude_models": list(v.exclude_models)}
+                                if v.exclude_models is not None
+                                else {}
+                            ),
                         }
                         for k, v in outlines.overrides.items()
                     }

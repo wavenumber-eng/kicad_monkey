@@ -462,10 +462,11 @@ class ResistorLayerOptions:
 
 @dataclass(frozen=True, slots=True)
 class AssemblyOutlineOverride:
-    """Per-component assembly outline visibility and detail override."""
+    """Per-component assembly outline visibility, detail, and 3D model HLR exclusion override."""
 
     enabled: bool | None = None
     detail: AssemblyOutlineDetail | None = None
+    exclude_models: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +479,8 @@ class AssemblyOutlineLayerOptions:
     dnp_crossout_stroke_width_mm: float | None = None
     overrides: Mapping[str, AssemblyOutlineOverride] = field(default_factory=dict)
     visibility_mode: VirtualBasicVisibilityMode = "all"
+    exclude_models: tuple[str, ...] = ()
+    exclude_models_parameter: str = "ASSEMBLY_HLR_EXCLUDE_MODELS"
 
 
 @dataclass(frozen=True, slots=True)

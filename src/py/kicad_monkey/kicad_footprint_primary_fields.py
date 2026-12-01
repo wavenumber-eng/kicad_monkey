@@ -13,6 +13,7 @@ import math
 
 from ._api_markers import public_api
 from .kicad_base import find_element, get_at, get_value, unquote_string
+from .kicad_footprint_transform import FootprintTransform
 from .kicad_fp_text import FpText
 from .kicad_property import Property
 from .kicad_sexpr import QuotedString
@@ -34,7 +35,7 @@ def _selected_source(footprint):
     for item in raw[1:]:
         if not isinstance(item, list) or not item:
             continue
-        if item[0] in {"version", "at", "layer", "property", "fp_text"}:
+        if item[0] in {"version", "at", "transform", "layer", "property", "fp_text"}:
             selected.append(item)
     return selected
 
@@ -121,8 +122,12 @@ def _events(footprint):
     if snapshot is None or snapshot[0] != _read_signature(footprint):
         raise ValueError("primary source snapshot is unavailable or stale")
     if hasattr(footprint, "at_x"):
-        current_pose = (footprint.at_x, footprint.at_y, footprint.at_angle)
-        if current_pose != get_at(footprint._raw_sexp):
+        native = find_element(footprint._raw_sexp, "transform")
+        source_pose = (
+            FootprintTransform.from_sexp(native) if native is not None
+            else FootprintTransform(*get_at(footprint._raw_sexp))
+        )
+        if footprint.transform != source_pose:
             raise ValueError(
                 "primary source frame was mutated after source acquisition"
             )
@@ -526,7 +531,9 @@ def _resolve_event_fields(footprint, events, *, file_version, field_name):
         at, layer = find_element(raw, "at"), find_element(raw, "layer")
         has_layout = at is not None and layer is not None
         if previous is not None and previous.graphical and not has_layout:
-            if at is None and any(get_at(raw_root)):
+            if at is None and (
+                find_element(raw_root, "transform") is not None or any(get_at(raw_root))
+            ):
                 raise FootprintPrimaryFieldCapabilityError(
                     "primary partial placement requires qualified source frame replay"
                 )

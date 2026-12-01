@@ -9,8 +9,10 @@ Clean legacy documentation-layer artwork (shared with `kcr pcb clean`) and bake 
 ## Usage
 
 ```sh
-kcr vdoc [-h] [--doc PCBDOC] [--config CONFIG]
-    [--init-config] [--force-config]
+kcr vdoc [-h] [--doc PCBDOC] [--live]
+    [--ipc-socket IPC_SOCKET] [--reload]
+    [--reload-kicad-cli RELOAD_KICAD_CLI]
+    [--config CONFIG] [--init-config] [--force-config]
     [--preset {fab,fab-outlines,fab_outlines,user-only,user_only}]
     [--layers LAYERS] [--outlines-only] [--map MAP]
     [--variant VARIANT] [--clean | --no-clean]
@@ -45,6 +47,10 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 | Flag | Description |
 | --- | --- |
 | `--doc` `PCBDOC` | Board filename/stem when input is .kicad_pro |
+| `--live` | Refresh generated Fab layers on the open PCB through KiCad IPC |
+| `--ipc-socket` `IPC_SOCKET` | KiCad IPC socket for --live |
+| `--reload` | Save, apply the verified footprint-owned bake, and reload the PCB (clears undo) |
+| `--reload-kicad-cli` `RELOAD_KICAD_CLI` | KiCad CLI executable for reload verification |
 | `--config` `CONFIG` | Path to vdoc.jsonc |
 | `--init-config` | Write a commented default vdoc.jsonc template and exit |
 | `--force-config` | Overwrite an existing config file when used with --init-config |
@@ -85,6 +91,27 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 
 > [!IMPORTANT] **In-place edit by default**
 > When `-o` / `--output` is omitted, `kcr vdoc` edits the input board or footprint(s) **in place** after saving a `<file>.bak` backup (unless `--no-backup` or `backup: false` is set). Always preview unfamiliar targets with `--dry-run` first.
+
+## Live Fab Layers (`--live` & `--reload`)
+
+With KiCad's IPC API enabled, the target PCB open in KiCad, and a compatible `kicad-python` client installed in the same Python environment as `kcr`, you can bake virtual layers directly from the live editor snapshot (including unsaved placement edits):
+
+```sh
+kcr vdoc board.kicad_pcb --live --dry-run
+kcr vdoc board.kicad_pcb --live -o preview.kicad_pcb
+kcr vdoc board.kicad_pcb --live --reload
+```
+
+- **Footprint-owned vs. board-scope graphics**: By default, live mode bakes front and back assembly outlines onto `F.Fab` and `B.Fab`. Outlines, assembly designators, diodes, resistors, capacitors, and inductors are attached directly to their placed footprints so they move and rotate with their parts; `CUTOUTS` stays at board scope.
+- **Shared `User.N` display names**: File bakes, live `-o` copies, and live `--reload` bakes assign identical display names to mapped `User.N` layers (pass `--no-rename-layers` or set `rename_user_layers: false` to keep existing names). Live destinations accept canonical Fab and numbered User layers enabled in Board Setup; copper destinations are rejected.
+- **Selecting layers and styles**: Use `--layers` and `--map` just like file mode, e.g.:
+  ```sh
+  kcr vdoc board.kicad_pcb --live --dry-run \
+      --layers ASSEMBLY_DESIGNATORS_TOP,CAPACITORS_TOP \
+      --map ASSEMBLY_DESIGNATORS_TOP=User.4,CAPACITORS_TOP=User.12
+  ```
+  Live mode reads the same `vdoc.jsonc` / sibling `fab.jsonc` `virtual_layers` styles, variant settings, and `assembly_outlines.exclude_models` rules as file mode.
+- **Why `--reload` exists**: A `CUTOUTS`-only live bake applies directly over IPC in one KiCad undo step. On KiCad nightly builds (exercised on `10.99.0-7077-g1501ef4a4b` with `kicad-python 0.10.0.dev0`), IPC `CreateItems` reports success when adding children to a placed footprint but drops them on commit. `--reload` works around this safely by validating the baked copy in a scratch `kicad-cli` session (`--reload-kicad-cli`), saving and backing up the open PCB, and reloading the verified board via `RevertDocument` (which clears PCB undo history). If the board changes while the bake is running, the snapshot hash check aborts cleanly so you can retry against the updated board.
 
 ## Target Auto-Detection & Config Discovery
 

@@ -56,6 +56,7 @@ from .kicad_fp_circle import FpCircle
 from .kicad_fp_rect import FpRect
 from .kicad_fp_poly import FpPoly
 from .kicad_model import Model, EmbeddedFile
+from .kicad_footprint_transform import FootprintTransform
 
 
 def _get_float_value(sexp: list, key: str) -> Optional[float]:
@@ -142,8 +143,11 @@ def _append_footprint_identity(result: list, footprint: "Footprint") -> None:
     if footprint.uuid:
         result.append(['uuid', QuotedString(footprint.uuid)])
 
-    # KiCad's reader requires the angle slot even when zero (drift inventory #1).
-    result.append(['at', footprint.at_x, footprint.at_y, footprint.at_angle])
+    if footprint.has_native_transform:
+        result.append(footprint.transform.to_sexp())
+    else:
+        # Keep the angle slot in the legacy form, even when zero.
+        result.append(['at', footprint.at_x, footprint.at_y, footprint.at_angle])
 
     if footprint.locked:
         result.append(['locked', 'yes'])
@@ -255,6 +259,7 @@ class Footprint:
     clearance: Optional[float] = None
     zone_connect: Optional[int] = None
     unknown_elements: List[UnknownElement] = field(default_factory=list)
+    _transform_scale: tuple[float, float] | None = field(default=None, repr=False, kw_only=True)
     _has_embedded_files: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _embedded_files_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _unknown_atoms: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
@@ -264,7 +269,11 @@ class Footprint:
     def from_sexp(cls, sexp: list) -> 'Footprint':
         library_link = unquote_string(sexp[1])
         layer = unquote_string(get_value(sexp, 'layer', FRONT_COPPER_LAYER))
+        transform_node = find_element(sexp, "transform")
+        transform = FootprintTransform.from_sexp(transform_node) if transform_node is not None else None
         x, y, angle = get_at(sexp)
+        if transform is not None:
+            x, y, angle = transform.x_mm, transform.y_mm, transform.rotation_deg
         locked = has_flag(sexp, 'locked') or get_value(sexp, 'locked') == 'yes'
         placement = FootprintPlacement.from_footprint_sexp(sexp)
         uuid = unquote_string(get_value(sexp, 'uuid'))
@@ -353,7 +362,7 @@ class Footprint:
         zone_connect = int(zone_connect_val) if zone_connect_val is not None else None
 
         known_elements = {
-            "footprint", "layer", "at", "locked", "uuid", "descr", "tags", "attr",
+            "footprint", "layer", "at", "transform", "locked", "uuid", "descr", "tags", "attr",
             "path", "sheetname", "sheetfile", "component_classes",
             "property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly",
             "fp_text", "fp_text_box", "image", "table", "barcode", "dimension", "zone", "group",
@@ -408,6 +417,7 @@ class Footprint:
             clearance=clearance,
             zone_connect=zone_connect,
             unknown_elements=unknown_elements,
+            _transform_scale=(transform.scale_x, transform.scale_y) if transform is not None else None,
             _has_embedded_files=has_embedded_files,
             _embedded_files_unknown=embedded_files_unknown,
             _unknown_atoms=unknown_atoms,
@@ -435,6 +445,25 @@ class Footprint:
             result.append(atom)
 
         return result
+
+    @property
+    def has_native_transform(self) -> bool:
+        """Whether this footprint writes the native KiCad 11 transform form."""
+        return self._transform_scale is not None
+
+    @property
+    def transform(self) -> FootprintTransform:
+        """Effective transform. Legacy placement uses unit scale."""
+        scale_x, scale_y = self._transform_scale or (1.0, 1.0)
+        return FootprintTransform(self.at_x, self.at_y, self.at_angle, scale_x, scale_y)
+
+    @transform.setter
+    def transform(self, value: FootprintTransform) -> None:
+        """Set the placement and select the native transform form on write."""
+        self.at_x = value.x_mm
+        self.at_y = value.y_mm
+        self.at_angle = value.rotation_deg
+        self._transform_scale = (value.scale_x, value.scale_y)
 
     @property
     def is_dnp(self) -> bool:

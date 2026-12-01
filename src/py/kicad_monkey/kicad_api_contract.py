@@ -91,6 +91,7 @@ PUBLIC_API_EXPORTS: tuple[PublicApiExport, ...] = (
     PublicApiExport("PcbModelReference", PublicApiStratum.PCB, requires_marker=True),
     PublicApiExport("KiCadFootprint", PublicApiStratum.PCB, requires_marker=True),
     PublicApiExport("Footprint", PublicApiStratum.PCB, requires_marker=True),
+    PublicApiExport("FootprintTransform", PublicApiStratum.PCB, requires_marker=True),
     PublicApiExport("Pad", PublicApiStratum.PCB),
     PublicApiExport("FpText", PublicApiStratum.PCB),
     PublicApiExport("FpLine", PublicApiStratum.PCB),

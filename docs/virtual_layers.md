@@ -530,7 +530,9 @@ meets `oblique_min_aspect_ratio`, default `1.2`).
 | `detail_stroke_width_mm` | `float` | `0.08` | Stroke width in mm for `detail` internal linework. |
 | `dnp_crossout_stroke_width_mm` | `float \| None` | `None` | Stroke width in mm for DNP `X` lines (`None` auto-scales to body size). |
 | `visibility_mode` | `"all" \| "explicit"` | `"all"` | Auto-draw or P1–P3 opt-ins only. |
-| `overrides` | `Mapping[str, AssemblyOutlineOverride]` | `{}` | Per-component `AssemblyOutlineOverride(enabled, detail)`. |
+| `exclude_models` | `tuple[str, ...]` | `()` | Case-insensitive filename/path glob patterns (or `#<index>` 0-based model indices) excluding specific 3D STEP models from assembly HLR projection while keeping them available for placement and 3D viewing. Models with `opacity <= 0` are excluded automatically. |
+| `exclude_models_parameter` | `str` | `"ASSEMBLY_HLR_EXCLUDE_MODELS"` | Footprint property listing comma/semicolon-separated model exclusion patterns for that component (unioned with global `exclude_models`). |
+| `overrides` | `Mapping[str, AssemblyOutlineOverride]` | `{}` | Per-component `AssemblyOutlineOverride(enabled, detail, exclude_models)`. Setting `exclude_models=()` on a component override explicitly clears global and footprint-property exclusions for that part. |
 
 **`AssemblyDesignatorLayerOptions`**
 

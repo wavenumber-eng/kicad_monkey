@@ -42,6 +42,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT = REPO_ROOT / "docs"
 ASSETS_ROOT = REPO_ROOT / "assets"
 EXAMPLES_ROOT = REPO_ROOT / "examples"
+RELEASE_CODENAME = ""
+RELEASE_CHANNEL = "prerelease"
+VALID_RELEASE_CHANNELS = ("prerelease", "stable")
+VALID_CLI_CHANNELS = ("auto", "prerelease", "stable")
 
 _VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"', re.MULTILINE)
 _HREF_RE = re.compile(r'href="([^"]+)"')
@@ -105,6 +109,28 @@ def _read_version(repo_root: Path) -> str:
             if m is not None:
                 return m.group(1)
     return "dev"
+
+
+def resolve_release_channel(
+    channel: str,
+    *,
+    version: str,
+    releases: list[ReleaseNoteEntry],
+    default_channel: str = RELEASE_CHANNEL,
+) -> str:
+    """Resolve CLI/build channel ('auto' | 'prerelease' | 'stable') to 'prerelease' or 'stable'."""
+    if channel not in VALID_CLI_CHANNELS:
+        raise ValueError(f"Unsupported channel: {channel!r}")
+    if default_channel not in VALID_RELEASE_CHANNELS:
+        raise ValueError(f"Unsupported default RELEASE_CHANNEL: {default_channel!r}")
+    if channel in VALID_RELEASE_CHANNELS:
+        return channel
+    if default_channel == "prerelease":
+        return "prerelease"
+    known_versions = {entry.version for entry in releases}
+    if version not in known_versions:
+        return "prerelease"
+    return "stable"
 
 
 def _collect_example_preview_svgs(
@@ -868,6 +894,8 @@ def build_site(
     out_dir: Path,
     *,
     rustdoc_dir: Path | None = None,
+    codename: str = RELEASE_CODENAME,
+    channel: str = "auto",
 ) -> tuple[int, list[str]]:
     if out_dir.exists():
         shutil.rmtree(out_dir)
@@ -876,6 +904,11 @@ def build_site(
     version = _read_version(repo_root)
     examples = _load_examples(repo_root)
     releases = load_release_notes(repo_root / "docs" / "releases")
+    resolved_channel = resolve_release_channel(
+        channel,
+        version=version,
+        releases=releases,
+    )
     api_groups = collect_api_groups(repo_root)
     routes = _build_route_map(repo_root, examples, releases)
     contract_files = _copy_contract_files(repo_root, out_dir)
@@ -917,6 +950,8 @@ def build_site(
             sidebar=sidebar,
             body_html=body_html,
             toc=toc,
+            codename=codename,
+            channel=resolved_channel,
         )
         full.write_text(page_html, encoding="utf-8", newline="\n")
         written_pages += 1
@@ -1273,6 +1308,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional cargo doc output directory (e.g. target/doc) to mount at rust/api/.",
     )
+    ap.add_argument(
+        "--channel",
+        choices=VALID_CLI_CHANNELS,
+        default="auto",
+        help="Release channel treatment: 'auto' (default), 'prerelease', or 'stable'.",
+    )
     ap.add_argument("--check", action="store_true", help="Build into a temp dir and fail on broken links.")
     ap.add_argument("--serve", action="store_true", help="Build and serve locally on port 8765.")
     ap.add_argument("--port", type=int, default=8765)
@@ -1280,7 +1321,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         with tempfile.TemporaryDirectory() as tmp:
-            count, broken = build_site(REPO_ROOT, Path(tmp), rustdoc_dir=args.rustdoc_dir)
+            count, broken = build_site(
+                REPO_ROOT,
+                Path(tmp),
+                rustdoc_dir=args.rustdoc_dir,
+                channel=args.channel,
+            )
             if broken:
                 print(f"Broken links ({len(broken)}):", file=sys.stderr)
                 for b in broken[:25]:
@@ -1289,7 +1335,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Docs build check OK: {count} pages, 0 broken links.")
             return 0
 
-    count, broken = build_site(REPO_ROOT, args.output, rustdoc_dir=args.rustdoc_dir)
+    count, broken = build_site(
+        REPO_ROOT,
+        args.output,
+        rustdoc_dir=args.rustdoc_dir,
+        channel=args.channel,
+    )
     print(f"Built {count} HTML pages into {args.output} ({len(broken)} broken links).")
     if broken:
         for b in broken[:25]:

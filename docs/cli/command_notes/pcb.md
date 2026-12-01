@@ -49,6 +49,17 @@ Schema contract: `kicad_cruncher.pcb.clean.config.a0`.
 2. **Mandatory fields are hidden, never deleted**: `Reference` and `Value` properties on cleaned layers are marked `(hide yes)` rather than removed, preserving schematic/PCB identity.
 3. **`--dry-run` vs `--apply`**: mutually exclusive; omitting both behaves as plan/dry-run and never writes files.
 
+### Live PCB Clean (`--live`)
+
+With KiCad's IPC API enabled and `kicad-python` installed in the same environment as `kcr`, `pcb clean` can inspect and clean the currently open board snapshot directly:
+
+```sh
+kcr pcb clean board.kicad_pcb --live --dry-run
+kcr pcb clean board.kicad_pcb --live --apply
+```
+
+Live cleanup uses the same JSONC selection rules as file cleanup. It removes matched board and footprint graphics, hides matched native `Reference` and `Value` fields in a single KiCad undo step, and deletes generated `Virtual_*` groups once all of their member graphics are removed. Any operation not supported by the active KiCad IPC build (such as resetting custom `User.N` layer display names) is reported explicitly in the JSON result rather than silently dropped; the open KiCad editor remains responsible for saving.
+
 ---
 
 ## How `pcb embed-models` Resolves & Locks Boards

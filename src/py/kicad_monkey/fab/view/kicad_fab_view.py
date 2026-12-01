@@ -601,6 +601,7 @@ class KiCadFabView(FabView):
         self._bodies_cache: tuple[FabBody, ...] | None = None
         self._model_bytes_map: dict[str, bytes] = {}
         self._body_scales_map: dict[str, tuple[float, float, float]] = {}
+        self._body_model_paths_map: dict[str, str] = {}
         self._designator_sources: set[str] = set()
         self._custom_pad_roles: dict[str, str] = {}
         self._models_built = False
@@ -2461,13 +2462,16 @@ class KiCadFabView(FabView):
                 origin_y_nm = ty_nm + _nm(off_x_mm * sin_r + off_y_mm * cos_r)
                 body_id = f"body:{comp_id}:{m_idx}"
                 self._body_scales_map[body_id] = scale_xyz
+                self._body_model_paths_map[body_id] = str(getattr(model, "path", "") or "")
+                raw_opacity = getattr(model, "opacity", None)
+                body_opacity = 1.0 if raw_opacity is None else float(raw_opacity)
                 bodies.append(
                     FabBody(
                         id=body_id,
                         component=comp_id,
                         kind="generic",
                         model=mid,
-                        model_name=models_by_sha[sha].name,
+                        model_name=resolved.name,
                         pose=FabBodyPose(
                             origin=Coordinate2D(origin_x_nm, origin_y_nm),
                             rotation=0,
@@ -2480,7 +2484,7 @@ class KiCadFabView(FabView):
                         ),
                         projection=side,
                         colour="#808080",
-                        opacity=1.0,
+                        opacity=body_opacity,
                         override_colour=False,
                     )
                 )
@@ -2503,6 +2507,11 @@ class KiCadFabView(FabView):
         """Return ``(sx, sy, sz)`` scale for a KiCad 3D body (unit by default)."""
         self._ensure_models_built()
         return self._body_scales_map.get(body_id, (1.0, 1.0, 1.0))
+
+    def body_model_path(self, body_id: str) -> str | None:
+        """Return the raw KiCad ``(model "<path>")`` string for ``body_id``, if known."""
+        self._ensure_models_built()
+        return self._body_model_paths_map.get(body_id)
 
     def layer_key_for_kicad(self, layer_name: str) -> str | None:
         """Resolve a KiCad layer name (e.g. ``F.Cu``, ``F.SilkS``) to its canonical FabView key."""

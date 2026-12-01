@@ -31,7 +31,8 @@ Plan (default) or apply (--apply) documentation-layer cleanup on a .kicad_pcb, .
 
 ```sh
 kcr pcb clean [-h] [--config CONFIG]
-    [--write-config WRITE_CONFIG] [--dry-run |
+    [--write-config WRITE_CONFIG] [--live]
+    [--ipc-socket IPC_SOCKET] [--dry-run |
     --apply]
     [file]
 ```
@@ -48,6 +49,8 @@ kcr pcb clean [-h] [--config CONFIG]
 | --- | --- |
 | `--config` `CONFIG` | PCB clean JSONC config (pcb.clean.config) |
 | `--write-config` `WRITE_CONFIG` | Write the default PCB clean config |
+| `--live` | Clean the open PCB through IPC |
+| `--ipc-socket` `IPC_SOCKET` | KiCad IPC socket for --live |
 | `--dry-run` | Write a cleanup plan only. Mutually exclusive with `--apply`. |
 | `--apply` | Apply cleanup mutations. Mutually exclusive with `--dry-run`. |
 
@@ -133,6 +136,17 @@ Schema contract: `kicad_cruncher.pcb.clean.config.a0`.
 1. **`layers.exclude` ALWAYS beats `layers.include`**: any layer matching an `exclude` glob is unconditionally protected even if it also matches an `include` glob.
 2. **Mandatory fields are hidden, never deleted**: `Reference` and `Value` properties on cleaned layers are marked `(hide yes)` rather than removed, preserving schematic/PCB identity.
 3. **`--dry-run` vs `--apply`**: mutually exclusive; omitting both behaves as plan/dry-run and never writes files.
+
+### Live PCB Clean (`--live`)
+
+With KiCad's IPC API enabled and `kicad-python` installed in the same environment as `kcr`, `pcb clean` can inspect and clean the currently open board snapshot directly:
+
+```sh
+kcr pcb clean board.kicad_pcb --live --dry-run
+kcr pcb clean board.kicad_pcb --live --apply
+```
+
+Live cleanup uses the same JSONC selection rules as file cleanup. It removes matched board and footprint graphics, hides matched native `Reference` and `Value` fields in a single KiCad undo step, and deletes generated `Virtual_*` groups once all of their member graphics are removed. Any operation not supported by the active KiCad IPC build (such as resetting custom `User.N` layer display names) is reported explicitly in the JSON result rather than silently dropped; the open KiCad editor remains responsible for saving.
 
 ---
 

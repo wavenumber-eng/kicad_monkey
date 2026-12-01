@@ -16,6 +16,42 @@ for fp in pcb.footprints:
 pcb.save("board_out.kicad_pcb")
 ```
 
+## Footprint placement
+
+A placed board footprint exposes a typed `FootprintTransform` through `fp.transform`.
+For the legacy `(at X Y A)` format it supplies the same position and angle with
+unit scale. For the KiCad 11 `(transform (translate X Y) (rotate A) (scale SX SY))`
+format it reads all five values and writes the native form back. KiCad introduced
+the transform in board file version `20260616`.
+
+```python
+from dataclasses import replace
+from kicad_monkey import FootprintTransform, KiCadPcb
+
+pcb = KiCadPcb.from_file("board.kicad_pcb")
+fp = pcb.footprints[0]
+pose: FootprintTransform = fp.transform
+board_x, board_y = pose.map_point(1.0, -2.0)
+if fp.has_native_transform:
+    fp.transform = replace(pose, x_mm=pose.x_mm + 1.0)
+```
+
+`map_point` scales along the footprint axes, rotates in KiCad's convention, then
+applies translation. `map_vector` omits translation. Both use millimetres with
+positive Y down and rotation in degrees. Board side still comes from the footprint
+layer. KiCad stores the children of a back-side footprint already mirrored.
+
+`at_x`, `at_y`, and `at_angle` remain readable and writable for either format.
+Use those attributes to edit a legacy position while keeping the legacy encoding.
+Assigning `fp.transform` selects the native form. To author native transforms
+on older source, use a board already migrated by KiCad 11 so the header and
+child coordinate conventions are consistent.
+
+This Python slice covers footprint pose parsing, writing, and the unit-scale
+Fab outline bake. Non-unit scale is retained in the source model. The vdoc bake
+reports scaled footprints until their derived pad and STEP outline geometry
+is qualified.
+
 ## Key Capabilities
 
 - **Full Board AST**: footprints, pads (all shapes including `roundrect`, `chamfered_rect`, `trapezoid`, `custom`), tracks, track arcs, vias (including blind/buried/microvia spans and tenting), copper zones & filled polygons, graphics, text/textboxes, dimensions, groups, embedded 3D STEP/WRL files, and stackup tables.

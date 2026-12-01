@@ -147,6 +147,9 @@ Schema contract: `kicad_cruncher.fab_config.a0`. Comments (`//`, `/* ... */`) an
       "enabled": true,
       "visibility_mode": "all",
       "detail": "simple"            // "simple" | "detail" | "bounding_box"
+      // "exclude_models": ["*clearance*"], // Skip matching 3D STEP models during HLR (keeps them for 3D viewing)
+      // "exclude_models_parameter": "ASSEMBLY_HLR_EXCLUDE_MODELS",
+      // "overrides": { "J3": { "exclude_models": ["*mating*", "#1"] } } // [] clears global/property rules
     },
     "assembly_designators": {
       "enabled": true,

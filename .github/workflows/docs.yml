@@ -1,10 +1,17 @@
 name: Docs
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Documentation release channel (prerelease adds bleeding-edge banner and noindex)"
+        type: choice
+        default: prerelease
+        options:
+          - prerelease
+          - stable
 
 permissions:
   contents: read
@@ -37,17 +44,19 @@ jobs:
             --html-before-content ${{ github.workspace }}/tools/_docs_site/rustdoc-before-content.html
         run: cargo doc --workspace --no-deps --locked
       - name: Build static documentation site
-        run: uv run --package kicad-cruncher python tools/build_docs.py --rustdoc-dir target/doc -o site
+        env:
+          DOCS_CHANNEL: ${{ github.event_name == 'release' && 'stable' || inputs.channel || 'prerelease' }}
+        run: |
+          uv run --package kicad-cruncher python tools/build_docs.py --rustdoc-dir target/doc -o site --channel "${DOCS_CHANNEL}"
+          touch site/.nojekyll
       - name: Run docs site verification tests
         run: uv run --package kicad-cruncher pytest tests/test_docs_site.py -v
       - uses: actions/upload-pages-artifact@v3
-        if: github.ref == 'refs/heads/main'
         with:
           path: site
 
   deploy:
     needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

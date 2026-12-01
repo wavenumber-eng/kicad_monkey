@@ -372,6 +372,9 @@ def default_fab_config_text() -> str:
     "assembly_outlines": {
       "enabled": true,
       "detail": "simple"
+      // Exclude mating/clearance STEP models from HLR outlines while keeping them in 3D:
+      // "exclude_models": ["*clearance*", "*mating*"],
+      // "overrides": { "J3": { "exclude_models": ["*mating*"] } }
     },
     "assembly_designators": {
       "enabled": true,

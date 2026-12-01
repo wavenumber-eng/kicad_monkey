@@ -36,6 +36,13 @@ def cmd_pcb(args: argparse.Namespace) -> int:
 
 
 def _cmd_pcb_clean(args: argparse.Namespace) -> int:
+    if getattr(args, "live", False):
+        from kicad_cruncher.kicad_cruncher_pcb_clean_ipc import cmd_pcb_clean_live
+
+        return cmd_pcb_clean_live(args)
+    if getattr(args, "ipc_socket", None):
+        CruncherUI.from_args(args).step_err("--ipc-socket requires --live")
+        return 1
     write_config = getattr(args, "write_config", None)
     if write_config is not None:
         write_default_pcb_clean_config(Path(write_config))
@@ -86,6 +93,8 @@ def register_parser(
         help=f"PCB clean JSONC config ({PCB_CLEAN_CONFIG_FILENAME})",
     )
     clean_parser.add_argument("--write-config", help="Write the default PCB clean config")
+    clean_parser.add_argument("--live", action="store_true", help="Clean the open PCB through IPC")
+    clean_parser.add_argument("--ipc-socket", help="KiCad IPC socket for --live")
     clean_mode = clean_parser.add_mutually_exclusive_group()
     clean_mode.add_argument("--dry-run", action="store_true", help="Write a cleanup plan only")
     clean_mode.add_argument("--apply", action="store_true", help="Apply cleanup mutations")

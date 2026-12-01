@@ -134,6 +134,7 @@ def render_page(
     body_html: str,
     toc: tuple[TocEntry, ...] = (),
     codename: str = "",
+    channel: str = "stable",
     built_at: str | None = None,
 ) -> str:
     prefix = relative_prefix(page_rel_path)
@@ -214,11 +215,43 @@ def render_page(
             "</details>"
         )
 
-    version_badge = (
-        f"v{html.escape(version)} &middot; {html.escape(codename)}"
-        if codename
-        else f"v{html.escape(version)}"
+    if channel not in {"prerelease", "stable"}:
+        raise ValueError(f"Unsupported docs channel: {channel!r}")
+    is_prerelease = channel == "prerelease"
+
+    badge_parts = [f"v{html.escape(version)}"]
+    if codename:
+        badge_parts.append(html.escape(codename))
+    if is_prerelease:
+        badge_parts.append("pre-release")
+    version_badge = " &middot; ".join(badge_parts)
+
+    robots_meta = (
+        '<meta name="robots" content="noindex, nofollow">\n'
+        if is_prerelease
+        else ""
     )
+    prerelease_banner = ""
+    if is_prerelease:
+        ver_label = (
+            f"<code>v{html.escape(version)}</code> &middot; "
+            f"<code>{html.escape(codename)}</code>"
+            if codename
+            else f"<code>v{html.escape(version)}</code>"
+        )
+        prerelease_banner = (
+            '<div class="mk-prerelease-banner" role="status" '
+            'aria-label="Pre-release documentation notice">\n'
+            '  <div class="mk-prerelease-banner-inner">\n'
+            '    <span class="mk-badge" data-kind="warning">Pre-release</span>\n'
+            f"    <span><strong>Pre-release / Bleeding-edge ({ver_label})</strong> &mdash; "
+            "Work-in-progress documentation built from <code>main</code>. "
+            "Features documented here may not yet be published to PyPI and can change "
+            "before the next stable release.</span>\n"
+            "  </div>\n"
+            "</div>\n"
+        )
+
     build_stamp = html.escape(built_at if built_at is not None else _default_build_stamp())
     footer_html = (
         '<footer class="mk-page-footer">'
@@ -233,6 +266,7 @@ def render_page(
         "<head>\n"
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"{robots_meta}"
         f"<title>{html.escape(title)} — kicad-monkey</title>\n"
         f'<link rel="stylesheet" href="{html.escape(prefix, quote=True)}assets/kicad-monkey-docs.css">\n'
         "<script>"
@@ -249,7 +283,7 @@ def render_page(
         '    <button type="button" class="mk-nav-toggle" id="mk-sidebar-toggle" aria-controls="mk-sidebar" aria-expanded="false" title="Toggle navigation sidebar">&#9776; Nav</button>\n'
         f'    <a class="mk-brand" href="{html.escape(prefix, quote=True)}index.html">'
         f"{MINI_MONKEY_SVG}"
-        f"<span>kicad monkey</span> <small>{version_badge}</small></a>\n"
+        f'<span>kicad monkey</span> <small class="mk-version-pill" data-channel="{channel}">{version_badge}</small></a>\n'
         "  </div>\n"
         f'  <nav class="mk-topnav" aria-label="Primary">{topnav_html}</nav>\n'
         '  <div class="mk-controls">\n'
@@ -259,6 +293,7 @@ def render_page(
         "    </div>\n"
         "  </div>\n"
         "</header>\n"
+        f"{prerelease_banner}"
         '<div class="mk-backdrop" id="mk-backdrop" hidden></div>\n'
         f'<div class="mk-shell"{no_toc_attr}>\n'
         f'  <aside class="mk-sidebar" id="mk-sidebar" aria-label="Documentation navigation">{"".join(sidebar_parts)}</aside>\n'
