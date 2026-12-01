@@ -139,6 +139,36 @@ def _resolve_layer_map(
     return base_layers
 
 
+def _expand_pair_layer_map(
+    selected_map: Mapping[str, str],
+    *,
+    cli_map: Mapping[str, str],
+    config_layers: Mapping[str, str],
+    cli_preset: str | None,
+    config_preset: str,
+) -> dict[str, str]:
+    """Include mapped opposite-side counterparts so User.N front/back pairs configure together."""
+    from kicad_monkey.fab.virtual._bake import paired_virtual_counterpart
+
+    effective = dict(selected_map)
+    candidate_sources: dict[str, str] = {}
+    if cli_preset is not None:
+        candidate_sources.update(resolve_vdoc_preset_layer_map(cli_preset))
+    elif config_layers:
+        candidate_sources.update(config_layers)
+    else:
+        candidate_sources.update(resolve_vdoc_preset_layer_map(config_preset))
+    candidate_sources.update(cli_map)
+
+    for key in list(selected_map):
+        counterpart = paired_virtual_counterpart(key)
+        if counterpart is None or counterpart in effective:
+            continue
+        if counterpart in candidate_sources:
+            effective[counterpart] = candidate_sources[counterpart]
+    return effective
+
+
 def _expand_clean_layers(
     clean_cfg: VdocCleanConfig,
     layer_map: Mapping[str, str],
@@ -392,8 +422,16 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
                 config_preset=vdoc_cfg.layer_preset,
                 config_layers=vdoc_cfg.layers,
             )
+            bake_layer_map = _expand_pair_layer_map(
+                layer_map,
+                cli_map=mappings,
+                config_layers=vdoc_cfg.layers,
+                cli_preset=None,
+                config_preset=vdoc_cfg.layer_preset,
+            )
         else:
             layer_map = FAB_OUTLINE_LAYERS
+            bake_layer_map = FAB_OUTLINE_LAYERS
 
         is_dry_run = bool(getattr(args, "dry_run", False))
         output_arg = getattr(args, "output", None)
@@ -418,7 +456,7 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
             if live_board_path(board) != pcb_path:
                 raise ValueError(f"The open PCB does not match {pcb_path}")
             source = board.get_as_string()
-            if not is_dry_run:
+            if not is_dry_run and not output_arg and not reload_board:
                 from kicad_monkey import KiCadPcb
 
                 enabled_layers = {layer.canonical_name for layer in KiCadPcb.from_string(source).layers}
@@ -433,7 +471,7 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
                     board_path=pcb_path,
                     options=BakeVirtualLayersOptions(
                         layers=tuple(layer_map),
-                        layer_map=layer_map,
+                        layer_map=bake_layer_map,
                         virtual_options=build_virtual_layer_options(vl_settings),
                         rename_user_layers=(
                             vdoc_cfg.rename_user_layers and not args.no_rename_layers
@@ -688,6 +726,13 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
         )
         return 1
 
+    bake_layer_map = _expand_pair_layer_map(
+        layer_map,
+        cli_map=cli_map,
+        config_layers=vdoc_cfg.layers,
+        cli_preset=cli_preset,
+        config_preset=vdoc_cfg.layer_preset,
+    )
     try:
         with ui.spinner(f"Baking {len(selected_keys)} virtual layer(s)..."):
             report = bake_virtual_layers_to_pcb(
@@ -695,7 +740,7 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
                 fab_view,
                 BakeVirtualLayersOptions(
                     layers=selected_keys,
-                    layer_map=layer_map,
+                    layer_map=bake_layer_map,
                     virtual_options=vopts,
                     clear_existing=clear_existing,
                     force=force,

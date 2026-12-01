@@ -652,6 +652,13 @@ def _layer_selection(config: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _is_paired_user_layer(layer: object) -> bool:
+    """Return True when ``layer`` is a KiCad paired ``front``/``back`` User layer."""
+    layer_type = getattr(layer, "layer_type", None)
+    type_val = getattr(layer_type, "value", layer_type)
+    return str(type_val or "").lower() in {"front", "back"}
+
+
 def _layer_user_reset_candidates(
     pcb: KiCadPcb,
     config: dict[str, object],
@@ -662,6 +669,8 @@ def _layer_user_reset_candidates(
 
     resets: list[dict[str, object]] = []
     for layer in pcb.layers:
+        if _is_paired_user_layer(layer):
+            continue
         user_name = getattr(layer, "user_name", None)
         canonical_name = str(getattr(layer, "canonical_name", "") or "")
         if user_name and _layer_allowed(canonical_name, config):
@@ -804,6 +813,8 @@ def _apply_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[st
 def _apply_layer_user_name_resets(pcb: KiCadPcb, config: dict[str, object]) -> int:
     reset_count = 0
     for layer in pcb.layers:
+        if _is_paired_user_layer(layer):
+            continue
         user_name = getattr(layer, "user_name", None)
         canonical_name = str(getattr(layer, "canonical_name", "") or "")
         if user_name and _layer_allowed(canonical_name, config):

@@ -49,6 +49,57 @@ if TYPE_CHECKING:
 _NM_TO_MM = 1e-6
 _VIRTUAL_GROUP_PREFIX = "Virtual_"
 
+# Paired top/bottom virtual categories and their matching KiCad User-layer suffixes.
+# KiCad pairs User.N layers marked `front` and `back` when their display names share
+# the suffix after the first `.` (e.g. `F.Capacitors` and `B.Capacitors`), even when
+# the layer numbers are nonadjacent (pcbnew/board.cpp: BOARD::recalcOpposites).
+_PAIRED_VIRTUAL_CATEGORIES: tuple[tuple[str, str, str], ...] = (
+    ("PIN1_TOP", "PIN1_BOTTOM", "Pin1"),
+    ("DIODES_TOP", "DIODES_BOTTOM", "Diodes"),
+    ("CAPACITORS_TOP", "CAPACITORS_BOTTOM", "Capacitors"),
+    ("INDUCTORS_TOP", "INDUCTORS_BOTTOM", "Inductors"),
+    ("RESISTORS_TOP", "RESISTORS_BOTTOM", "Resistors"),
+    ("ASSEMBLY_OUTLINES_TOP", "ASSEMBLY_OUTLINES_BOTTOM", "Assembly Outlines"),
+    ("ASSEMBLY_DESIGNATORS_TOP", "ASSEMBLY_DESIGNATORS_BOTTOM", "Assembly Designators"),
+    ("PAD_LABELS_TOP", "PAD_LABELS_BOTTOM", "Pad Labels"),
+)
+_PAIRED_COUNTERPART: dict[str, str] = {}
+_VIRTUAL_KEY_SIDE: dict[str, str] = {}
+for _top_key, _bot_key, _suffix in _PAIRED_VIRTUAL_CATEGORIES:
+    _PAIRED_COUNTERPART[_top_key] = _bot_key
+    _PAIRED_COUNTERPART[_bot_key] = _top_key
+    _VIRTUAL_KEY_SIDE[_top_key] = "top"
+    _VIRTUAL_KEY_SIDE[_bot_key] = "bottom"
+
+
+def paired_virtual_counterpart(key: str) -> str | None:
+    """Return the opposite-side virtual key for a paired category, or ``None``."""
+    canon = canonical_virtual_layer_key(key)
+    return _PAIRED_COUNTERPART.get(canon) if canon is not None else None
+
+
+def virtual_group_names_for_footprint_side(
+    group_names: set[str],
+    footprint_layer: str,
+) -> set[str]:
+    """Return generated group names to clear on a footprint given its current copper side.
+
+    In addition to every explicitly targeted group in ``group_names``, includes any
+    opposite-side group from the same paired category that no longer matches the
+    footprint's current side (for example, a ``Virtual_CAPACITORS_TOP`` group left
+    inside a footprint that was flipped to ``B.Cu``).
+    """
+    side = "bottom" if str(footprint_layer).strip() == "B.Cu" else "top"
+    result = set(group_names)
+    for gname in group_names:
+        if not gname.startswith(_VIRTUAL_GROUP_PREFIX):
+            continue
+        vkey = gname[len(_VIRTUAL_GROUP_PREFIX) :]
+        counterpart = _PAIRED_COUNTERPART.get(vkey)
+        if counterpart is not None and _VIRTUAL_KEY_SIDE.get(counterpart) != side:
+            result.add(f"{_VIRTUAL_GROUP_PREFIX}{counterpart}")
+    return result
+
 # Preset layer maps for all 17 canonical virtual layers:
 # - "fab" (default): F.Fab / B.Fab carry BOTH assembly outlines + assembly designators;
 #   other virtual documentation layers map onto User.1..User.5 / Eco1.User / Eco2.User.
@@ -175,12 +226,22 @@ class BakeLayerReport:
 
 
 @dataclass(frozen=True)
+class BakedUserLayerSpec:
+    """Resolved KiCad ``User.<N>`` layer configuration (type + display name)."""
+
+    canonical_name: str
+    layer_type: LayerType
+    user_name: str
+
+
+@dataclass(frozen=True)
 class BakeVirtualLayersReport:
     """Aggregate report for a KiCad virtual-layer bake run."""
 
     layers: tuple[BakeLayerReport, ...]
     collisions: tuple[UserLayerCollision, ...] = ()
     layer_names: Mapping[str, str] = field(default_factory=dict)
+    layer_specs: Mapping[str, BakedUserLayerSpec] = field(default_factory=dict)
 
 
 def resolve_kicad_layer_map(
@@ -198,13 +259,25 @@ def resolve_kicad_layer_map(
 
 def _virtual_group_member_uuids(pcb: KiCadPcb, group_names: set[str] | None = None) -> set[str]:
     uuids: set[str] = set()
-    containers = (pcb, *(pcb.footprints or ()))
-    for container in containers:
-        for grp in getattr(container, "groups", None) or ():
+    for grp in getattr(pcb, "groups", None) or ():
+        name = str(getattr(grp, "name", "") or "")
+        if not name.startswith(_VIRTUAL_GROUP_PREFIX):
+            continue
+        if group_names is not None and name not in group_names:
+            continue
+        for member in getattr(grp, "members", ()) or ():
+            uuids.add(str(member))
+    for fp in pcb.footprints or ():
+        fp_targets = (
+            virtual_group_names_for_footprint_side(group_names, str(getattr(fp, "layer", "") or ""))
+            if group_names is not None
+            else None
+        )
+        for grp in getattr(fp, "groups", None) or ():
             name = str(getattr(grp, "name", "") or "")
             if not name.startswith(_VIRTUAL_GROUP_PREFIX):
                 continue
-            if group_names is not None and name not in group_names:
+            if fp_targets is not None and name not in fp_targets:
                 continue
             for member in getattr(grp, "members", ()) or ():
                 uuids.add(str(member))
@@ -239,6 +312,13 @@ def clear_baked_virtual_layers(
             )
         ]
     for fp in pcb.footprints or ():
+        fp_targets = (
+            virtual_group_names_for_footprint_side(
+                target_groups, str(getattr(fp, "layer", "") or "")
+            )
+            if target_groups is not None
+            else None
+        )
         for attr in ("fp_lines", "fp_arcs", "fp_circles", "fp_polys", "fp_rects"):
             items = getattr(fp, attr, None)
             if not items:
@@ -252,7 +332,7 @@ def clear_baked_virtual_layers(
                 for g in fp.groups
                 if not (
                     str(getattr(g, "name", "") or "").startswith(_VIRTUAL_GROUP_PREFIX)
-                    and (target_groups is None or str(getattr(g, "name", "")) in target_groups)
+                    and (fp_targets is None or str(getattr(g, "name", "")) in fp_targets)
                 )
             ]
     return removed
@@ -484,39 +564,141 @@ def _user_layer_ordinal(pcb: KiCadPcb, user_index: int) -> int:
     return candidate
 
 
-def _apply_user_layer_names(
-    pcb: KiCadPcb,
-    baked_pairs: Sequence[tuple[str, str]],
-) -> dict[str, str]:
-    """Ensure baked ``User.<N>`` target layers exist in ``pcb.layers`` with readable display names."""
-    labels_by_layer: dict[str, list[str]] = {}
-    for vkey, klayer in baked_pairs:
+def _plan_user_layer_specs(
+    active_keys: Sequence[str],
+    resolved_map: Mapping[str, str],
+    explicit_map: Mapping[str, str] | None,
+) -> dict[str, BakedUserLayerSpec]:
+    """Resolve ``User.<N>`` layer types and display names, pairing front/back categories."""
+    explicit_canon: dict[str, str] | None = None
+    if explicit_map is not None:
+        explicit_canon = {}
+        for raw_key, klayer in explicit_map.items():
+            canon = canonical_virtual_layer_key(raw_key)
+            if canon is not None:
+                explicit_canon[canon] = str(klayer).strip()
+
+    active_set = set(active_keys)
+    pair_suffixes: dict[tuple[str, str], list[str]] = {}
+    unpaired_labels: dict[str, list[str]] = {}
+    handled_keys: set[str] = set()
+
+    for top_key, bot_key, suffix in _PAIRED_VIRTUAL_CATEGORIES:
+        if top_key not in active_set and bot_key not in active_set:
+            continue
+        if explicit_canon is None:
+            has_both = True
+        else:
+            has_both = (
+                (top_key in explicit_canon or top_key in active_set)
+                and (bot_key in explicit_canon or bot_key in active_set)
+            )
+        top_layer = resolved_map[top_key]
+        bot_layer = resolved_map[bot_key]
+        if (
+            has_both
+            and _parse_user_layer_index(top_layer) is not None
+            and _parse_user_layer_index(bot_layer) is not None
+            and top_layer != bot_layer
+        ):
+            bucket = pair_suffixes.setdefault((top_layer, bot_layer), [])
+            if suffix not in bucket:
+                bucket.append(suffix)
+            handled_keys.add(top_key)
+            handled_keys.add(bot_key)
+
+    for vkey in active_keys:
+        if vkey in handled_keys:
+            continue
+        klayer = resolved_map[vkey]
         if _parse_user_layer_index(klayer) is None:
             continue
-        bucket = labels_by_layer.setdefault(klayer, [])
+        bucket = unpaired_labels.setdefault(klayer, [])
         if vkey not in bucket:
             bucket.append(vkey)
+
+    specs: dict[str, BakedUserLayerSpec] = {}
+    paired_layers: dict[str, tuple[LayerType, str]] = {}
+    for (front_layer, back_layer), suffixes in pair_suffixes.items():
+        joined = " / ".join(suffixes)
+        for klayer, ltype, partner, label in (
+            (front_layer, LayerType.FRONT, back_layer, f"F.{joined}"),
+            (back_layer, LayerType.BACK, front_layer, f"B.{joined}"),
+        ):
+            prior = paired_layers.get(klayer)
+            if prior is not None:
+                raise ValueError(
+                    f"Conflicting KiCad layer-pair mapping for {klayer}: "
+                    f"already paired as {prior[0].value} with {prior[1]}, "
+                    f"cannot also pair as {ltype.value} with {partner}"
+                )
+            if klayer in unpaired_labels:
+                raise ValueError(
+                    f"Conflicting KiCad layer mapping for {klayer}: "
+                    f"cannot mix paired {ltype.value} layer ({label}) with unpaired "
+                    f"{', '.join(unpaired_labels[klayer])}"
+                )
+            paired_layers[klayer] = (ltype, partner)
+            specs[klayer] = BakedUserLayerSpec(
+                canonical_name=klayer,
+                layer_type=ltype,
+                user_name=label,
+            )
+
+    for klayer, keys in unpaired_labels.items():
+        specs[klayer] = BakedUserLayerSpec(
+            canonical_name=klayer,
+            layer_type=LayerType.USER,
+            user_name=" / ".join(keys),
+        )
+
+    return dict(
+        sorted(specs.items(), key=lambda item: _parse_user_layer_index(item[0]) or 0)
+    )
+
+
+def _apply_user_layer_specs(
+    pcb: KiCadPcb,
+    specs: Mapping[str, BakedUserLayerSpec],
+    *,
+    rename_user_layers: bool,
+) -> tuple[dict[str, str], dict[str, BakedUserLayerSpec]]:
+    """Ensure ``User.<N>`` layers exist in ``pcb.layers`` with pair types and display names."""
     existing_by_name = {
         str(getattr(layer, "canonical_name", "") or ""): layer for layer in (pcb.layers or ())
     }
-    names = {layer: " / ".join(keys) for layer, keys in labels_by_layer.items()}
-    for klayer, display_name in names.items():
+    applied_names: dict[str, str] = {}
+    applied_specs: dict[str, BakedUserLayerSpec] = {}
+    for klayer, spec in specs.items():
         existing = existing_by_name.get(klayer)
         if existing is not None:
-            existing.user_name = display_name
-            continue
-        user_idx = _parse_user_layer_index(klayer)
-        if user_idx is None:
-            continue
-        new_layer = Layer(
-            ordinal=_user_layer_ordinal(pcb, user_idx),
+            existing.layer_type = spec.layer_type
+            if rename_user_layers:
+                existing.user_name = spec.user_name
+                effective_name = spec.user_name
+            else:
+                effective_name = existing.user_name or ""
+        else:
+            user_idx = _parse_user_layer_index(klayer)
+            if user_idx is None:
+                continue
+            effective_name = spec.user_name if rename_user_layers else ""
+            new_layer = Layer(
+                ordinal=_user_layer_ordinal(pcb, user_idx),
+                canonical_name=klayer,
+                layer_type=spec.layer_type,
+                user_name=effective_name or None,
+            )
+            pcb.layers.append(new_layer)
+            existing_by_name[klayer] = new_layer
+        if rename_user_layers:
+            applied_names[klayer] = spec.user_name
+        applied_specs[klayer] = BakedUserLayerSpec(
             canonical_name=klayer,
-            layer_type=LayerType.USER,
-            user_name=display_name,
+            layer_type=spec.layer_type,
+            user_name=effective_name,
         )
-        pcb.layers.append(new_layer)
-        existing_by_name[klayer] = new_layer
-    return names
+    return applied_names, applied_specs
 
 
 def bake_virtual_layers_to_pcb(
@@ -541,15 +723,15 @@ def bake_virtual_layers_to_pcb(
         )
 
     reports: list[BakeLayerReport] = []
-    baked_pairs: list[tuple[str, str]] = []
+    active_keys: list[str] = []
     seen_keys: set[str] = set()
     for raw_key in opts.layers:
         spec = virtual_layer_spec(raw_key)
         if spec.key in seen_keys:
             continue
         seen_keys.add(spec.key)
+        active_keys.append(spec.key)
         klayer = resolved[spec.key]
-        baked_pairs.append((spec.key, klayer))
         group_name = f"{_VIRTUAL_GROUP_PREFIX}{spec.key}"
         removed = 0
         if opts.clear_existing:
@@ -581,14 +763,23 @@ def bake_virtual_layers_to_pcb(
                 owners=owners,
             )
         )
-    names = _apply_user_layer_names(pcb, baked_pairs) if opts.rename_user_layers else {}
-    return BakeVirtualLayersReport(layers=tuple(reports), collisions=collisions, layer_names=names)
+    planned_specs = _plan_user_layer_specs(active_keys, resolved, opts.layer_map)
+    names, applied_specs = _apply_user_layer_specs(
+        pcb, planned_specs, rename_user_layers=opts.rename_user_layers
+    )
+    return BakeVirtualLayersReport(
+        layers=tuple(reports),
+        collisions=collisions,
+        layer_names=names,
+        layer_specs=applied_specs,
+    )
 
 
 __all__ = [
     "DEFAULT_KICAD_VIRTUAL_LAYER_MAP",
     "DEFAULT_VDOC_LAYER_PRESET",
     "VDOC_LAYER_PRESETS",
+    "BakedUserLayerSpec",
     "BakeLayerReport",
     "BakeVirtualLayersOptions",
     "BakeVirtualLayersReport",
@@ -597,6 +788,8 @@ __all__ = [
     "clear_baked_virtual_layers",
     "detect_user_layer_collisions",
     "normalize_vdoc_preset",
+    "paired_virtual_counterpart",
     "resolve_kicad_layer_map",
     "resolve_vdoc_preset_layer_map",
+    "virtual_group_names_for_footprint_side",
 ]

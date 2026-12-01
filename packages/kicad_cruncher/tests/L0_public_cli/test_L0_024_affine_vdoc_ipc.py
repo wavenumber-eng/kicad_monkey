@@ -20,6 +20,7 @@ from kicad_monkey.fab.virtual import (
     VirtualLayerOptions,
     bake_virtual_layers_to_pcb,
 )
+from kicad_monkey.kicad_base import LayerType
 
 RACK = {
     "id": "L0_024",
@@ -157,6 +158,20 @@ def test_live_plan_rejects_copper_destination(tmp_path) -> None:
                 layers=("CAPACITORS_TOP",), layer_map={"CAPACITORS_TOP": "F.Cu"}
             ),
         )
+
+
+def test_paired_user_layers_round_trip_through_pcb_parser() -> None:
+    source = BOARD.replace(
+        '(25 "Edge.Cuts" user))',
+        '(25 "Edge.Cuts" user) (45 "User.4" front "F.Assembly Text")'
+        ' (47 "User.5" back "B.Assembly Text"))',
+    )
+    board = KiCadPcb.from_string(source)
+    assert [(layer.layer_type, layer.user_name) for layer in board.layers[-2:]] == [
+        (LayerType.FRONT, "F.Assembly Text"),
+        (LayerType.BACK, "B.Assembly Text"),
+    ]
+    assert KiCadPcb.from_string(board.to_string()).layers == board.layers
 
 
 def test_live_bake_puts_inductor_marks_inside_the_placed_footprint(tmp_path) -> None:
@@ -555,3 +570,168 @@ def test_live_hardening_path_guard_layer_hide_and_cross_mode_clear(tmp_path) -> 
     dup_plan = plan_live_vdoc(dup_src, board_path=path, options=OPTIONS)
     with pytest.raises(ValueError, match="Duplicate footprint UUID"):
         render_footprint_vdoc(dup_src, dup_plan)
+
+
+def test_nonadjacent_paired_user_layers_file_live_clean_and_both_flip_directions(tmp_path) -> None:
+    from kicad_cruncher.kicad_cruncher_pcb_clean import (
+        apply_pcb_clean_to_board,
+        default_pcb_clean_config,
+    )
+    from kicad_cruncher.kicad_cruncher_vdoc_reload import _authored_tree
+    from kicad_monkey.fab.virtual import CapacitorLayerOptions
+
+    # Single top capacitor C1 on F.Cu (no bottom capacitors), plus User.12 / User.16 NOT enabled yet.
+    cap_board = """(kicad_pcb (version 20261031) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (2 "B.Cu" signal)
+    (25 "Edge.Cuts" user)
+    (33 "B.Fab" user)
+    (35 "F.Fab" user)
+    (39 "User.1" user "Legacy Aux"))
+  (gr_rect (start 0 0) (end 40 30) (stroke (width 0.15) (type solid))
+    (layer "Edge.Cuts") (uuid "e9aa0905-9917-45ac-afab-851c15bc91ce"))
+  (gr_rect (start 26 16) (end 34 24) (stroke (width 0.15) (type solid))
+    (layer "Edge.Cuts") (uuid "95f0c7d2-d885-4857-be9a-d595103882e1"))
+  (footprint "Capacitor_SMD:C_0805" (layer "F.Cu")
+    (transform (translate 10 12) (rotate 0) (scale 1 1))
+    (uuid "11111111-1111-4111-8111-111111111111")
+    (property "Reference" "C1" (at 0 0) (layer "F.Fab") (hide yes)
+      (effects (font (size 1 1) (thickness 0.15))))
+    (property "Value" "100nF" (at 0 2) (layer "F.Fab") (hide yes)
+      (effects (font (size 1 1) (thickness 0.15))))
+    (pad "1" smd rect (at -1 0) (size 1 1.2) (layers "F.Cu" "F.Paste" "F.Mask"))
+    (pad "2" smd rect (at 1 0) (size 1 1.2) (layers "F.Cu" "F.Paste" "F.Mask")))
+)
+"""
+    pair_map = {
+        "CUTOUTS": "User.1",
+        "ASSEMBLY_OUTLINES_TOP": "F.Fab",
+        "ASSEMBLY_OUTLINES_BOTTOM": "B.Fab",
+        "CAPACITORS_TOP": "User.12",
+        "CAPACITORS_BOTTOM": "User.16",
+    }
+    opts = BakeVirtualLayersOptions(
+        layers=("CUTOUTS", "ASSEMBLY_OUTLINES_TOP", "ASSEMBLY_OUTLINES_BOTTOM", "CAPACITORS_TOP", "CAPACITORS_BOTTOM"),
+        layer_map=pair_map,
+        virtual_options=VirtualLayerOptions(
+            capacitors=CapacitorLayerOptions(visibility_mode="all")
+        ),
+        rename_user_layers=True,
+    )
+
+    # 1. File bake enables BOTH nonadjacent User.12 (front) and User.16 (back) even with 0 bottom caps,
+    #    keeps CUTOUTS Auxiliary (user), and leaves F.Fab/B.Fab native.
+    file_pcb = KiCadPcb.from_string(cap_board)
+    bake_virtual_layers_to_pcb(file_pcb, file_pcb.fab().view(), opts)
+    file_layers = {layer.canonical_name: layer for layer in file_pcb.layers}
+    assert file_layers["User.1"].layer_type == LayerType.USER
+    assert file_layers["User.1"].user_name == "CUTOUTS"
+    assert file_layers["User.12"].layer_type == LayerType.FRONT
+    assert file_layers["User.12"].user_name == "F.Capacitors"
+    assert file_layers["User.16"].layer_type == LayerType.BACK
+    assert file_layers["User.16"].user_name == "B.Capacitors"
+    assert file_layers["F.Fab"].layer_type == LayerType.USER
+    assert file_layers["B.Fab"].layer_type == LayerType.USER
+
+    # 2. Live bake + reload verification enables both nonadjacent layers identically and passes _authored_tree.
+    path = tmp_path / "cap_pair.kicad_pcb"
+    plan = plan_live_vdoc(cap_board, board_path=path, options=opts)
+    assert plan.added_layers == frozenset({"User.12", "User.16"})
+    rendered = render_footprint_vdoc(cap_board, plan)
+    assert _authored_tree(rendered, plan) == _authored_tree(cap_board, plan)
+    counts = _group_counts(rendered, plan)
+    c1_uid = "11111111-1111-4111-8111-111111111111"
+    assert counts[c1_uid, "Virtual_CAPACITORS_TOP"] > 0
+    assert counts[c1_uid, "Virtual_CAPACITORS_BOTTOM"] == 0
+
+    live_pcb = KiCadPcb.from_string(rendered)
+    live_layers = {layer.canonical_name: layer for layer in live_pcb.layers}
+    assert live_layers["User.1"].layer_type == LayerType.USER
+    assert live_layers["User.1"].user_name == "CUTOUTS"
+    assert live_layers["User.12"].layer_type == LayerType.FRONT
+    assert live_layers["User.12"].user_name == "F.Capacitors"
+    assert live_layers["User.16"].layer_type == LayerType.BACK
+    assert live_layers["User.16"].user_name == "B.Capacitors"
+    assert {g.name for g in live_pcb.footprints[0].groups} == {
+        "Virtual_ASSEMBLY_OUTLINES_TOP",
+        "Virtual_CAPACITORS_TOP",
+    }
+
+    # 3. Clean preserves paired front/back User layers (type + F./B. names) while resetting unpaired User.1.
+    cleaned_pcb = KiCadPcb.from_string(rendered)
+    apply_pcb_clean_to_board(cleaned_pcb, default_pcb_clean_config())
+    cleaned_layers = {layer.canonical_name: layer for layer in cleaned_pcb.layers}
+    assert cleaned_layers["User.1"].user_name is None
+    assert cleaned_layers["User.12"].layer_type == LayerType.FRONT
+    assert cleaned_layers["User.12"].user_name == "F.Capacitors"
+    assert cleaned_layers["User.16"].layer_type == LayerType.BACK
+    assert cleaned_layers["User.16"].user_name == "B.Capacitors"
+
+    # 4. Simulate an earlier unpaired flip (C1 moved to B.Cu while old Virtual_CAPACITORS_TOP stayed on User.12)
+    #    and a native F flip (C1 moved to B.Cu with fp_lines flipped to User.16, group still named *_TOP):
+    #    rebaking regenerates cleanly from C1's current side (B.Cu) onto User.16 under Virtual_CAPACITORS_BOTTOM.
+    def _flip_footprint(text: str, to_back: bool, *, flip_user_layers: bool) -> str:
+        pcb = KiCadPcb.from_string(text)
+        fp = pcb.footprints[0]
+        fp.layer = "B.Cu" if to_back else "F.Cu"
+        for pad in fp.pads:
+            pad.layers = [
+                ("B." + l[2:] if to_back and l.startswith("F.") else "F." + l[2:] if (not to_back) and l.startswith("B.") else l)
+                for l in pad.layers
+            ]
+        if flip_user_layers:
+            for col in (fp.fp_lines, fp.fp_arcs, fp.fp_circles, fp.fp_polys):
+                for item in col:
+                    if item.layer == "User.12" and to_back:
+                        item.layer = "User.16"
+                    elif item.layer == "User.16" and not to_back:
+                        item.layer = "User.12"
+                    elif item.layer == "F.Fab" and to_back:
+                        item.layer = "B.Fab"
+                    elif item.layer == "B.Fab" and not to_back:
+                        item.layer = "F.Fab"
+        return pcb.to_string()
+
+    # 4a. Earlier unpaired flip (stranded top graphics on User.12 inside B.Cu footprint) -> rebake bottom only
+    stranded_back = _flip_footprint(rendered, to_back=True, flip_user_layers=False)
+    back_only_opts = BakeVirtualLayersOptions(
+        layers=("CAPACITORS_BOTTOM",),
+        layer_map={"CAPACITORS_TOP": "User.12", "CAPACITORS_BOTTOM": "User.16"},
+        virtual_options=VirtualLayerOptions(capacitors=CapacitorLayerOptions(visibility_mode="all")),
+    )
+    back_plan = plan_live_vdoc(stranded_back, board_path=path, options=back_only_opts)
+    back_rendered = render_footprint_vdoc(stranded_back, back_plan)
+    assert _authored_tree(back_rendered, back_plan) == _authored_tree(stranded_back, back_plan)
+    back_pcb = KiCadPcb.from_string(back_rendered)
+    assert "Virtual_CAPACITORS_TOP" not in {g.name for g in back_pcb.footprints[0].groups}
+    assert "Virtual_CAPACITORS_BOTTOM" in {g.name for g in back_pcb.footprints[0].groups}
+    assert not any(line.layer == "User.12" for line in back_pcb.footprints[0].fp_lines)
+    assert any(line.layer == "User.16" for line in back_pcb.footprints[0].fp_lines)
+
+    # 4b. Flip back to front (B.Cu -> F.Cu) with paired User.16 -> User.12 -> rebake restores Virtual_CAPACITORS_TOP
+    flipped_to_front = _flip_footprint(back_rendered, to_back=False, flip_user_layers=True)
+    front_plan = plan_live_vdoc(flipped_to_front, board_path=path, options=opts)
+    front_rendered = render_footprint_vdoc(flipped_to_front, front_plan)
+    assert _authored_tree(front_rendered, front_plan) == _authored_tree(flipped_to_front, front_plan)
+    front_pcb = KiCadPcb.from_string(front_rendered)
+    assert {g.name for g in front_pcb.footprints[0].groups} == {
+        "Virtual_ASSEMBLY_OUTLINES_TOP",
+        "Virtual_CAPACITORS_TOP",
+    }
+    assert any(line.layer == "User.12" for line in front_pcb.footprints[0].fp_lines)
+    assert not any(line.layer == "User.16" for line in front_pcb.footprints[0].fp_lines)
+
+    # 5. Conflicting pair assignment raises a clear error
+    bad_opts = BakeVirtualLayersOptions(
+        layers=("CAPACITORS_TOP", "CAPACITORS_BOTTOM", "INDUCTORS_TOP", "INDUCTORS_BOTTOM"),
+        layer_map={
+            "CAPACITORS_TOP": "User.12",
+            "CAPACITORS_BOTTOM": "User.16",
+            "INDUCTORS_TOP": "User.12",
+            "INDUCTORS_BOTTOM": "User.18",
+        },
+    )
+    with pytest.raises(ValueError, match="Conflicting KiCad layer-pair mapping"):
+        bake_virtual_layers_to_pcb(KiCadPcb.from_string(cap_board), KiCadPcb.from_string(cap_board).fab().view(), bad_opts)

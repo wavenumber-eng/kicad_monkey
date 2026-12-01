@@ -30,7 +30,19 @@ if TYPE_CHECKING:
 def _group_counts(source: str, plan: LiveVdocPlan) -> Counter[tuple[str | None, str]]:
     root = parse_sexp(source)
     entries = _layer_entries(root)
+    for key, spec in plan.layer_specs.items():
+        entry = entries.get(key)
+        if entry is None:
+            raise ValueError(f"KiCad did not enable expected layer {key}")
+        if len(entry) <= 2 or str(entry[2]) != spec.layer_type.value:
+            raise ValueError(
+                f"KiCad did not load expected layer type {spec.layer_type.value!r} for {key}"
+            )
+        if key in plan.layer_names and entry[3:4] != [plan.layer_names[key]]:
+            raise ValueError(f"KiCad did not load the expected display name for {key}")
     for key, name in plan.layer_names.items():
+        if key in plan.layer_specs:
+            continue
         if entries.get(key, [])[3:4] != [name]:
             raise ValueError(f"KiCad did not load the expected display name for {key}")
     chosen = {group.name: group.layer for group in plan.groups}
@@ -70,8 +82,18 @@ def _group_counts(source: str, plan: LiveVdocPlan) -> Counter[tuple[str | None, 
 def _authored_tree(source: str, plan: LiveVdocPlan) -> list:
     root = parse_sexp(source)
     _remove_footprint_vdoc(root, {group.name for group in plan.groups})
+    layers_elem = find_element(root, "layers")
+    if layers_elem is not None and plan.added_layers:
+        layers_elem[1:] = [
+            entry
+            for entry in layers_elem[1:]
+            if not (isinstance(entry, list) and len(entry) > 1 and str(entry[1]) in plan.added_layers)
+        ]
+    managed_layers = set(plan.layer_specs) | set(plan.layer_names)
     for key, entry in _layer_entries(root).items():
-        if key in plan.layer_names:
+        if key in managed_layers:
+            if len(entry) > 2:
+                entry[2] = "user"
             _clear_layer_display_name(entry)
     return root
 

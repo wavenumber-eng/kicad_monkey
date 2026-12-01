@@ -52,6 +52,8 @@ class LayerType(Enum):
     MIXED = "mixed"
     JUMPER = "jumper"
     AUXILIARY = "auxiliary"
+    FRONT = "front"
+    BACK = "back"
     USER = "user"
 
 

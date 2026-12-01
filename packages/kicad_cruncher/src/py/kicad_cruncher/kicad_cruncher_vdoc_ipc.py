@@ -16,6 +16,12 @@ from kicad_monkey.fab.virtual import (
     bake_virtual_layers_to_pcb,
     resolve_vdoc_preset_layer_map,
 )
+from kicad_monkey.fab.virtual._bake import (
+    BakedUserLayerSpec,
+    _parse_user_layer_index,
+    _user_layer_ordinal,
+    virtual_group_names_for_footprint_side,
+)
 from kicad_monkey.kicad_base import find_all_elements, find_element, get_value
 from kicad_monkey.kicad_pcb_gr_arc import GrArc
 from kicad_monkey.kicad_pcb_gr_circle import FillType, GrCircle
@@ -61,6 +67,8 @@ class LiveVdocPlan:
     snapshot_sha256: str
     groups: tuple[LiveVdocGroup, ...]
     layer_names: Mapping[str, str] = field(default_factory=dict)
+    layer_specs: Mapping[str, BakedUserLayerSpec] = field(default_factory=dict)
+    added_layers: frozenset[str] = field(default_factory=frozenset)
 
 
 def _digest(source: str) -> str:
@@ -135,6 +143,8 @@ def plan_live_vdoc(
         )
     }
     groups = {group.name: group for group in pcb.groups}
+    layer_specs = dict(report.layer_specs)
+    added_layers = frozenset(key for key in layer_specs if key not in enabled)
     return LiveVdocPlan(
         board_path.resolve(),
         _digest(source),
@@ -149,7 +159,9 @@ def plan_live_vdoc(
             )
             for layer in report.layers
         ),
-        {key: name for key, name in report.layer_names.items() if key in enabled},
+        dict(report.layer_names),
+        layer_specs,
+        added_layers,
     )
 
 
@@ -159,8 +171,17 @@ _GRAPHIC_TYPES = {"line", "arc", "circle", "poly", "rect"}
 def _remove_footprint_vdoc(board: list, names: set[str]) -> None:
     """Remove selected generated groups in a scratch tree, including legacy root groups."""
     for container in (board, *find_all_elements(board, "footprint")):
+        target_names = (
+            names
+            if container is board
+            else virtual_group_names_for_footprint_side(
+                names, str(get_value(container, "layer") or "F.Cu")
+            )
+        )
         managed = [
-            group for group in find_all_elements(container, "group") if str(group[1]) in names
+            group
+            for group in find_all_elements(container, "group")
+            if str(group[1]) in target_names
         ]
         children = {
             str(uid): node
@@ -209,6 +230,69 @@ def _clear_layer_display_name(entry: list) -> None:
         del entry[3]
 
 
+def _apply_layer_specs_to_sexp(
+    root: list,
+    pcb: KiCadPcb,
+    plan: LiveVdocPlan,
+) -> set[str]:
+    """Update existing ``User.<N>`` entries and enable any newly paired ``User.<N>`` layers."""
+    layers_elem = find_element(root, "layers")
+    if layers_elem is None:
+        layers_elem = ["layers"]
+        root.append(layers_elem)
+    entries = _layer_entries(root)
+
+    # Apply typed layer specs (including enabling both sides of a front/back User pair).
+    for key, spec in plan.layer_specs.items():
+        entry = entries.get(key)
+        if entry is not None:
+            if len(entry) > 2:
+                entry[2] = spec.layer_type.value
+            if key in plan.layer_names:
+                _set_layer_display_name(entry, plan.layer_names[key])
+        else:
+            user_idx = _parse_user_layer_index(key)
+            if user_idx is None:
+                continue
+            ordinal = _user_layer_ordinal(pcb, user_idx)
+            new_entry: list[object] = [ordinal, QuotedString(key), spec.layer_type.value]
+            if spec.user_name:
+                new_entry.append(QuotedString(spec.user_name))
+            # Insert in canonical User.N order among existing User.N layers (after copper/fixed layers).
+            insert_at = len(layers_elem)
+            for idx in range(1, len(layers_elem)):
+                cand = layers_elem[idx]
+                if not isinstance(cand, list) or len(cand) < 2:
+                    continue
+                cand_user_idx = _parse_user_layer_index(str(cand[1]))
+                if cand_user_idx is not None and cand_user_idx > user_idx:
+                    insert_at = idx
+                    break
+            layers_elem.insert(insert_at, new_entry)
+            entries[key] = new_entry
+            # Keep pcb.layers aware of the allocated ordinal so subsequent newly added layers stay unique.
+            from kicad_monkey.kicad_pcb_other import Layer
+
+            pcb.layers.append(
+                Layer(
+                    ordinal=ordinal,
+                    canonical_name=key,
+                    layer_type=spec.layer_type,
+                    user_name=spec.user_name or None,
+                )
+            )
+
+    # Fallback for any direct plan.layer_names not present in layer_specs.
+    for key, name in plan.layer_names.items():
+        if key in plan.layer_specs:
+            continue
+        entry = entries.get(key)
+        if entry is not None:
+            _set_layer_display_name(entry, name)
+
+    return set(entries)
+
+
 def render_footprint_vdoc(source: str, plan: LiveVdocPlan) -> str:
     """Materialize the selected Fab graphics as native graphics owned by placed footprints."""
     if _digest(source) != plan.snapshot_sha256:
@@ -226,10 +310,7 @@ def render_footprint_vdoc(source: str, plan: LiveVdocPlan) -> str:
         nodes[uid_str] = node
     pcb = KiCadPcb.from_sexp(root)
     footprints = {fp.uuid: fp for fp in pcb.footprints}
-    enabled = {str(layer.canonical_name) for layer in pcb.layers}
-    for key, entry in _layer_entries(root).items():
-        if key in plan.layer_names:
-            _set_layer_display_name(entry, plan.layer_names[key])
+    enabled = _apply_layer_specs_to_sexp(root, pcb, plan)
 
     for group in plan.groups:
         if group.graphics and group.layer not in enabled:

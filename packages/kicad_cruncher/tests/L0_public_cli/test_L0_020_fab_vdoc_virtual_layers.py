@@ -248,11 +248,23 @@ def test_kcr_vdoc_presets_shared_clean_takeover_and_layer_naming(tmp_path: Path)
     assert not any(t.layer == "F.Fab" for t in fp.fp_texts)
     assert not any(getattr(g, "uuid", None) == "stale-u1" for g in pcb_fab.gr_lines)
 
+    from kicad_monkey.kicad_base import LayerType
+
     layers_by_name = {layer.canonical_name: layer for layer in pcb_fab.layers}
     assert layers_by_name["F.Fab"].user_name is None
+    assert layers_by_name["F.Fab"].layer_type == LayerType.USER
+    assert layers_by_name["B.Fab"].layer_type == LayerType.USER
     assert layers_by_name["F.CrtYd"].user_name == "F.Courtyard"
+    assert layers_by_name["User.1"].layer_type == LayerType.USER
     assert layers_by_name["User.1"].user_name == "CUTOUTS"
-    assert layers_by_name["User.2"].user_name == "PIN1_TOP"
+    assert layers_by_name["User.2"].layer_type == LayerType.FRONT
+    assert layers_by_name["User.2"].user_name == "F.Pin1"
+    assert layers_by_name["User.3"].layer_type == LayerType.BACK
+    assert layers_by_name["User.3"].user_name == "B.Pin1"
+    assert layers_by_name["User.4"].layer_type == LayerType.FRONT
+    assert layers_by_name["User.4"].user_name == "F.Diodes"
+    assert layers_by_name["User.5"].layer_type == LayerType.BACK
+    assert layers_by_name["User.5"].user_name == "B.Diodes"
 
     groups_by_name = {g.name: set(g.members) for g in pcb_fab.groups}
     assert "Virtual_ASSEMBLY_OUTLINES_TOP" in groups_by_name
@@ -282,9 +294,13 @@ def test_kcr_vdoc_presets_shared_clean_takeover_and_layer_naming(tmp_path: Path)
     }
     assert all(outlines_gr[u] == "F.Fab" for u in outlines_groups["Virtual_ASSEMBLY_OUTLINES_TOP"])
     assert all(outlines_gr[u] == "User.6" for u in outlines_groups["Virtual_ASSEMBLY_DESIGNATORS_TOP"])
-    assert {l.canonical_name: l.user_name for l in pcb_outlines.layers}["User.6"] == "ASSEMBLY_DESIGNATORS_TOP"
+    outlines_layers = {l.canonical_name: l for l in pcb_outlines.layers}
+    assert outlines_layers["User.6"].layer_type == LayerType.FRONT
+    assert outlines_layers["User.6"].user_name == "F.Assembly Designators"
+    assert outlines_layers["User.7"].layer_type == LayerType.BACK
+    assert outlines_layers["User.7"].user_name == "B.Assembly Designators"
 
-    # 3) Preset "user-only": outlines on User.6, designators on User.8
+    # 3) Preset "user-only": outlines on User.6/7, designators on User.8/9
     baked_user = tmp_path / "baked_user_only.kicad_pcb"
     args_user = parser.parse_args(
         ["vdoc", str(board_path), "--preset", "user-only", "-o", str(baked_user)]
@@ -300,6 +316,15 @@ def test_kcr_vdoc_presets_shared_clean_takeover_and_layer_naming(tmp_path: Path)
     }
     assert all(user_gr[u] == "User.6" for u in user_groups["Virtual_ASSEMBLY_OUTLINES_TOP"])
     assert all(user_gr[u] == "User.8" for u in user_groups["Virtual_ASSEMBLY_DESIGNATORS_TOP"])
+    user_layers = {l.canonical_name: l for l in pcb_user.layers}
+    assert user_layers["User.6"].layer_type == LayerType.FRONT
+    assert user_layers["User.6"].user_name == "F.Assembly Outlines"
+    assert user_layers["User.7"].layer_type == LayerType.BACK
+    assert user_layers["User.7"].user_name == "B.Assembly Outlines"
+    assert user_layers["User.8"].layer_type == LayerType.FRONT
+    assert user_layers["User.8"].user_name == "F.Assembly Designators"
+    assert user_layers["User.9"].layer_type == LayerType.BACK
+    assert user_layers["User.9"].user_name == "B.Assembly Designators"
 
     # 4) --clean-only cleans without baking Virtual_* groups
     cleaned_only = tmp_path / "cleaned_only.kicad_pcb"
