@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from kicad_cruncher._cruncher_console import CruncherUI
+from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
 from kicad_cruncher.kicad_cruncher_pcb_clean import (
     PCB_CLEAN_CONFIG_FILENAME,
     apply_pcb_clean,
@@ -18,6 +19,14 @@ from kicad_cruncher.kicad_cruncher_pcb_embed_models import (
     cmd_pcb_embed_models,
     register_embed_models_subparser,
 )
+from kicad_cruncher.kicad_cruncher_pcb_live_tools import (
+    cmd_pcb_focus,
+    cmd_pcb_inspect,
+    cmd_pcb_place_silk,
+    cmd_pcb_props,
+    cmd_pcb_rules,
+    register_pcb_live_subparsers,
+)
 
 
 def cmd_pcb(args: argparse.Namespace) -> int:
@@ -27,6 +36,16 @@ def cmd_pcb(args: argparse.Namespace) -> int:
         return _cmd_pcb_clean(args)
     if action == "embed-models":
         return cmd_pcb_embed_models(args)
+    if action == "inspect":
+        return cmd_pcb_inspect(args)
+    if action == "props":
+        return cmd_pcb_props(args)
+    if action == "rules":
+        return cmd_pcb_rules(args)
+    if action == "focus":
+        return cmd_pcb_focus(args)
+    if action == "place-silk":
+        return cmd_pcb_place_silk(args)
     pcb_parser = getattr(args, "pcb_parser", None)
     if pcb_parser is not None:
         pcb_parser.print_help(sys.stderr)
@@ -40,8 +59,11 @@ def _cmd_pcb_clean(args: argparse.Namespace) -> int:
         from kicad_cruncher.kicad_cruncher_pcb_clean_ipc import cmd_pcb_clean_live
 
         return cmd_pcb_clean_live(args)
-    if getattr(args, "ipc_socket", None):
-        CruncherUI.from_args(args).step_err("--ipc-socket requires --live")
+    if any(
+        getattr(args, opt, None)
+        for opt in ("ipc_socket", "ipc_timeout", "reload", "reload_kicad_cli")
+    ):
+        CruncherUI.from_args(args).step_err("--ipc-socket, --ipc-timeout, and reload options require --live")
         return 1
     write_config = getattr(args, "write_config", None)
     if write_config is not None:
@@ -93,14 +115,19 @@ def register_parser(
         help=f"PCB clean JSONC config ({PCB_CLEAN_CONFIG_FILENAME})",
     )
     clean_parser.add_argument("--write-config", help="Write the default PCB clean config")
-    clean_parser.add_argument("--live", action="store_true", help="Clean the open PCB through IPC")
-    clean_parser.add_argument("--ipc-socket", help="KiCad IPC socket for --live")
+    add_live_arguments(
+        clean_parser,
+        include_reload=True,
+        live_help="Clean the open PCB through IPC",
+        reload_help="Apply full cleanup (including user-layer name resets) via verified headless reload",
+    )
     clean_mode = clean_parser.add_mutually_exclusive_group()
     clean_mode.add_argument("--dry-run", action="store_true", help="Write a cleanup plan only")
     clean_mode.add_argument("--apply", action="store_true", help="Apply cleanup mutations")
     clean_parser.set_defaults(handler=cmd_pcb)
 
     register_embed_models_subparser(pcb_subparsers, cmd_pcb)
+    register_pcb_live_subparsers(pcb_subparsers, cmd_pcb)
 
     parser.set_defaults(handler=cmd_pcb, pcb_parser=parser)
     return parser

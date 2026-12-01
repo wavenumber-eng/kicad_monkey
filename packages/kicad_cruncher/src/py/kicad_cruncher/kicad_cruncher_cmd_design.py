@@ -1286,7 +1286,19 @@ def _write_design_review_bundle_staged(
 
 def cmd_design(args: argparse.Namespace) -> int:
     """Generate a KiCad D0 design review bundle from a project or schematic."""
+    from kicad_cruncher.kicad_cruncher_live_ipc import LiveIpcError, live_pcb_read_context
+
     ui = DesignReviewUI.from_args(args)
+    try:
+        with live_pcb_read_context(args, client_name="kcr-design", prefer_project=True):
+            return _cmd_design_body(args, ui)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        log.error("Design review live error: %s", exc)
+        ui.step_err("Design review live error:", str(exc))
+        return 1
+
+
+def _cmd_design_body(args: argparse.Namespace, ui: DesignReviewUI) -> int:
     raw_file = str(args.file) if args.file else None
     input_file = _resolve_input_file(raw_file)
     if input_file is None:
@@ -1423,6 +1435,12 @@ def register_parser(
         "--no-indexes",
         action="store_true",
         help="exclude lookup indexes from raw design JSON when --include-source-docs is set",
+    )
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(
+        design_parser,
+        live_help="Read the open KiCad PCB snapshot over IPC into the design review bundle",
     )
     design_parser.add_argument(
         "--no-color",

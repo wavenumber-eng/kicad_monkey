@@ -363,6 +363,23 @@
       ]
     },
     {
+      "name": "sch",
+      "path": [
+        "sch"
+      ],
+      "status": "public",
+      "summary": "Run schematic co-design utility commands, including batch symbol property and visibility edits.",
+      "design_doc": "docs/design/cli/sch.html",
+      "verification_refs": [
+        {
+          "kind": "local_pytest",
+          "target": "tests/L99_signoff/test_L99_002_design_docs.py::test_cli_command_inventory_matches_parser_manifest_and_design_docs",
+          "coverage_mode": "inventory",
+          "rationale": "L99 verifies parser, manifest, CLI index, and per-command design-doc inventory alignment."
+        }
+      ]
+    },
+    {
       "name": "toon",
       "path": [
         "toon"
@@ -395,6 +412,23 @@
           "target": "tests/L3_public_workflows/test_L3_014_toon.py",
           "coverage_mode": "behavior",
           "rationale": "Checks source policy, placement, config, schema, cache and transaction behavior."
+        }
+      ]
+    },
+    {
+      "name": "variant",
+      "path": [
+        "variant"
+      ],
+      "status": "public",
+      "summary": "Inspect and edit KiCad board DNP/fitted assembly variant states in file mode or verified live reload mode.",
+      "design_doc": "docs/design/cli/variant.html",
+      "verification_refs": [
+        {
+          "kind": "local_pytest",
+          "target": "tests/L99_signoff/test_L99_002_design_docs.py::test_cli_command_inventory_matches_parser_manifest_and_design_docs",
+          "coverage_mode": "inventory",
+          "rationale": "L99 verifies parser, manifest, CLI index, and per-command design-doc inventory alignment."
         }
       ]
     },

@@ -27,7 +27,7 @@ Configured PCB SVG views, shaded Toon renders, and agent-first design review bun
 
 ## Projects, Libraries & Assets
 
-Project scaffolding, health checks, local library relinking, asset extraction, 3D model embedding, and PCB cleanup.
+Project scaffolding, health checks, local library relinking, asset extraction, 3D model embedding, PCB/schematic co-design, and variants.
 
 | Command | Aliases | Runtime | Config | Summary |
 | --- | --- | --- | --- | --- |
@@ -36,7 +36,9 @@ Project scaffolding, health checks, local library relinking, asset extraction, 3
 | [`kcr health`](commands/health.md) | — | Python | — | Run a read-only audit of project assets, missing footprints, and embedded vs. external 3D models. |
 | [`kcr megamaid`](commands/megamaid.md) | — | Python | — | Build a non-destructive project dissection bundle (libraries, models, embedded assets, design review). |
 | [`kcr lib-extract`](commands/lib-extract.md) | `library-extract` | Python | — | Extract non-power symbols and footprints from a project into clean reusable libraries. |
-| [`kcr pcb`](commands/pcb.md) | — | Python | Explicit `--config <FILE>` | Board and footprint maintenance: plan/apply doc-layer cleanup (`clean`) and embed 3D STEP models (`embed-models`). |
+| [`kcr pcb`](commands/pcb.md) | — | Python | Explicit `--config <FILE>` | PCB co-design & maintenance: `clean`, `embed-models`, `inspect`, `props`, `rules`, `focus`, and `place-silk`. |
+| [`kcr sch`](commands/sch.md) | — | Python | — | Schematic co-design utilities: plan and apply batch symbol property/visibility edits (`props`). |
+| [`kcr variant`](commands/variant.md) | — | Python | — | Inspect and edit KiCad board DNP/fitted assembly variant states (`edit`) on disk or via live reload. |
 
 ## KiCad Environment & Utilities
 
@@ -44,5 +46,5 @@ Local KiCad installation inspection, process management, preference discovery, a
 
 | Command | Aliases | Runtime | Config | Summary |
 | --- | --- | --- | --- | --- |
-| [`kcr kicad`](commands/kicad.md) | — | Python | — | Inspect local KiCad installs, preferences, and running processes; launch or stop KiCad apps. |
+| [`kcr kicad`](commands/kicad.md) | — | Python | — | Inspect local KiCad installs, live IPC sessions (`live`), preferences, and running processes. |
 | [`kcr version`](commands/version.md) | — | Python + Rust | — | Print installed `kicad-cruncher` and `kicad-monkey` versions. |

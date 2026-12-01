@@ -15,7 +15,9 @@ kcr fab [-h] [--doc PCBDOC] [--config CONFIG]
     [--no-gerbers] [--ipc2581] [--pnp] [--bom]
     [--micro-step] [--virtual-layers VIRTUAL_LAYERS]
     [--no-virtual-layers] [--bake] [--force-bake]
-    [--examples EXAMPLES] [--dry-run] [--no-color]
+    [--examples EXAMPLES] [--dry-run] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--no-color]
     [file]
 ```
 
@@ -56,6 +58,9 @@ k3 fab [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [-o OUT
 | `--force-bake` | Overwrite occupied KiCad User.* layers when --bake is set |
 | `--examples` `EXAMPLES` | Max diagnostic examples printed per code (default: 3) |
 | `--dry-run` | Compute all outputs and report counts without writing files |
+| `--live` | Read the open KiCad PCB snapshot over IPC (no Ctrl+S needed) |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works

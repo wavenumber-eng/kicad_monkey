@@ -12,7 +12,9 @@ Generate Bill of Materials (BOM) from KiCad .kicad_sch or .kicad_pro files. CSV/
 kcr bom [-h] [-o OUTPUT]
     [--format {csv,json,raw-json,generic-json,legacy-json,grouped-json,grouped-csv,grouped-xlsx,jlc-csv,jlc-xlsx,xlsx}]
     [--config CONFIG] [--write-config [PATH]]
-    [--variant VARIANT] [--all-variants] [--no-color]
+    [--variant VARIANT] [--all-variants] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--no-color]
     [file]
 ```
 
@@ -40,6 +42,9 @@ k3 bom [-o OUTPUT] [--format {csv,grouped-csv,jlc-csv,json,raw-json,grouped-json
 | `--write-config` `PATH` | Write a documented JSONC BOM/PnP config template |
 | `--variant` `VARIANT` | Filter by specific variant name |
 | `--all-variants` | Generate BOM for all variants (plus base) |
+| `--live` | Read the open KiCad PCB snapshot over IPC for BOM generation |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works

@@ -11,7 +11,8 @@ Scan a KiCad project for local assets, embedded model references, external STEP/
 ```sh
 kcr health [-h] [-o OUTPUT] [--fail-on-issues]
     [--require-embedded] [--show-exempt] [--show-all]
-    [--json] [--no-color]
+    [--json] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--no-color]
     [file]
 ```
 
@@ -31,6 +32,9 @@ kcr health [-h] [-o OUTPUT] [--fail-on-issues]
 | `--show-exempt` | List expected model-less footprints (test points, fiducials, mounting holes, DNP) |
 | `--show-all` | Show every table row instead of truncating after 15 rows |
 | `--json` | Also print the machine-readable JSON report to stdout |
+| `--live` | Audit the open KiCad PCB snapshot over IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works

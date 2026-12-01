@@ -18,6 +18,7 @@ kcr kicad [-h] <kicad-action> ...
 | --- | --- |
 | `kcr kicad installs` | Discover installed KiCad releases and executables on this workstation. |
 | `kcr kicad launch` | Launch a KiCad application executable with optional project path and passthrough arguments. |
+| `kcr kicad live` | Connect to KiCad's IPC API and report the open PCB path, project, dirty state, enabled layers, and matching kicad-cli executable. |
 | `kcr kicad prefs` | Inspect KiCad config, documents, plugin roots, and IPC API settings. |
 | `kcr kicad running` | List currently running KiCad-family processes with PID, version, and executable path. |
 | `kcr kicad stop` | Preview (dry-run by default) or terminate matching running KiCad processes. |
@@ -66,6 +67,23 @@ kcr kicad launch [-h] [--version VERSION]
 | `--new` | Pass KiCad --new so the project manager does not reload the previous project (valid with --app kicad only) |
 | `--dry-run` | Print the resolved command line without launching the process |
 | `--json` | Emit machine-readable JSON (kicad_cruncher.kicad.launch.a0) |
+
+### `kcr kicad live`
+
+Connect to KiCad's IPC API and report the open PCB path, project, dirty state, enabled layers, and matching kicad-cli executable.
+
+```sh
+kcr kicad live [-h] [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--json]
+```
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--ipc-socket` `SOCKET` | Explicit KiCad IPC socket path |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.kicad.live.a0) |
 
 ### `kcr kicad prefs`
 

@@ -11,7 +11,8 @@ Generate a clean, agent-first KiCad design review bundle (D0 layout) from .kicad
 ```sh
 kcr design [-h] [-o OUTPUT] [--variant VARIANT]
     [--doc PCBDOC] [--include-source-docs]
-    [--no-indexes] [--no-color]
+    [--no-indexes] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--no-color]
     [file]
 ```
 
@@ -38,6 +39,9 @@ k3 design [-o OUTPUT] [--variant NAME] [--doc BOARD] [--include-source-docs] [--
 | `--doc`, `--pcbdoc` `PCBDOC` | Select a specific .kicad_pcb file to include in pcb/ |
 | `--include-source-docs` | Also export raw design JSON, netlist JSON, and .net under source_documents/ |
 | `--no-indexes` | Exclude lookup indexes from raw design JSON when --include-source-docs is set |
+| `--live` | Read the open KiCad PCB snapshot over IPC into the design review bundle |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works

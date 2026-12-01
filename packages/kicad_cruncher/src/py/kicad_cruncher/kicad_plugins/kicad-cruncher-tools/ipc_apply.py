@@ -1,3 +1,11 @@
+"""Legacy KiCad plugin IPC mutation shim.
+
+.. deprecated::
+    Superseded by ``kicad_cruncher.kicad_cruncher_live_ipc`` and
+    ``kicad_cruncher.kicad_cruncher_pcb_clean_ipc`` (`kcr pcb clean --live`).
+    Retained solely for compatibility with existing plugin workflow tests.
+"""
+
 from __future__ import annotations
 
 from collections import Counter

@@ -24,6 +24,11 @@ kcr pcb [-h] <pcb-action> ...
 | --- | --- |
 | `kcr pcb clean` | Plan (default) or apply (--apply) documentation-layer cleanup on a .kicad_pcb, .kicad_pro, .kicad_mod, or .pretty library. |
 | `kcr pcb embed-models` | Resolve external STEP/STP models (and .wrl -> .step/.stp siblings) using KiCad preferences and environment variables, then embed them natively (KiCad 10.0.8 zstd level 15 + MMH3-128) at deduplicated board scope (.kicad_pcb) or footprint scope (.kicad_mod). |
+| `kcr pcb focus` | Select and focus specific footprints or nets inside the running KiCad PCB editor via IPC. |
+| `kcr pcb inspect` | Inspect board footprints, properties, 3D models, and layers from disk or the open KiCad session (with optional --selection). |
+| `kcr pcb place-silk` | Offset or rotate footprint Reference silkscreen text on disk or through live KiCad reload. |
+| `kcr pcb props` | Plan (default) or apply (--apply) batch footprint property edits, deletions, and visibility changes. |
+| `kcr pcb rules` | Inspect board rules or apply live text variables, zone refills, and DRC checks via KiCad IPC. |
 
 ### `kcr pcb clean`
 
@@ -32,8 +37,9 @@ Plan (default) or apply (--apply) documentation-layer cleanup on a .kicad_pcb, .
 ```sh
 kcr pcb clean [-h] [--config CONFIG]
     [--write-config WRITE_CONFIG] [--live]
-    [--ipc-socket IPC_SOCKET] [--dry-run |
-    --apply]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--reload] [--reload-kicad-cli PATH]
+    [--dry-run | --apply]
     [file]
 ```
 
@@ -50,7 +56,10 @@ kcr pcb clean [-h] [--config CONFIG]
 | `--config` `CONFIG` | PCB clean JSONC config (pcb.clean.config) |
 | `--write-config` `WRITE_CONFIG` | Write the default PCB clean config |
 | `--live` | Clean the open PCB through IPC |
-| `--ipc-socket` `IPC_SOCKET` | KiCad IPC socket for --live |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--reload` | Apply full cleanup (including user-layer name resets) via verified headless reload |
+| `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
 | `--dry-run` | Write a cleanup plan only. Mutually exclusive with `--apply`. |
 | `--apply` | Apply cleanup mutations. Mutually exclusive with `--dry-run`. |
 
@@ -66,7 +75,9 @@ kcr pcb embed-models [-h] [-o OUTPUT] [--doc PCBDOC]
     [--prune-unused] [--backup]
     [--model-search-dir MODEL_SEARCH_DIR]
     [--no-installed-kicad] [--json]
-    [--no-color]
+    [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--reload]
+    [--reload-kicad-cli PATH] [--no-color]
     [file]
 ```
 
@@ -92,7 +103,172 @@ kcr pcb embed-models [-h] [-o OUTPUT] [--doc PCBDOC]
 | `--model-search-dir` `MODEL_SEARCH_DIR` | Additional 3D model search directory (repeatable) |
 | `--no-installed-kicad` | Do not probe installed KiCad installations or kicad_common.json preferences |
 | `--json` | Emit machine-readable JSON summary to stdout |
+| `--live` | Embed resolved 3D STEP models against the open KiCad PCB snapshot |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--reload` | Verify embedded board copy in headless KiCad and reload the open PCB |
+| `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
 | `--no-color` | Disable ANSI colors and animated spinners |
+
+### `kcr pcb focus`
+
+Select and focus specific footprints or nets inside the running KiCad PCB editor via IPC.
+
+```sh
+kcr pcb focus [-h] [--refs REFS] [--nets NETS] [--clear]
+    [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--json]
+    [file]
+```
+
+#### Positional Arguments
+
+| Argument | Description |
+| --- | --- |
+| `file` | Optional .kicad_pcb / .kicad_pro target to validate against open board |
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--refs` `REFS` | Reference designators to highlight (comma-separated or repeatable) |
+| `--nets` `NETS` | Net names to highlight (comma-separated or repeatable) |
+| `--clear` | Clear the current KiCad editor selection |
+| `--live` | Read from (or apply to) the currently open KiCad PCB via IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.pcb.focus.a0) |
+
+### `kcr pcb inspect`
+
+Inspect board footprints, properties, 3D models, and layers from disk or the open KiCad session (with optional --selection).
+
+```sh
+kcr pcb inspect [-h] [--refs REFS] [--selection] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--json]
+    [file]
+```
+
+#### Positional Arguments
+
+| Argument | Description |
+| --- | --- |
+| `file` | .kicad_pcb or .kicad_pro (optional with --live) |
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--refs` `REFS` | Filter to specific reference designators (comma-separated or repeatable) |
+| `--selection` | Filter to items currently selected in KiCad (requires --live) |
+| `--live` | Read from (or apply to) the currently open KiCad PCB via IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.pcb.inspect.a0) |
+
+### `kcr pcb place-silk`
+
+Offset or rotate footprint Reference silkscreen text on disk or through live KiCad reload.
+
+```sh
+kcr pcb place-silk [-h] [--refs REFS] [--offset-mm DX,DY]
+    [--angle ANGLE] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--reload] [--reload-kicad-cli PATH]
+    [--dry-run | --apply] [--json]
+    [file]
+```
+
+#### Positional Arguments
+
+| Argument | Description |
+| --- | --- |
+| `file` | .kicad_pcb or .kicad_pro (optional with --live) |
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--refs` `REFS` | Reference designators to adjust |
+| `--offset-mm` `DX,DY` | Relative X,Y offset in mm (default: 0,0) |
+| `--angle` `ANGLE` | Explicit rotation angle in degrees |
+| `--live` | Read from (or apply to) the currently open KiCad PCB via IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--reload` | Verify in headless KiCad, save, back up, and reload the open board (clears PCB undo history) |
+| `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
+| `--dry-run` | Plan nudges only. Mutually exclusive with `--apply`. |
+| `--apply` | Apply nudges. Mutually exclusive with `--dry-run`. |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.pcb.place_silk.a0) |
+
+### `kcr pcb props`
+
+Plan (default) or apply (--apply) batch footprint property edits, deletions, and visibility changes.
+
+```sh
+kcr pcb props [-h] [--refs REFS] [--selection]
+    [--set KEY=VAL] [--delete KEY] [--show KEY]
+    [--hide KEY] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--reload]
+    [--reload-kicad-cli PATH] [--dry-run |
+    --apply] [--json]
+    [file]
+```
+
+#### Positional Arguments
+
+| Argument | Description |
+| --- | --- |
+| `file` | .kicad_pcb or .kicad_pro (optional with --live) |
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--refs` `REFS` | Target specific reference designators (comma-separated or repeatable) |
+| `--selection` | Target footprints currently selected in KiCad (requires --live) |
+| `--set` `KEY=VAL` | Set footprint property KEY to VAL |
+| `--delete` `KEY` | Delete non-mandatory footprint property KEY |
+| `--show` `KEY` | Make footprint property KEY visible |
+| `--hide` `KEY` | Hide footprint property KEY |
+| `--live` | Read from (or apply to) the currently open KiCad PCB via IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--reload` | Verify in headless KiCad, save, back up, and reload the open board (clears PCB undo history) |
+| `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
+| `--dry-run` | Plan property mutations only. Mutually exclusive with `--apply`. |
+| `--apply` | Apply property mutations. Mutually exclusive with `--dry-run`. |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.pcb.props.a0) |
+
+### `kcr pcb rules`
+
+Inspect board rules or apply live text variables, zone refills, and DRC checks via KiCad IPC.
+
+```sh
+kcr pcb rules [-h] [--set-var KEY=VAL] [--refill-zones]
+    [--run-drc] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--json]
+    [file]
+```
+
+#### Positional Arguments
+
+| Argument | Description |
+| --- | --- |
+| `file` | .kicad_pcb or .kicad_pro (optional with --live) |
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--set-var` `KEY=VAL` | Set project text variable via live IPC |
+| `--refill-zones` | Trigger zone refill on the open KiCad board |
+| `--run-drc` | Trigger DRC on the open KiCad board |
+| `--live` | Read from (or apply to) the currently open KiCad PCB via IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.pcb.rules.a0) |
 
 ## Configuring `pcb clean`
 

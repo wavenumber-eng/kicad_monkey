@@ -793,6 +793,8 @@ def apply_pcb_clean_to_board(
 
 
 def _apply_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[str, object]:
+    from kicad_cruncher.kicad_cruncher_live_ipc import check_kicad_lock_files
+
     resolved_path = _resolve_board_path(board_path)
     if resolved_path is None:
         return {
@@ -801,6 +803,7 @@ def _apply_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[st
             "input": str(board_path),
         }
 
+    check_kicad_lock_files(resolved_path)
     pcb = KiCadPcb(resolved_path)
     report = apply_pcb_clean_to_board(pcb, config)
     pcb.save(resolved_path)

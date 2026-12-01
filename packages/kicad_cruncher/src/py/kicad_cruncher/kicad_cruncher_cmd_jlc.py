@@ -119,7 +119,19 @@ def _report_missing_jlcpcb_parts(
 
 def cmd_jlc(args: argparse.Namespace) -> int:
     """Generate JLCPCB BOM and CPL files from one project input."""
+    from kicad_cruncher.kicad_cruncher_live_ipc import LiveIpcError, live_pcb_read_context
+
     ui = CruncherUI.from_args(args)
+    try:
+        with live_pcb_read_context(args, client_name="kcr-jlc", prefer_project=True):
+            return _cmd_jlc_body(args, ui)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        log.error(str(exc))
+        ui.step_err("JLC live error:", str(exc))
+        return 1
+
+
+def _cmd_jlc_body(args: argparse.Namespace, ui: CruncherUI) -> int:
     started = time.perf_counter()
 
     write_config = getattr(args, "write_config", None)
@@ -374,6 +386,9 @@ def register_parser(subparsers: argparse._SubParsersAction) -> argparse.Argument
         action="store_true",
         help="exclude placement-eligible parts that are not BOM-eligible from CPL generation",
     )
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(parser, live_help="Read the open KiCad PCB snapshot over IPC for JLCPCB BOM/CPL")
     parser.add_argument(
         "--no-color",
         action="store_true",

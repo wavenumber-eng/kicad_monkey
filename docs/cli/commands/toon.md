@@ -16,7 +16,8 @@ kcr toon [-h] [-o OUTPUT] [--side {top,bottom,both}]
     --soldermask-color SOLDERMASK_COLOR]
     [--config CONFIG] [--write-config WRITE_CONFIG]
     [--embedded-only] [--workers WORKERS]
-    [--cache-dir CACHE_DIR | --no-cache]
+    [--cache-dir CACHE_DIR | --no-cache] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
     [--timings TIMINGS] [--no-color]
     [file]
 ```
@@ -54,6 +55,9 @@ k3 toon [-o OUTPUT] [--doc BOARD] [--side {top,bottom,both}] [--assembly] [--foo
 | `--workers` `WORKERS` | Parallel Geometer worker count (1-64, default: 4) |
 | `--cache-dir` `CACHE_DIR` | Persistent cache directory (default: .kcr/cache beside the project or board). Mutually exclusive with `--no-cache`. |
 | `--no-cache` | Disable the persistent cache; reuse within this run remains. Mutually exclusive with `--cache-dir`. |
+| `--live` | Render Toon SVGs from the open KiCad PCB snapshot over IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--timings` `TIMINGS` | Write a JSON timing breakdown report to this file path |
 | `--no-color` | Disable ANSI colors and animated spinners |
 

@@ -640,10 +640,13 @@ def write_toon(args: Any, *, ui: CruncherUI | None = None) -> dict:
 
 
 def cmd_toon(args: Any) -> int:
+    from kicad_cruncher.kicad_cruncher_live_ipc import live_pcb_read_context
+
     started = time.perf_counter()
     ui = CruncherUI.from_args(args)
     try:
-        result = write_toon(args, ui=ui)
+        with live_pcb_read_context(args, client_name="kcr-toon"):
+            result = write_toon(args, ui=ui)
         if "config_file" in result:
             log.info("Toon config: %s", result["config_file"])
         else:
@@ -761,6 +764,9 @@ def register_parser(subparsers: Any) -> argparse.ArgumentParser:
         help="Parallel Geometer worker count (1-64, default: 4)",
     )
     add_cache_arguments(parser)
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(parser, live_help="Render Toon SVGs from the open KiCad PCB snapshot over IPC")
     parser.add_argument(
         "--timings",
         type=Path,

@@ -2290,7 +2290,19 @@ def _render_pcb_svg_to_output(
 
 def cmd_pcb_svg(args: argparse.Namespace) -> int:
     """Handle pcb-svg subcommand."""
+    from kicad_cruncher.kicad_cruncher_live_ipc import LiveIpcError, live_pcb_read_context
+
     ui = CruncherUI.from_args(args)
+    try:
+        with live_pcb_read_context(args, client_name="kcr-pcb-svg"):
+            return _cmd_pcb_svg_body(args, ui)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        log.error(str(exc))
+        ui.step_err("PCB SVG live error:", str(exc))
+        return 1
+
+
+def _cmd_pcb_svg_body(args: argparse.Namespace, ui: CruncherUI) -> int:
     raw_file = str(args.file) if args.file else None
     input_files = _resolve_explicit_input(raw_file)
     if input_files is None:
@@ -2408,6 +2420,9 @@ def add_pcb_svg_option_arguments(parser: argparse.ArgumentParser) -> None:
         help="resolve only kicad-embed:// STEP models; skip external KiCad library paths",
     )
     add_cache_arguments(parser)
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(parser, live_help="Render PCB SVGs from the open KiCad PCB snapshot over IPC")
 
 
 def register_parser(

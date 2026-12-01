@@ -9,7 +9,7 @@ KiCad project workflows. Use `project create` to scaffold a new project.
 ## Usage
 
 ```sh
-kcr project [-h] {create} ...
+kcr project [-h] {create,vars} ...
 ```
 
 ## Subcommands
@@ -17,6 +17,7 @@ kcr project [-h] {create} ...
 | Subcommand | Description |
 | --- | --- |
 | `kcr project create` | Scaffold a new KiCad project (.kicad_pro + top-level .kicad_sch, optional embedded worksheet, library tables, and PCB). Use --tui for the interactive form. |
+| `kcr project vars` | Read or update .kicad_pro text_variables (file mode) or apply text variables and title-block info via KiCad IPC (--live). |
 
 ### `kcr project create`
 
@@ -62,6 +63,38 @@ kcr project create [-h] [--name NAME]
 | `--config` `FILE.jsonc` | Load all options from a JSONC config file |
 | `--emit-config` `FILE.jsonc` | Write a commented default JSONC config and exit |
 | `--tui` | Open the interactive terminal form instead of using flags |
+
+### `kcr project vars`
+
+Read or update .kicad_pro text_variables (file mode) or apply text variables and title-block info via KiCad IPC (--live).
+
+```sh
+kcr project vars [-h] [--set KEY=VAL] [--delete KEY]
+    [--title KEY=VAL] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--dry-run | --apply] [--json]
+    [file]
+```
+
+#### Positional Arguments
+
+| Argument | Description |
+| --- | --- |
+| `file` | .kicad_pro or .kicad_pcb (optional with --live) |
+
+#### Options
+
+| Flag | Description |
+| --- | --- |
+| `--set` `KEY=VAL` | Set project text variable |
+| `--delete` `KEY` | Delete project text variable |
+| `--title` `KEY=VAL` | Set title block field (title, rev, company, date, comment1..4) |
+| `--live` | Read or update text variables and title block on the open KiCad board via IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--dry-run` | Plan updates without writing. Mutually exclusive with `--apply`. |
+| `--apply` | Apply updates. Mutually exclusive with `--dry-run`. |
+| `--json` | Emit machine-readable JSON (kicad_cruncher.project.vars.a0) |
 
 ## How It Works
 

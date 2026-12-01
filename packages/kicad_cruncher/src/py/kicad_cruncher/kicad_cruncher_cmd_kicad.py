@@ -69,12 +69,70 @@ def cmd_kicad(args: argparse.Namespace) -> int:
         return _cmd_stop(args)
     if action == "prefs":
         return _cmd_prefs(args)
+    if action == "live":
+        return _cmd_live(args)
     kicad_parser = getattr(args, "kicad_parser", None)
     if kicad_parser is not None:
         kicad_parser.print_help(sys.stderr)
     else:
         print("kicad subcommand required", file=sys.stderr)
     return 2
+
+
+def _cmd_live(args: argparse.Namespace) -> int:
+    from kicad_cruncher.kicad_cruncher_live_ipc import (
+        LiveIpcError,
+        connect_live_kicad,
+        default_ipc_socket_hint,
+        live_json_envelope,
+        open_live_board,
+        resolve_matching_kicad_cli,
+    )
+
+    as_json = bool(getattr(args, "json", False))
+    socket_path = getattr(args, "ipc_socket", None)
+    timeout_ms = getattr(args, "ipc_timeout", None)
+    try:
+        with connect_live_kicad(
+            socket_path=socket_path,
+            timeout_ms=timeout_ms,
+            client_name="kcr-kicad-live",
+        ) as session:
+            snapshot = open_live_board(session, socket_path=socket_path)
+            matching_cli = resolve_matching_kicad_cli(gui_version=snapshot.kicad_version)
+            info = snapshot.to_info_dict(matching_kicad_cli=matching_cli)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        if as_json:
+            print(
+                json.dumps(
+                    live_json_envelope(
+                        "kicad_cruncher.kicad.live.a0",
+                        status="unavailable",
+                        payload={"socket": socket_path or default_ipc_socket_hint()},
+                        error=str(exc),
+                    ),
+                    indent=2,
+                )
+            )
+        else:
+            CruncherUI.from_args(args).step_err("KiCad Live", str(exc))
+        return 1
+
+    payload = live_json_envelope("kicad_cruncher.kicad.live.a0", status="connected", payload=info)
+    if as_json:
+        print(json.dumps(payload, indent=2))
+        return 0
+    ui = CruncherUI.from_args(args)
+    ui.section("KiCad Live Session", str(info["kicad_version"] or "connected"))
+    ui.step_info("Board", str(info["board"]))
+    if info.get("project"):
+        ui.step_info("Project", str(info["project"]))
+    ui.step_info("Dirty", "yes (unsaved edits)" if info["is_dirty"] else "no")
+    ui.step_info("Socket", str(info["socket"]))
+    if info.get("matching_kicad_cli"):
+        ui.step_info("Matching kicad-cli", str(info["matching_kicad_cli"]))
+    ui.step_info("Enabled layers", str(len(info["enabled_layers"])))
+    return 0
 
 
 def _cmd_installs(args: argparse.Namespace) -> int:
@@ -862,6 +920,25 @@ def register_parser(
         help="Emit machine-readable JSON (kicad_cruncher.kicad.prefs.a0)",
     )
     prefs_parser.set_defaults(handler=cmd_kicad)
+
+    live_parser = kicad_subparsers.add_parser(
+        "live",
+        help="Inspect the active KiCad IPC session and open board",
+        description="Connect to KiCad's IPC API and report the open PCB path, project, dirty state, enabled layers, and matching kicad-cli executable.",
+    )
+    live_parser.add_argument("--ipc-socket", metavar="SOCKET", help="Explicit KiCad IPC socket path")
+    live_parser.add_argument(
+        "--ipc-timeout",
+        type=int,
+        metavar="MS",
+        help="KiCad IPC timeout in milliseconds",
+    )
+    live_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON (kicad_cruncher.kicad.live.a0)",
+    )
+    live_parser.set_defaults(handler=cmd_kicad)
 
     parser.set_defaults(handler=cmd_kicad, kicad_parser=parser)
     return parser

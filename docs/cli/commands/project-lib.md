@@ -22,7 +22,9 @@ kcr project-lib [-h] [-o OUTPUT]
     [--all-embedded-models]
     [--include-asset-scan]
     [--validate-kicad-cli]
-    [--kicad-cli KICAD_CLI]
+    [--kicad-cli KICAD_CLI] [--live]
+    [--ipc-socket SOCKET] [--ipc-timeout MS]
+    [--reload] [--reload-kicad-cli PATH]
     [file]
 ```
 
@@ -53,6 +55,11 @@ kcr project-lib [-h] [-o OUTPUT]
 | `--include-asset-scan` | Include full project asset/model scan in library_extraction.json |
 | `--validate-kicad-cli` | Validate generated libraries with kicad-cli; project-lib apply mode also runs a before/after schematic ERC library-hygiene gate |
 | `--kicad-cli` `KICAD_CLI` | Explicit kicad-cli executable for --validate-kicad-cli |
+| `--live` | Read from the open KiCad project/PCB snapshot over IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
+| `--reload` | Reload the open KiCad PCB after --relink-sources completes |
+| `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
 
 ## How It Works
 

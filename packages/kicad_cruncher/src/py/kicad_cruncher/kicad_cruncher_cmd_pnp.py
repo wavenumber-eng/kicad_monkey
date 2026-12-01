@@ -352,7 +352,19 @@ def cmd_pnp(args: argparse.Namespace) -> int:
     Returns:
         Exit code (0 for success, 1 for error).
     """
+    from kicad_cruncher.kicad_cruncher_live_ipc import LiveIpcError, live_pcb_read_context
+
     ui = CruncherUI.from_args(args)
+    try:
+        with live_pcb_read_context(args, client_name="kcr-pnp", prefer_project=True):
+            return _cmd_pnp_body(args, ui)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        log.error(str(exc))
+        ui.step_err("PnP live error:", str(exc))
+        return 1
+
+
+def _cmd_pnp_body(args: argparse.Namespace, ui: CruncherUI) -> int:
     started = time.perf_counter()
 
     if write_config_template_if_requested(
@@ -696,6 +708,9 @@ def register_parser(
         action="store_true",
         help="exclude placement-eligible parts that are not BOM-eligible",
     )
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(pnp_parser, live_help="Read the open KiCad PCB snapshot over IPC for PnP generation")
     pnp_parser.add_argument(
         "--no-color",
         action="store_true",

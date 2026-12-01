@@ -68,7 +68,13 @@ from kicad_cruncher.kicad_cruncher_cmd_project import (
 from kicad_cruncher.kicad_cruncher_cmd_project_lib import (
     register_parser as register_project_lib_parser,
 )
+from kicad_cruncher.kicad_cruncher_cmd_sch import (
+    register_parser as register_sch_parser,
+)
 from kicad_cruncher.kicad_cruncher_cmd_toon import register_parser as register_toon_parser
+from kicad_cruncher.kicad_cruncher_cmd_variant import (
+    register_parser as register_variant_parser,
+)
 from kicad_cruncher.kicad_cruncher_cmd_vdoc import (
     register_parser as register_vdoc_parser,
 )
@@ -291,7 +297,9 @@ def build_parser() -> CruncherArgumentParser:
     register_pnp_parser(command_subparsers)
     register_project_parser(command_subparsers)
     register_project_lib_parser(command_subparsers)
+    register_sch_parser(command_subparsers)
     register_toon_parser(command_subparsers)
+    register_variant_parser(command_subparsers)
     register_vdoc_parser(command_subparsers)
     version_parser = command_subparsers.add_parser("version", help="Print version information")
     version_parser.set_defaults(handler=_cmd_version)

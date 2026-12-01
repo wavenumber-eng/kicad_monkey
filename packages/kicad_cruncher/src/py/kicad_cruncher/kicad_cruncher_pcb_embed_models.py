@@ -276,22 +276,12 @@ def _footprint_ref(footprint: Any) -> str:
 
 def _check_kicad_lock_files(target_path: Path) -> None:
     """Refuse in-place writes while KiCad lock files are present beside ``target_path``."""
-    parent = target_path.parent
-    stem = target_path.stem
-    name = target_path.name
-    candidates = [
-        parent / f"~{name}.lck",
-        parent / f".{name}.lck",
-        parent / f"{name}.lck",
-        parent / f"~{stem}.kicad_pro.lck",
-        parent / f"{stem}.kicad_pro.lck",
-    ]
-    for lock in candidates:
-        if lock.exists():
-            raise RuntimeError(
-                f"KiCad lock file detected ({lock.name}); close KiCad before modifying "
-                f"{name} in place, or use --dry-run / -o OUTPUT"
-            )
+    from kicad_cruncher.kicad_cruncher_live_ipc import check_kicad_lock_files
+
+    check_kicad_lock_files(
+        target_path,
+        hint=f"close KiCad before modifying {target_path.name} in place, or use --dry-run / -o OUTPUT",
+    )
 
 
 def _parse_refs_filter(raw_refs: Sequence[str] | None) -> tuple[str, ...]:
@@ -1112,8 +1102,86 @@ def cmd_pcb_embed_models(args: argparse.Namespace) -> int:
     as_json = bool(getattr(args, "json", False))
     ui = CruncherUI.from_args(args)
     raw_file = getattr(args, "file", None)
+    use_live = bool(getattr(args, "live", False))
+    use_reload = bool(getattr(args, "reload", False))
+    if not use_live and any(
+        getattr(args, opt, None) for opt in ("ipc_socket", "ipc_timeout", "reload", "reload_kicad_cli")
+    ):
+        ui.step_err("pcb embed-models:", "--ipc-socket, --ipc-timeout, and reload options require --live")
+        return 1
+
     search_dirs = tuple(Path(p) for p in (getattr(args, "model_search_dir", None) or ()))
     refs = _parse_refs_filter(getattr(args, "refs", None))
+    if use_live:
+        from tempfile import TemporaryDirectory
+        from kicad_cruncher.kicad_cruncher_live_ipc import (
+            LiveIpcError,
+            SafeReloadTransaction,
+            connect_live_kicad,
+            open_live_board,
+        )
+
+        dry_run = bool(getattr(args, "dry_run", False))
+        if not dry_run and not use_reload and not getattr(args, "output", None):
+            ui.step_err(
+                "pcb embed-models:",
+                "Embedding into an open PCB requires `--live --reload`, `--live --dry-run`, or `--live -o OUTPUT`",
+            )
+            return 1
+        try:
+            expected = Path(raw_file).resolve() if raw_file else None
+            with connect_live_kicad(
+                socket_path=getattr(args, "ipc_socket", None),
+                timeout_ms=getattr(args, "ipc_timeout", None),
+                client_name="kcr-pcb-embed-models",
+            ) as session:
+                snapshot = open_live_board(
+                    session, expected_target=expected, socket_path=getattr(args, "ipc_socket", None)
+                )
+                with TemporaryDirectory(prefix="kcr-embed-live-") as tmp_dir:
+                    scratch_in = Path(tmp_dir) / snapshot.board_path.name
+                    scratch_out = Path(tmp_dir) / f"out__{snapshot.board_path.name}"
+                    scratch_in.write_text(snapshot.source_text, encoding="utf-8", newline="\n")
+                    live_opts = EmbedModelsOptions(
+                        output_path=Path(args.output) if getattr(args, "output", None) else scratch_out,
+                        dry_run=dry_run,
+                        re_embed=bool(getattr(args, "re_embed", False)),
+                        prune_unused=bool(getattr(args, "prune_unused", False)),
+                        backup=False,
+                        search_dirs=(*search_dirs, snapshot.board_path.parent),
+                        include_installed_kicad=not bool(getattr(args, "no_installed_kicad", False)),
+                        refs=refs,
+                        update_project_library=False,
+                    )
+                    result = embed_models_in_file(scratch_in, options=live_opts)
+                    backup_path: str | None = None
+                    if not dry_run and use_reload and scratch_out.is_file():
+                        tx = SafeReloadTransaction(
+                            snapshot,
+                            tag="embed-models",
+                            kicad_cli=getattr(args, "reload_kicad_cli", None),
+                            timeout_ms=getattr(args, "ipc_timeout", None),
+                        )
+                        reload_res = tx.execute(scratch_out.read_text(encoding="utf-8"))
+                        backup_path = str(reload_res.backup_path)
+        except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+            if as_json:
+                print(json.dumps({"error": str(exc)}, indent=2))
+            else:
+                ui.step_err("pcb embed-models:", str(exc))
+            return 1
+        if as_json:
+            payload = result.to_dict()
+            payload["live"] = True
+            if backup_path:
+                payload["backup"] = backup_path
+            print(json.dumps(payload, indent=2))
+            return 0
+        _render_result_ui(result, ui)
+        if backup_path:
+            ui.step_info("Reloaded open PCB. Backup", backup_path)
+        return 0
+
     options = EmbedModelsOptions(
         output_path=Path(args.output) if getattr(args, "output", None) else None,
         pcbdoc=getattr(args, "pcbdoc", None),
@@ -1232,6 +1300,14 @@ def register_embed_models_subparser(
         "--json",
         action="store_true",
         help="emit machine-readable JSON summary to stdout",
+    )
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(
+        parser,
+        include_reload=True,
+        live_help="Embed resolved 3D STEP models against the open KiCad PCB snapshot",
+        reload_help="Verify embedded board copy in headless KiCad and reload the open PCB",
     )
     parser.add_argument(
         "--no-color",

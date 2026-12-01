@@ -41,6 +41,8 @@ PRODUCTS: dict[str, str] = {
     "geometer-illustration": "b0",
     # Geometer HLR projection result A0 from the IPC client (pcb-svg, both languages).
     "geometer-hlr": "a0",
+    # Persistent FabView virtual assembly outline HLR geometry A0 (vdoc & fab).
+    "virtual-assembly-hlr": "a0",
 }
 # Products no longer written; clean() removes their folders whole, as Rust does.
 # geometer-hlr-cli held Python pcb-svg's command-line projections (to 2026-11-24).
@@ -366,12 +368,149 @@ def _unlink(path: Path) -> int:
     return 1
 
 
+class PersistentAssemblyHlrCache:
+    """Persistent ``AssemblyHlrCache`` backed by ``KcrCache`` (``.kcr/cache/virtual-assembly-hlr``)."""
+
+    def __init__(self, cache: KcrCache) -> None:
+        self._cache = cache
+        self._mem: dict[tuple[str, str, tuple[float, ...]], object] = {}
+        self._geo_id: Mapping[str, object] | None = None
+
+    def _geometer_id(self) -> Mapping[str, object]:
+        if self._geo_id is None:
+            try:
+                import geometer as g
+                from geometer._generated.contracts.models import NORMALIZED_CATALOG_SHA256
+
+                from .kicad_cruncher_pcb_illustration import ABI, RELEASE
+
+                resolved = self._cache.geometer(
+                    g.resolve_geometer_executable,
+                    release=RELEASE,
+                    abi=ABI,
+                    catalog=NORMALIZED_CATALOG_SHA256,
+                )
+                self._geo_id = resolved if resolved else {"engine": "geometer-unavailable"}
+            except Exception:
+                self._geo_id = {"engine": "geometer-unavailable"}
+        return self._geo_id
+
+    def _entry_key(
+        self,
+        model_hash: str,
+        side: str,
+        pose_signature: tuple[float, ...],
+    ) -> str:
+        return cache_key(
+            "virtual-assembly-hlr",
+            {
+                "geometer": self._geometer_id(),
+                "model_hash": model_hash,
+                "side": side,
+                "pose": [round(float(v), 6) for v in pose_signature],
+            },
+        )
+
+    def load(
+        self,
+        model_hash: str,
+        side: str,
+        pose_signature: tuple[float, ...],
+    ):
+        from kicad_monkey.fab.virtual._types import HlrProjectedArc, HlrProjectedGeometry
+
+        mkey = (model_hash, side, pose_signature)
+        if mkey in self._mem:
+            return self._mem[mkey]
+
+        def _decode(raw: object) -> HlrProjectedGeometry:
+            if not isinstance(raw, Mapping):
+                raise ValueError("virtual-assembly-hlr payload must be a mapping")
+
+            def _dec_segs(items: object):
+                return tuple(
+                    ((float(s[0][0]), float(s[0][1])), (float(s[1][0]), float(s[1][1])))
+                    for s in (items or ())  # type: ignore[union-attr]
+                )
+
+            def _dec_arcs(items: object):
+                return tuple(
+                    HlrProjectedArc(
+                        start=(float(a["start"][0]), float(a["start"][1])),
+                        end=(float(a["end"][0]), float(a["end"][1])),
+                        center=(float(a["center"][0]), float(a["center"][1])),
+                        radius=float(a["radius"]),
+                        extent_rad=float(a["extent_rad"]),
+                        ccw=bool(a["ccw"]),
+                        full_circle=bool(a["full_circle"]),
+                    )
+                    for a in (items or ())  # type: ignore[union-attr]
+                )
+
+            return HlrProjectedGeometry(
+                outline_segments=_dec_segs(raw.get("outline_segments")),
+                outline_arcs=_dec_arcs(raw.get("outline_arcs")),
+                detail_segments=_dec_segs(raw.get("detail_segments")),
+                detail_arcs=_dec_arcs(raw.get("detail_arcs")),
+            )
+
+        geom = self._cache.load(
+            "virtual-assembly-hlr",
+            self._entry_key(model_hash, side, pose_signature),
+            _decode,
+        )
+        if geom is None:
+            return None
+        self._mem[mkey] = geom
+        return geom
+
+    def store(
+        self,
+        model_hash: str,
+        side: str,
+        pose_signature: tuple[float, ...],
+        geometry,
+    ) -> None:
+        mkey = (model_hash, side, pose_signature)
+        self._mem[mkey] = geometry
+
+        def _enc_segs(segs):
+            return [[[p0[0], p0[1]], [p1[0], p1[1]]] for p0, p1 in segs]
+
+        def _enc_arcs(arcs):
+            return [
+                {
+                    "start": [a.start[0], a.start[1]],
+                    "end": [a.end[0], a.end[1]],
+                    "center": [a.center[0], a.center[1]],
+                    "radius": a.radius,
+                    "extent_rad": a.extent_rad,
+                    "ccw": a.ccw,
+                    "full_circle": a.full_circle,
+                }
+                for a in arcs
+            ]
+
+        payload = {
+            "outline_segments": _enc_segs(geometry.outline_segments),
+            "outline_arcs": _enc_arcs(geometry.outline_arcs),
+            "detail_segments": _enc_segs(geometry.detail_segments),
+            "detail_arcs": _enc_arcs(geometry.detail_arcs),
+        }
+        self._cache.store(
+            "virtual-assembly-hlr",
+            self._entry_key(model_hash, side, pose_signature),
+            payload,
+        )
+
+
 __all__ = [
     "CACHE_DIR_PARTS",
     "ENTRY_SCHEMA",
     "PRODUCTS",
     "RETIRED_PRODUCTS",
     "KcrCache",
+    "PersistentAssemblyHlrCache",
     "add_cache_arguments",
     "cache_key",
     "canonical_json",

@@ -179,14 +179,19 @@ def _add_kicad_install_candidate(candidates: list[Path], candidate: str | Path |
     if path.is_file():
         if path.name.lower() not in KICAD_EXECUTABLE_NAMES:
             return
-        path = path.parent.parent
+        if path.parent.name.lower() == "macos" and path.parent.parent.name.lower() == "contents":
+            path = path.parent.parent.parent
+        else:
+            path = path.parent.parent
     elif path.name.lower() == "bin":
         path = path.parent
+    elif path.name.lower() == "macos" and path.parent.name.lower() == "contents":
+        path = path.parent.parent
 
-    bin_dir = path / "bin"
-    if any((bin_dir / name).exists() for name in KICAD_EXECUTABLE_NAMES) and not any(
-        existing == path for existing in candidates
-    ):
+    search_dirs = (path / "bin", path / "Contents" / "MacOS")
+    if any(
+        (d / name).exists() for d in search_dirs for name in KICAD_EXECUTABLE_NAMES
+    ) and not any(existing == path for existing in candidates):
         candidates.append(path)
 
 
@@ -196,7 +201,34 @@ def discover_kicad_installs() -> list[Path]:
     _add_env_kicad_install_candidates(candidates)
     if os.name == "nt":
         _add_windows_kicad_install_candidates(candidates)
+    elif sys.platform == "darwin":
+        _add_macos_kicad_install_candidates(candidates)
+    else:
+        _add_posix_kicad_install_candidates(candidates)
     return candidates
+
+
+def _add_macos_kicad_install_candidates(candidates: list[Path]) -> None:
+    for root in (
+        Path("/Applications/KiCad/KiCad.app"),
+        Path("/Applications/KiCad.app"),
+        Path.home() / "Applications" / "KiCad" / "KiCad.app",
+    ):
+        _add_kicad_install_candidate(candidates, root)
+    apps_kicad = Path("/Applications/KiCad")
+    if apps_kicad.is_dir():
+        for child in apps_kicad.iterdir():
+            if child.suffix == ".app":
+                _add_kicad_install_candidate(candidates, child)
+
+
+def _add_posix_kicad_install_candidates(candidates: list[Path]) -> None:
+    for exe in ("kicad-cli", "kicad"):
+        found = shutil.which(exe)
+        if found:
+            _add_kicad_install_candidate(candidates, Path(found))
+    for prefix in (Path("/usr"), Path("/usr/local"), Path("/opt/kicad")):
+        _add_kicad_install_candidate(candidates, prefix)
 
 
 def _add_env_kicad_install_candidates(candidates: list[Path]) -> None:

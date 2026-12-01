@@ -432,7 +432,22 @@ def _make_progress_callback(
 
 def cmd_fab(args: argparse.Namespace) -> int:
     """Execute ``kcr fab`` / ``kcr gerbz`` / ``kcr ipc2581``."""
+    from kicad_cruncher.kicad_cruncher_live_ipc import LiveIpcError, live_pcb_read_context
+
     ui = CruncherUI.from_args(args)
+    if getattr(args, "live", False) and getattr(args, "bake", False):
+        ui.step_err("Fab:", "--bake cannot be combined with --live; use `kcr vdoc --live --reload`")
+        return 1
+    try:
+        with live_pcb_read_context(args, client_name="kcr-fab"):
+            return _cmd_fab_body(args, ui)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        log.error(str(exc))
+        ui.step_err("Fab live error:", str(exc))
+        return 1
+
+
+def _cmd_fab_body(args: argparse.Namespace, ui: CruncherUI) -> int:
     t0 = time.perf_counter()
 
     if bool(getattr(args, "init_config", False)):
@@ -1042,6 +1057,9 @@ def register_parser(
         action="store_true",
         help="Compute all outputs and report counts without writing files",
     )
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(parser, live_help="Read the open KiCad PCB snapshot over IPC (no Ctrl+S needed)")
     parser.add_argument(
         "--no-color",
         action="store_true",

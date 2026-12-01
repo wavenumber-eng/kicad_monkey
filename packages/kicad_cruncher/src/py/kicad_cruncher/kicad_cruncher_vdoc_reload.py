@@ -14,6 +14,12 @@ from typing import TYPE_CHECKING
 from kicad_monkey import parse_sexp
 from kicad_monkey.kicad_base import find_all_elements, find_element, get_value
 
+from kicad_cruncher.kicad_cruncher_live_ipc import (
+    LiveBoardSnapshot,
+    SafeReloadTransaction,
+    atomic_replace as _atomic_replace,
+    sha256_text,
+)
 from kicad_cruncher.kicad_cruncher_vdoc_ipc import (
     LiveVdocPlan,
     _clear_layer_display_name,
@@ -98,105 +104,59 @@ def _authored_tree(source: str, plan: LiveVdocPlan) -> list:
     return root
 
 
-def _atomic_replace(path: Path, payload: bytes) -> None:
-    existing_mode: int | None = None
-    try:
-        existing_mode = stat.S_IMODE(path.stat().st_mode)
-    except OSError:
-        existing_mode = None
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.stem}-vdoc-", delete=False) as file:
-        staging = Path(file.name)
-        file.write(payload)
-        file.flush()
-        os.fsync(file.fileno())
-    try:
-        if existing_mode is not None:
-            try:
-                os.chmod(staging, existing_mode)
-            except OSError:
-                pass
-        for attempt in range(5):
-            try:
-                staging.replace(path)
-                break
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    finally:
-        staging.unlink(missing_ok=True)
-
-
 def reload_live_vdoc(
     board: Board,
     source: str,
     plan: LiveVdocPlan,
     *,
     kicad_cli: str | None = None,
+    timeout_ms: int | None = None,
+    snapshot: LiveBoardSnapshot | None = None,
+    revised_override: str | None = None,
 ) -> tuple[int, Path]:
     """Verify a snapshot against native KiCad and reload the open board from it."""
-    from kipy import KiCad
-
     path = live_board_path(board)
     if path != plan.board_path:
         raise ValueError("The open PCB does not match the vdoc target")
-    saved_disk = path.read_bytes()
-    authoring = _authored_tree(source, plan)
-    revised = render_footprint_vdoc(source, plan)
+    saved_disk = path.read_bytes() if path.is_file() else None
+    revised = revised_override if revised_override is not None else render_footprint_vdoc(source, plan)
+    # When revised_override came from snapshot-before-clean (--clean --live --reload),
+    # verify against the cleaned baseline; otherwise verify against the exact original source.
+    baseline_text = revised_override if revised_override is not None else source
+    authoring = _authored_tree(baseline_text, plan)
     if _authored_tree(revised, plan) != authoring:
         raise ValueError("The vdoc bake changed authored board data")
-    with TemporaryDirectory(prefix="kcr-vdoc-verify-") as temp:
-        scratch = Path(temp) / path.name
-        scratch.write_text(revised, encoding="utf-8", newline="\n")
-        project = path.with_suffix(".kicad_pro")
-        if project.is_file():
-            copy2(project, scratch.with_suffix(".kicad_pro"))
-        with KiCad(
-            headless=True, kicad_cli_path=kicad_cli, file_path=str(scratch), timeout_ms=15000
-        ) as session:
-            copy = session.get_board()
-            native = copy.get_as_string()
-            if _authored_tree(native, plan) != authoring:
-                raise ValueError("KiCad reload changed authored board data")
-            counts = _group_counts(native, plan)
-            copy.save()
-        payload = scratch.read_bytes()
-        payload_text = payload.decode("utf-8")
-        if _authored_tree(payload_text, plan) != authoring or _group_counts(payload_text, plan) != counts:
-            raise ValueError("KiCad scratch save did not match verified authored data")
 
-    if board.get_as_string() != source or path.read_bytes() != saved_disk:
-        raise ValueError("The board changed during verification. Retry against the current board.")
-    backup = Path(mkdtemp(prefix="kcr-vdoc-backup-"))
-    pre_save_backup = backup / f"pre-save__{path.name}"
-    pre_reload_backup = backup / f"pre-reload__{path.name}"
-    pre_save_backup.write_bytes(saved_disk)
-    board.save()
-    if board.get_as_string() != source:
-        raise ValueError(
-            f"The board changed while saving. Pre-save backup preserved at: {pre_save_backup}"
-        )
-    baseline = path.read_bytes()
-    pre_reload_backup.write_bytes(baseline)
-    if path.read_bytes() != baseline or board.get_as_string() != source:
-        raise ValueError(
-            f"The board changed before reload. Backups preserved in: {backup}"
-        )
-    _atomic_replace(path, payload)
-    try:
-        board.revert()
-        loaded = board.get_as_string()
-        if _authored_tree(loaded, plan) != authoring or _group_counts(loaded, plan) != counts:
+    effective_snapshot = snapshot or LiveBoardSnapshot(
+        board=board,
+        board_path=path,
+        project_path=path.with_suffix(".kicad_pro") if path.with_suffix(".kicad_pro").is_file() else None,
+        source_text=source,
+        snapshot_sha256=sha256_text(source),
+        disk_bytes=saved_disk,
+        is_dirty=True,
+        kicad_version=None,
+        enabled_layers=(),
+        layer_display_names={},
+        socket_path=None,
+    )
+    verified_counts: list[Counter[tuple[str | None, str]]] = []
+
+    def _verify(text: str) -> None:
+        if _authored_tree(text, plan) != authoring:
+            raise ValueError("KiCad reload changed authored board data")
+        counts = _group_counts(text, plan)
+        if verified_counts and counts != verified_counts[0]:
             raise ValueError("The board after reload did not match the verified scratch copy")
-    except Exception as exc:
-        rollback_note = ""
-        try:
-            if path.read_bytes() == payload:
-                _atomic_replace(path, baseline)
-                board.revert()
-        except Exception as rollback_exc:
-            rollback_note = f" (rollback also failed: {rollback_exc})"
-        raise RuntimeError(
-            f"{exc}{rollback_note}. Backups preserved in: {backup}"
-        ) from exc
-    return sum(counts.values()), pre_reload_backup
+        if not verified_counts:
+            verified_counts.append(counts)
+
+    tx = SafeReloadTransaction(
+        effective_snapshot,
+        tag="vdoc",
+        kicad_cli=kicad_cli,
+        timeout_ms=timeout_ms,
+    )
+    result = tx.execute(revised, verify_loaded=_verify)
+    total = sum(verified_counts[0].values()) if verified_counts else 0
+    return total, result.backup_path

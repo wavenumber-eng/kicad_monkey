@@ -781,7 +781,18 @@ def _readme_text(report: dict[str, object]) -> str:
 
 def cmd_health(args: argparse.Namespace) -> int:
     """Run non-destructive project asset health checks."""
+    from kicad_cruncher.kicad_cruncher_live_ipc import LiveIpcError, live_pcb_read_context
+
     ui = CruncherUI.from_args(args)
+    try:
+        with live_pcb_read_context(args, client_name="kcr-health", prefer_project=True):
+            return _cmd_health_body(args, ui)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        ui.step_err("Project health live error:", str(exc))
+        return 1
+
+
+def _cmd_health_body(args: argparse.Namespace, ui: CruncherUI) -> int:
     project_path, auto_detected = _resolve_input_project(
         str(args.file) if args.file else None,
         ui,
@@ -881,6 +892,9 @@ def register_parser(
         action="store_true",
         help="also print the machine-readable JSON report to stdout",
     )
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(parser, live_help="Audit the open KiCad PCB snapshot over IPC")
     parser.add_argument(
         "--no-color",
         action="store_true",

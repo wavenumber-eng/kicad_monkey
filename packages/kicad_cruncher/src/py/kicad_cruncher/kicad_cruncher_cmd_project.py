@@ -218,6 +218,135 @@ def cmd_project_create(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_kv_list(values: list[str] | None, *, flag: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in values or ():
+        if "=" not in raw:
+            raise ValueError(f"{flag} expects KEY=VALUE, got {raw!r}")
+        k, v = raw.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise ValueError(f"{flag} key must not be empty")
+        out[k] = v
+    return out
+
+
+def cmd_project_vars(args: argparse.Namespace) -> int:
+    """Inspect or update project text variables and title-block fields (file or live IPC)."""
+    import json
+    from kicad_cruncher._cruncher_console import CruncherUI
+    from kicad_cruncher.kicad_cruncher_live_ipc import (
+        LiveIpcError,
+        check_kicad_lock_files,
+        connect_live_kicad,
+        live_json_envelope,
+        open_live_board,
+    )
+
+    as_json = bool(getattr(args, "json", False))
+    ui = CruncherUI.from_args(args)
+    try:
+        set_vars = _parse_kv_list(getattr(args, "set_var", None), flag="--set")
+        delete_vars = tuple(getattr(args, "delete_var", None) or ())
+        title_updates = _parse_kv_list(getattr(args, "title_field", None), flag="--title")
+        do_apply = bool(getattr(args, "apply", False))
+
+        if getattr(args, "live", False):
+            raw_file = getattr(args, "file", None)
+            expected = Path(raw_file).resolve() if raw_file else None
+            with connect_live_kicad(
+                socket_path=getattr(args, "ipc_socket", None),
+                timeout_ms=getattr(args, "ipc_timeout", None),
+                client_name="kcr-project-vars",
+            ) as session:
+                snapshot = open_live_board(
+                    session,
+                    expected_target=expected,
+                    socket_path=getattr(args, "ipc_socket", None),
+                )
+                board = snapshot.board
+                current_vars: dict[str, str] = {}
+                getter = getattr(board, "get_text_variables", None) or getattr(session, "get_text_variables", None)
+                if callable(getter):
+                    current_vars = dict(getter() or {})
+                merged = dict(current_vars)
+                merged.update(set_vars)
+                for key in delete_vars:
+                    merged.pop(key, None)
+                status = "planned"
+                if do_apply and (set_vars or delete_vars or title_updates):
+                    if set_vars or delete_vars:
+                        setter = getattr(board, "set_text_variables", None) or getattr(session, "set_text_variables", None)
+                        if not callable(setter):
+                            raise LiveIpcError("Connected kicad-python client does not expose set_text_variables")
+                        setter(merged)
+                    if title_updates:
+                        tb_setter = getattr(board, "set_title_block_info", None)
+                        if not callable(tb_setter):
+                            raise LiveIpcError("Connected kicad-python client does not expose set_title_block_info")
+                        tb_setter(title_updates)
+                    status = "applied"
+                elif not (set_vars or delete_vars or title_updates):
+                    status = "ok"
+                result = live_json_envelope(
+                    "kicad_cruncher.project.vars.a0",
+                    status=status,
+                    payload={
+                        "board": str(snapshot.board_path),
+                        "project": str(snapshot.project_path) if snapshot.project_path else None,
+                        "live": True,
+                        "text_variables": merged,
+                        "title_updates": title_updates,
+                    },
+                )
+        else:
+            raw_file = getattr(args, "file", None)
+            if raw_file:
+                pro_path = Path(raw_file).resolve()
+                if pro_path.suffix.lower() == ".kicad_pcb":
+                    pro_path = pro_path.with_suffix(".kicad_pro")
+            else:
+                pros = sorted(Path.cwd().glob("*.kicad_pro"))
+                if len(pros) != 1:
+                    raise ValueError("Specify a .kicad_pro path, or pass --live for the open KiCad project")
+                pro_path = pros[0].resolve()
+            if not pro_path.is_file():
+                raise FileNotFoundError(f"Project file not found: {pro_path}")
+            data = json.loads(pro_path.read_text(encoding="utf-8"))
+            text_vars = dict(data.get("text_variables") or {})
+            text_vars.update(set_vars)
+            for key in delete_vars:
+                text_vars.pop(key, None)
+            status = "planned" if (set_vars or delete_vars or title_updates) else "ok"
+            if do_apply and (set_vars or delete_vars):
+                check_kicad_lock_files(pro_path)
+                data["text_variables"] = text_vars
+                pro_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                status = "applied"
+            result = live_json_envelope(
+                "kicad_cruncher.project.vars.a0",
+                status=status,
+                payload={
+                    "project": str(pro_path),
+                    "live": False,
+                    "text_variables": text_vars,
+                    "title_updates": title_updates,
+                },
+            )
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        if as_json:
+            print(json.dumps(live_json_envelope("kicad_cruncher.project.vars.a0", status="error", error=str(exc)), indent=2))
+        else:
+            ui.step_err("Project Vars", str(exc))
+        return 1
+
+    if as_json:
+        print(json.dumps(result, indent=2))
+    else:
+        ui.step_ok(f"Project Vars ({result['status']})", f"{len(result['text_variables'])} variable(s)")
+    return 0
+
+
 def _cmd_project(args: argparse.Namespace) -> int:
     """``project`` with no subcommand → show help on stderr."""
     import sys
@@ -301,6 +430,24 @@ def register_parser(
         help="open the interactive terminal form instead of using flags",
     )
     create.set_defaults(handler=cmd_project_create)
+
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    vars_p = project_sub.add_parser(
+        "vars",
+        help="inspect or update KiCad project text variables and title-block fields",
+        description="Read or update .kicad_pro text_variables (file mode) or apply text variables and title-block info via KiCad IPC (--live).",
+    )
+    vars_p.add_argument("file", nargs="?", help=".kicad_pro or .kicad_pcb (optional with --live)")
+    vars_p.add_argument("--set", dest="set_var", action="append", metavar="KEY=VAL", help="Set project text variable")
+    vars_p.add_argument("--delete", dest="delete_var", action="append", metavar="KEY", help="Delete project text variable")
+    vars_p.add_argument("--title", dest="title_field", action="append", metavar="KEY=VAL", help="Set title block field (title, rev, company, date, comment1..4)")
+    add_live_arguments(vars_p, live_help="Read or update text variables and title block on the open KiCad board via IPC")
+    vars_mode = vars_p.add_mutually_exclusive_group()
+    vars_mode.add_argument("--dry-run", action="store_true", help="Plan updates without writing")
+    vars_mode.add_argument("--apply", action="store_true", help="Apply updates")
+    vars_p.add_argument("--json", action="store_true", help="Emit machine-readable JSON (kicad_cruncher.project.vars.a0)")
+    vars_p.set_defaults(handler=cmd_project_vars)
 
     project.set_defaults(handler=_cmd_project, project_parser=project)
     return project

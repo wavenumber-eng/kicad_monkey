@@ -12,13 +12,21 @@ from kicad_monkey import KiCadPcb, parse_sexp
 from kicad_monkey.kicad_base import find_all_elements, find_element, get_value
 
 from kicad_cruncher._cruncher_console import CruncherUI
+from kicad_cruncher.kicad_cruncher_live_ipc import (
+    LiveIpcError,
+    SafeReloadTransaction,
+    connect_live_kicad,
+    live_board_path,
+    live_json_envelope,
+    open_live_board,
+)
 from kicad_cruncher.kicad_cruncher_pcb_clean import (
     _resolve_board_path,
+    apply_pcb_clean_to_board,
     default_pcb_clean_config,
     load_pcb_clean_config,
     pcb_clean_operations_on_board,
 )
-from kicad_cruncher.kicad_cruncher_vdoc_ipc import live_board_path
 
 if TYPE_CHECKING:
     from kipy.board import Board
@@ -182,15 +190,11 @@ def clean_live_pcb(
 def cmd_pcb_clean_live(args: argparse.Namespace) -> int:
     ui = CruncherUI.from_args(args)
     try:
-        from kipy import KiCad
-        from kipy.errors import KiCadError
-    except ImportError:
-        ui.step_err("Live PCB Clean requires the kicad-python IPC client")
-        return 1
-
-    try:
         if getattr(args, "write_config", None):
             raise ValueError("--write-config cannot be used with --live")
+        use_reload = bool(getattr(args, "reload", False))
+        if use_reload and not bool(getattr(args, "apply", False)):
+            raise ValueError("--reload requires --apply on `kcr pcb clean --live`")
         config_arg = getattr(args, "config", None)
         config = (
             load_pcb_clean_config(Path(config_arg)) if config_arg else default_pcb_clean_config()
@@ -205,23 +209,58 @@ def cmd_pcb_clean_live(args: argparse.Namespace) -> int:
                 raise ValueError("--live expects an open .kicad_pcb or .kicad_pro target")
         else:
             target = None
-        with KiCad(
-            socket_path=args.ipc_socket, client_name="kcr-pcb-clean", timeout_ms=15000
+        socket_path = getattr(args, "ipc_socket", None)
+        timeout_ms = getattr(args, "ipc_timeout", None)
+        with connect_live_kicad(
+            socket_path=socket_path,
+            timeout_ms=timeout_ms,
+            client_name="kcr-pcb-clean",
         ) as session:
-            board = session.get_board()
-            if target is not None and live_board_path(board) != target:
-                raise ValueError(f"The open PCB does not match {target}")
-            source = board.get_as_string()
-            operations = pcb_clean_operations_on_board(KiCadPcb.from_string(source), config)
-            result = clean_live_pcb(board, source, operations, apply=bool(args.apply))
-            print(json.dumps(result, indent=2))
-    except (TypeError, AttributeError) as error:
-        ui.step_err(
-            "Live PCB Clean",
-            f"Incompatible kicad-python client ({error}). Live IPC requires kicad-python >= 0.10.0.dev0.",
-        )
-        return 1
-    except (OSError, ValueError, RuntimeError, KiCadError) as error:
+            snapshot = open_live_board(
+                session, expected_target=target, socket_path=socket_path
+            )
+            if use_reload:
+                pcb = snapshot.to_pcb()
+                report = apply_pcb_clean_to_board(pcb, config)
+                revised_text = pcb.to_string()
+                tx = SafeReloadTransaction(
+                    snapshot,
+                    tag="pcb-clean",
+                    kicad_cli=getattr(args, "reload_kicad_cli", None),
+                    timeout_ms=timeout_ms,
+                )
+                reload_res = tx.execute(revised_text)
+                payload = live_json_envelope(
+                    "kicad_cruncher.pcb_clean.live.a0",
+                    status="reloaded",
+                    payload={
+                        "board": str(snapshot.board_path),
+                        "mode": "reload",
+                        "backup": str(reload_res.backup_path),
+                        "mutation_report": report.to_json(snapshot.board_path),
+                    },
+                )
+                print(json.dumps(payload, indent=2))
+            else:
+                operations = pcb_clean_operations_on_board(snapshot.to_pcb(), config)
+                result = clean_live_pcb(
+                    snapshot.board,
+                    snapshot.source_text,
+                    operations,
+                    apply=bool(args.apply),
+                )
+                payload = live_json_envelope(
+                    "kicad_cruncher.pcb_clean.live.a0",
+                    status=str(result["status"]),
+                    payload={
+                        "board": str(snapshot.board_path),
+                        "mode": "ipc",
+                        "operations": result["operations"],
+                        "unsupported": result["unsupported"],
+                    },
+                )
+                print(json.dumps(payload, indent=2))
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as error:
         ui.step_err("Live PCB Clean", str(error))
         return 1
     return 0

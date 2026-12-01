@@ -15,7 +15,8 @@ kcr pnp [-h] [-o OUTPUT]
     [--variant VARIANT] [--all-variants]
     [--units {mm,mils}]
     [--position-mode {component-center}]
-    [--exclude-no-bom] [--no-color]
+    [--exclude-no-bom] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--no-color]
     [file]
 ```
 
@@ -46,6 +47,9 @@ k3 pnp [-o OUTPUT] [--format {csv,json,jlc-cpl}] [--units {mm,mils}] [--position
 | `--units` `UNITS` | Coordinate units (default: config value or mm). Choices: `mm`, `mils`. |
 | `--position-mode` `POSITION_MODE` | Placement position mode (default: config value or component-center). Choices: `component-center`. |
 | `--exclude-no-bom` | Exclude placement-eligible parts that are not BOM-eligible |
+| `--live` | Read the open KiCad PCB snapshot over IPC for PnP generation |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works

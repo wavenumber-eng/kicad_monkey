@@ -9,10 +9,11 @@ Clean legacy documentation-layer artwork (shared with `kcr pcb clean`) and bake 
 ## Usage
 
 ```sh
-kcr vdoc [-h] [--doc PCBDOC] [--live]
-    [--ipc-socket IPC_SOCKET] [--reload]
-    [--reload-kicad-cli RELOAD_KICAD_CLI]
-    [--config CONFIG] [--init-config] [--force-config]
+kcr vdoc [-h] [--doc PCBDOC] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--reload]
+    [--reload-kicad-cli PATH] [--cache-dir CACHE_DIR |
+    --no-cache] [--config CONFIG] [--init-config]
+    [--force-config]
     [--preset {fab,fab-outlines,fab_outlines,user-only,user_only}]
     [--layers LAYERS] [--outlines-only] [--map MAP]
     [--variant VARIANT] [--clean | --no-clean]
@@ -48,9 +49,12 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 | --- | --- |
 | `--doc` `PCBDOC` | Board filename/stem when input is .kicad_pro |
 | `--live` | Refresh generated Fab layers on the open PCB through KiCad IPC |
-| `--ipc-socket` `IPC_SOCKET` | KiCad IPC socket for --live |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--reload` | Save, apply the verified footprint-owned bake, and reload the PCB (clears undo) |
-| `--reload-kicad-cli` `RELOAD_KICAD_CLI` | KiCad CLI executable for reload verification |
+| `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
+| `--cache-dir` `CACHE_DIR` | Persistent cache directory (default: .kcr/cache beside the project or board). Mutually exclusive with `--no-cache`. |
+| `--no-cache` | Disable the persistent cache; reuse within this run remains. Mutually exclusive with `--cache-dir`. |
 | `--config` `CONFIG` | Path to vdoc.jsonc |
 | `--init-config` | Write a commented default vdoc.jsonc template and exit |
 | `--force-config` | Overwrite an existing config file when used with --init-config |

@@ -14,7 +14,9 @@ kcr pcb-svg [-h] [-o OUTPUT] [--config CONFIG]
     [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE]
     [--size-unit PCB_SVG_SIZE_UNIT] [--clean-output]
     [--embedded-only] [--cache-dir CACHE_DIR |
-    --no-cache] [--workers WORKERS] [--no-color]
+    --no-cache] [--live] [--ipc-socket SOCKET]
+    [--ipc-timeout MS] [--workers WORKERS]
+    [--no-color]
     [file]
 ```
 
@@ -47,6 +49,9 @@ k3 pcb-svg [-o OUTPUT] [--config PATH] [--doc BOARD] [--views NAMES] [--layers L
 | `--embedded-only` | Resolve only kicad-embed:// STEP models; skip external KiCad library paths |
 | `--cache-dir` `CACHE_DIR` | Persistent cache directory (default: .kcr/cache beside the project or board). Mutually exclusive with `--no-cache`. |
 | `--no-cache` | Disable the persistent cache; reuse within this run remains. Mutually exclusive with `--cache-dir`. |
+| `--live` | Render PCB SVGs from the open KiCad PCB snapshot over IPC |
+| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--workers` `WORKERS` | Geometer worker processes for model HLR projections, 1 to 64 (default: 4); workers start only for projections missing from the cache |
 | `--no-color` | Disable ANSI colors and animated spinners |
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import logging
 
+from pathlib import Path
+
 from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.kicad_cruncher_cmd_megamaid import (
     _add_common_library_args,
@@ -24,6 +26,14 @@ log = logging.getLogger(__name__)
 
 def cmd_project_lib(args: argparse.Namespace) -> int:
     """Extract a metadata-preserving project-local library bundle."""
+    from kicad_cruncher.kicad_cruncher_live_ipc import (
+        LiveIpcError,
+        SafeReloadTransaction,
+        connect_live_kicad,
+        live_pcb_read_context,
+        open_live_board,
+    )
+
     if bool(args.relink_sources) and bool(args.no_update_library_tables):
         log.error(
             "--relink-sources requires project library table updates; remove "
@@ -36,6 +46,58 @@ def cmd_project_lib(args: argparse.Namespace) -> int:
         log.error("--repair-cache-links requires --relink-dry-run or --relink-sources")
         return 2
 
+    use_live = bool(getattr(args, "live", False))
+    use_reload = bool(getattr(args, "reload", False))
+    if not use_live and any(
+        getattr(args, opt, None) for opt in ("ipc_socket", "ipc_timeout", "reload", "reload_kicad_cli")
+    ):
+        CruncherUI.from_args(args).step_err(
+            "project-lib:", "--ipc-socket, --ipc-timeout, and reload options require --live"
+        )
+        return 1
+
+    if use_live and use_reload and bool(args.relink_sources):
+        ui = CruncherUI.from_args(args)
+        try:
+            expected = Path(args.file).resolve() if getattr(args, "file", None) else None
+            with connect_live_kicad(
+                socket_path=getattr(args, "ipc_socket", None),
+                timeout_ms=getattr(args, "ipc_timeout", None),
+                client_name="kcr-project-lib",
+            ) as session:
+                snapshot = open_live_board(
+                    session,
+                    expected_target=expected,
+                    socket_path=getattr(args, "ipc_socket", None),
+                )
+                target_project = snapshot.project_path or snapshot.board_path
+                args.file = str(target_project)
+                code = _run_project_lib_body(args)
+                if code != 0:
+                    return code
+                revised_text = snapshot.board_path.read_text(encoding="utf-8")
+                tx = SafeReloadTransaction(
+                    snapshot,
+                    tag="project-lib",
+                    kicad_cli=getattr(args, "reload_kicad_cli", None),
+                    timeout_ms=getattr(args, "ipc_timeout", None),
+                )
+                reload_res = tx.execute(revised_text)
+                ui.step_ok("Reloaded open PCB after project-lib", str(reload_res.backup_path))
+                return 0
+        except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+            ui.step_err("project-lib live reload:", str(exc))
+            return 1
+
+    try:
+        with live_pcb_read_context(args, client_name="kcr-project-lib", prefer_project=True):
+            return _run_project_lib_body(args)
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        CruncherUI.from_args(args).step_err("project-lib live:", str(exc))
+        return 1
+
+
+def _run_project_lib_body(args: argparse.Namespace) -> int:
     exit_code = _run_library_extraction(
         args,
         command_label="Project library extraction",
@@ -170,5 +232,13 @@ def register_parser(
         ),
     )
     _add_model_validation_args(parser)
+    from kicad_cruncher.kicad_cruncher_live_ipc import add_live_arguments
+
+    add_live_arguments(
+        parser,
+        include_reload=True,
+        live_help="Read from the open KiCad project/PCB snapshot over IPC",
+        reload_help="Reload the open KiCad PCB after --relink-sources completes",
+    )
     parser.set_defaults(handler=cmd_project_lib)
     return parser

@@ -30,6 +30,8 @@ from kicad_monkey.kicad_pcb_gr_poly import GrPoly
 from kicad_monkey.kicad_pcb_other import Group as PcbGroup
 from kicad_monkey.kicad_sexpr import QuotedString, SexpWriter
 
+from kicad_cruncher.kicad_cruncher_live_ipc import live_board_path
+
 if TYPE_CHECKING:
     from kipy.board import Board
     from kipy.board_types import BoardShape
@@ -45,8 +47,31 @@ LIVE_VDOC_KEYS = (
     | {"CUTOUTS"}
     | {
         f"{category}_{side}"
-        for category in ("DIODES", "RESISTORS", "CAPACITORS", "INDUCTORS", "ASSEMBLY_DESIGNATORS")
+        for category in (
+            "PIN1",
+            "DIODES",
+            "RESISTORS",
+            "CAPACITORS",
+            "INDUCTORS",
+            "ASSEMBLY_DESIGNATORS",
+            "PAD_LABELS",
+        )
         for side in ("TOP", "BOTTOM")
+    }
+)
+
+_LIVE_NAMED_DOC_LAYERS = frozenset(
+    {
+        "F.Fab",
+        "B.Fab",
+        "Eco1.User",
+        "Eco2.User",
+        "Dwgs.User",
+        "Cmts.User",
+        "User.Drawings",
+        "User.Comments",
+        "User.Eco1",
+        "User.Eco2",
     }
 )
 
@@ -90,7 +115,7 @@ def plan_live_vdoc(
         if key not in LIVE_VDOC_KEYS:
             raise ValueError(f"Live vdoc does not support {key}")
         layer = layer_map.get(key)
-        if layer not in ("F.Fab", "B.Fab") and not re.fullmatch(
+        if layer not in _LIVE_NAMED_DOC_LAYERS and not re.fullmatch(
             r"User\.(?:[1-9]|[1-3][0-9]|4[0-5])", layer or ""
         ):
             raise ValueError(f"Live vdoc requires a canonical Fab or User layer for {key}")
@@ -388,22 +413,6 @@ def _ipc_shape(graphic: VdocGraphic, layer: BoardLayer.ValueType) -> BoardShape:
     if isinstance(graphic, (GrCircle, GrPoly)):
         shape.attributes.fill.filled = graphic.fill in {FillType.YES, FillType.SOLID}
     return shape
-
-
-def live_board_path(board: Board) -> Path:
-    project_path = str(getattr(board.document.project, "path", "") or "").strip()
-    board_filename = str(getattr(board.document, "board_filename", "") or "").strip()
-    if not project_path or not board_filename:
-        raise ValueError(
-            "The open KiCad board has no saved project path on disk. "
-            "Save the board inside a project before using --live."
-        )
-    project_dir = Path(project_path)
-    if not project_dir.is_absolute():
-        raise ValueError(
-            f"KiCad reported a relative project path ({project_path!r}); cannot safely resolve board path."
-        )
-    return (project_dir / board_filename).resolve()
 
 
 def apply_live_vdoc(board: Board, plan: LiveVdocPlan) -> int:

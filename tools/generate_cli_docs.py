@@ -48,8 +48,8 @@ CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "Projects, Libraries & Assets",
-        "Project scaffolding, health checks, local library relinking, asset extraction, 3D model embedding, and PCB cleanup.",
-        ("project", "project-lib", "health", "megamaid", "lib-extract", "pcb"),
+        "Project scaffolding, health checks, local library relinking, asset extraction, 3D model embedding, PCB/schematic co-design, and variants.",
+        ("project", "project-lib", "health", "megamaid", "lib-extract", "pcb", "sch", "variant"),
     ),
     (
         "KiCad Environment & Utilities",
@@ -293,6 +293,22 @@ COMMAND_META: dict[str, CommandMeta] = {
         ),
         related=(("Embedding 3D STEP Models", "../../pcb.md#embedding-3d-step-models"), ("Installation Guide", "../../install.md"), ("kcr version", "version.md")),
     ),
+    "sch": CommandMeta(
+        category="Projects, Libraries & Assets",
+        examples=(
+            "# Preview batch schematic symbol property updates\nkcr sch props project.kicad_pro --refs U1,U2 --set MPN=TPS7A2018PDBVR --dry-run --json",
+            "# Apply property updates across schematic sheets (protected by KiCad .lck guard)\nkcr sch props sheet.kicad_sch --refs R1 --set Value=10k --apply",
+        ),
+        related=(("kcr pcb", "pcb.md"), ("kcr variant", "variant.md"), ("kcr bom", "bom.md")),
+    ),
+    "variant": CommandMeta(
+        category="Projects, Libraries & Assets",
+        examples=(
+            "# Preview DNP/fitted assembly variant edits\nkcr variant edit board.kicad_pcb --dnp R5,C12 --dry-run --json",
+            "# Apply DNP edits to the open KiCad board via verified reload\nkcr variant edit --live --reload --dnp R5 --apply --json",
+        ),
+        related=(("kcr pcb", "pcb.md"), ("kcr bom", "bom.md"), ("kcr fab", "fab.md")),
+    ),
     "version": CommandMeta(
         category="KiCad Environment & Utilities",
         rust_cli_usage="k3 version   # or k3 --version / -V",
@@ -364,8 +380,10 @@ COMMAND_SUMMARIES: dict[str, str] = {
     "health": "Run a read-only audit of project assets, missing footprints, and embedded vs. external 3D models.",
     "megamaid": "Build a non-destructive project dissection bundle (libraries, models, embedded assets, design review).",
     "lib-extract": "Extract non-power symbols and footprints from a project into clean reusable libraries.",
-    "pcb": "Board and footprint maintenance: plan/apply doc-layer cleanup (`clean`) and embed 3D STEP models (`embed-models`).",
-    "kicad": "Inspect local KiCad installs, preferences, and running processes; launch or stop KiCad apps.",
+    "pcb": "PCB co-design & maintenance: `clean`, `embed-models`, `inspect`, `props`, `rules`, `focus`, and `place-silk`.",
+    "sch": "Schematic co-design utilities: plan and apply batch symbol property/visibility edits (`props`).",
+    "variant": "Inspect and edit KiCad board DNP/fitted assembly variant states (`edit`) on disk or via live reload.",
+    "kicad": "Inspect local KiCad installs, live IPC sessions (`live`), preferences, and running processes.",
     "version": "Print installed `kicad-cruncher` and `kicad-monkey` versions.",
 }
 
