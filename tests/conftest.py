@@ -17,11 +17,8 @@ os.environ.setdefault("WN_TEST_SUITES_ROOT", str(TESTS_REPO_ROOT))
 
 
 def _initialize_corpus_and_fonts() -> None:
-    # Ordinary startup resolves WN_TEST_CORPUS (an unset variable is a clear
-    # error) and publishes nothing else; tests read the corpus through
-    # kicad_monkey.testing.corpus.
-    from _suite_paths import TEST_CORPUS_ROOT  # noqa: F401
-
+    # Resolve WN_TEST_CORPUS lazily in tests that actually use it so L0 and
+    # docs-site runs work cleanly in public CI without a private corpus.
     # Preserve the same-oracle font setup for every ordinary suite selection.
     if not os.environ.get("KICAD_HARFBUZZ_DLL") or not os.environ.get(
         "KICAD_FONTCONFIG_DLL"

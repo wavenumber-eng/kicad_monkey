@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from _suite_paths import TEST_CORPUS_ROOT, resolve_test_corpus_output_path
+from _suite_paths import resolve_test_corpus_output_path
 from kicad_monkey.testing import corpus
 
 
@@ -137,11 +137,15 @@ def test_missing_real_world_folder_is_an_error(tmp_path: Path) -> None:
         corpus.real_world_cases(tmp_path / "kicad")
 
 
-def test_generated_output_mapping_stays_outside_the_corpus() -> None:
+def test_generated_output_mapping_stays_outside_the_corpus(tmp_path: Path) -> None:
     output = resolve_test_corpus_output_path({"output_root": "real_world/example/output"})
     assert output is not None
     for unsafe in ("../escape", "..\\escape", "/escape", "\\escape", "C:escape", "C:\\escape"):
         with pytest.raises(ValueError, match="Unsafe corpus output path"):
             resolve_test_corpus_output_path({"output_root": unsafe})
+    try:
+        corpus_root = corpus.get_test_corpus_root()
+    except RuntimeError:
+        corpus_root = tmp_path
     with pytest.raises(ValueError):
-        output.resolve().relative_to(TEST_CORPUS_ROOT.resolve())
+        output.resolve().relative_to(corpus_root.resolve())

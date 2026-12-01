@@ -20,16 +20,22 @@ if str(SOURCE_ROOT) not in sys.path:
 
 from kicad_monkey.testing import corpus as _corpus
 
-# WN_TEST_CORPUS root (the folder holding kicad/), resolved at import for
-# ordinary runs; the source-free native profile never resolves it.
+# WN_TEST_CORPUS root (the folder holding kicad/), resolved at import when
+# WN_TEST_CORPUS is set; when unset (e.g. standalone public CI without a
+# private corpus), resolve lazily via __getattr__ on attribute access.
 TEST_CORPUS_ROOT: Path
 if not source_free_native_enabled():
-    TEST_CORPUS_ROOT = _corpus.get_test_corpus_root()
+    try:
+        TEST_CORPUS_ROOT = _corpus.get_test_corpus_root()
+    except RuntimeError:
+        pass
 
 
 def __getattr__(name: str) -> Path:
-    if name == "TEST_CORPUS_ROOT" and source_free_native_enabled():
-        raise RuntimeError("source-free native Rack tests cannot request a corpus root")
+    if name == "TEST_CORPUS_ROOT":
+        if source_free_native_enabled():
+            raise RuntimeError("source-free native Rack tests cannot request a corpus root")
+        return _corpus.get_test_corpus_root()
     raise AttributeError(name)
 
 
