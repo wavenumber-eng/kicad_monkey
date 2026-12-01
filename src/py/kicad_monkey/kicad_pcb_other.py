@@ -15,7 +15,8 @@ if TYPE_CHECKING:
     from .kicad_footprint import KiCadFootprint
     from .kicad_geometry import TextParams
 
-from .kicad_sexpr import QuotedString, SexpList
+from .kicad_sexpr import QuotedString, SexpList, _RoundTripFloat
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import (
     FRONT_COPPER_LAYER,
     FRONT_SILKSCREEN_LAYER,
@@ -227,28 +228,22 @@ class DrillProps:
 
     size: Optional[float] = None
     layers: DrillLayerSpan = field(default_factory=DrillLayerSpan)
+    _unknown_sexp: Tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: Optional[list]) -> "DrillProps":
         if not sexp:
             return cls()
 
-        size: Optional[float] = None
-        layers = DrillLayerSpan()
-
-        for child in sexp[1:]:
-            if not isinstance(child, list) or not child:
-                continue
-            key = str(child[0])
-            if key == "size" and len(child) > 1:
-                size = float(child[1])
-            elif key == "layers":
-                layers = DrillLayerSpan.from_layers_sexp(child)
-
-        return cls(size=size, layers=layers)
+        reader = SexpReader(sexp, start_index=1)
+        size_val = reader.take_value("size")
+        size = float(size_val) if size_val is not None else None
+        layers_elem = reader.take_last("layers")
+        layers = DrillLayerSpan.from_layers_sexp(layers_elem) if layers_elem is not None else DrillLayerSpan()
+        return cls(size=size, layers=layers, _unknown_sexp=reader.remaining_tuple())
 
     def __bool__(self) -> bool:
-        return self.size is not None or bool(self.layers)
+        return self.size is not None or bool(self.layers) or bool(self._unknown_sexp)
 
     def to_sexp(self, tag_name: str) -> Optional[list]:
         if not self:
@@ -259,6 +254,7 @@ class DrillProps:
         layers_elem = self.layers.to_layers_sexp()
         if layers_elem:
             result.append(layers_elem)
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -270,6 +266,7 @@ class PostMachiningProps:
     size: Optional[float] = None
     depth: Optional[float] = None
     angle: Optional[float] = None
+    _unknown_sexp: Tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: Optional[list]) -> "PostMachiningProps":
@@ -277,25 +274,21 @@ class PostMachiningProps:
             return cls()
 
         mode = unquote_string(sexp[1])
-        size: Optional[float] = None
-        depth: Optional[float] = None
-        angle: Optional[float] = None
+        reader = SexpReader(sexp, start_index=2)
+        size_val = reader.take_value("size")
+        depth_val = reader.take_value("depth")
+        angle_val = reader.take_value("angle")
 
-        for child in sexp[2:]:
-            if not isinstance(child, list) or not child:
-                continue
-            key = str(child[0])
-            if key == "size" and len(child) > 1:
-                size = float(child[1])
-            elif key == "depth" and len(child) > 1:
-                depth = float(child[1])
-            elif key == "angle" and len(child) > 1:
-                angle = float(child[1])
-
-        return cls(mode=mode, size=size, depth=depth, angle=angle)
+        return cls(
+            mode=mode,
+            size=float(size_val) if size_val is not None else None,
+            depth=float(depth_val) if depth_val is not None else None,
+            angle=float(angle_val) if angle_val is not None else None,
+            _unknown_sexp=reader.remaining_tuple(),
+        )
 
     def __bool__(self) -> bool:
-        return bool(self.mode)
+        return bool(self.mode) or bool(self._unknown_sexp)
 
     def to_sexp(self, tag_name: str) -> Optional[list]:
         if not self:
@@ -307,6 +300,7 @@ class PostMachiningProps:
             result.append(["depth", self.depth])
         if self.angle is not None:
             result.append(["angle", self.angle])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -410,28 +404,44 @@ class Barcode:
     knockout: bool = False
     margins: BarcodeMargins = field(default_factory=BarcodeMargins)
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "Barcode":
-        at_elem = find_element(sexp, "at")
-        size_elem = find_element(sexp, "size")
+        reader = SexpReader(sexp, start_index=1)
+        at_elem = reader.take_last("at")
+        size_elem = reader.take_last("size")
+        locked_elem = reader.take_last("locked")
+        hide_elem = reader.take_last("hide")
+        knockout_elem = reader.take_last("knockout")
+        margins_elem = reader.take_last("margins")
+        layer = unquote_string(reader.take_value("layer", FRONT_SILKSCREEN_LAYER))
+        text = unquote_string(reader.take_value("text", ""))
+        text_height = float(reader.take_value("text_height", 1.0))
+        barcode_type = str(reader.take_value("type", "code39"))
+        ecc_raw = reader.take_value("ecc_level")
+        ecc_level = unquote_string(ecc_raw) or None if ecc_raw is not None else None
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value("uuid"))
         return cls(
             at_x=float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0,
             at_y=float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0,
             at_angle=float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0,
-            layer=unquote_string(get_value(sexp, "layer", FRONT_SILKSCREEN_LAYER)),
+            layer=layer,
             width=float(size_elem[1]) if size_elem and len(size_elem) > 1 else 0.0,
             height=float(size_elem[2]) if size_elem and len(size_elem) > 2 else 0.0,
-            text=unquote_string(get_value(sexp, "text", "")),
-            text_height=float(get_value(sexp, "text_height", 1.0)),
-            barcode_type=str(get_value(sexp, "type", "code39")),
-            ecc_level=unquote_string(get_value(sexp, "ecc_level")) or None,
-            locked=_parse_yes_no_bool(find_element(sexp, "locked"), False),
-            show_text=not _parse_yes_no_bool(find_element(sexp, "hide"), False),
-            knockout=_parse_yes_no_bool(find_element(sexp, "knockout"), False),
-            margins=BarcodeMargins.from_sexp(find_element(sexp, "margins")),
-            uuid=unquote_string(get_value(sexp, "uuid")) or None,
+            text=text,
+            text_height=text_height,
+            barcode_type=barcode_type,
+            ecc_level=ecc_level,
+            locked=_parse_yes_no_bool(locked_elem, False),
+            show_text=not _parse_yes_no_bool(hide_elem, False),
+            knockout=_parse_yes_no_bool(knockout_elem, False),
+            margins=BarcodeMargins.from_sexp(margins_elem),
+            uuid=uuid or None,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -453,8 +463,9 @@ class Barcode:
         margins_elem = self.margins.to_sexp()
         if margins_elem:
             result.append(margins_elem)
-        if self.uuid:
-            result.append(["uuid", QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(["uuid", QuotedString(self.uuid or "")])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -484,18 +495,25 @@ class BoardVariant:
 
     name: str
     description: Optional[str] = None
+    _unknown_sexp: Tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "BoardVariant":
+        reader = SexpReader(sexp, start_index=1)
+        name = unquote_string(reader.take_value("name", ""))
+        desc_raw = reader.take_value("description")
+        description = unquote_string(desc_raw) or None if desc_raw is not None else None
         return cls(
-            name=unquote_string(get_value(sexp, "name", "")),
-            description=unquote_string(get_value(sexp, "description")) or None,
+            name=name,
+            description=description,
+            _unknown_sexp=reader.remaining_tuple(),
         )
 
     def to_sexp(self) -> list:
         result = ["variant", ["name", QuotedString(self.name)]]
         if self.description:
             result.append(["description", QuotedString(self.description)])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -505,20 +523,25 @@ class FootprintVariantField:
 
     name: str
     value: str
+    _unknown_sexp: Tuple[Any, ...] = field(default=(), repr=False, compare=False, hash=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "FootprintVariantField":
+        reader = SexpReader(sexp, start_index=1)
         return cls(
-            name=unquote_string(get_value(sexp, "name", "")),
-            value=unquote_string(get_value(sexp, "value", "")),
+            name=unquote_string(reader.take_value("name", "")),
+            value=unquote_string(reader.take_value("value", "")),
+            _unknown_sexp=reader.remaining_tuple(),
         )
 
     def to_sexp(self) -> list:
-        return [
+        result = [
             "field",
             ["name", QuotedString(self.name)],
             ["value", QuotedString(self.value)],
         ]
+        append_unclaimed(result, self._unknown_sexp)
+        return result
 
 
 @dataclass
@@ -530,31 +553,27 @@ class FootprintVariant:
     exclude_from_bom: Optional[bool] = None
     exclude_from_pos_files: Optional[bool] = None
     fields: List[FootprintVariantField] = field(default_factory=list)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "FootprintVariant":
+        reader = SexpReader(sexp, start_index=1)
+        name = unquote_string(reader.take_value("name", ""))
+        dnp_elem = reader.take_last("dnp")
+        bom_elem = reader.take_last("exclude_from_bom")
+        pos_elem = reader.take_last("exclude_from_pos_files")
+        fields = [
+            FootprintVariantField.from_sexp(field_elem)
+            for field_elem in reader.take_all("field")
+        ]
         return cls(
-            name=unquote_string(get_value(sexp, "name", "")),
-            dnp=(
-                _parse_yes_no_bool(find_element(sexp, "dnp"), False)
-                if find_element(sexp, "dnp") is not None
-                else None
-            ),
-            exclude_from_bom=(
-                _parse_yes_no_bool(find_element(sexp, "exclude_from_bom"), False)
-                if find_element(sexp, "exclude_from_bom") is not None
-                else None
-            ),
-            exclude_from_pos_files=(
-                _parse_yes_no_bool(find_element(sexp, "exclude_from_pos_files"), False)
-                if find_element(sexp, "exclude_from_pos_files") is not None
-                else None
-            ),
-            fields=[
-                FootprintVariantField.from_sexp(field_elem)
-                for field_elem in find_all_elements(sexp, "field")
-            ],
+            name=name,
+            dnp=_parse_yes_no_bool(dnp_elem, False) if dnp_elem is not None else None,
+            exclude_from_bom=_parse_yes_no_bool(bom_elem, False) if bom_elem is not None else None,
+            exclude_from_pos_files=_parse_yes_no_bool(pos_elem, False) if pos_elem is not None else None,
+            fields=fields,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -575,6 +594,7 @@ class FootprintVariant:
             )
         for field_override in self.fields:
             result.append(field_override.to_sexp())
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -653,6 +673,8 @@ class GeneratedObject:
     locked: bool = False
     properties: List[GeneratedProperty] = field(default_factory=list)
     members: List[str] = field(default_factory=list)
+    _has_members: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_atoms: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -666,6 +688,7 @@ class GeneratedObject:
         locked = has_flag(sexp, "locked") or _parse_yes_no_bool(find_element(sexp, "locked"), False)
 
         members_elem = find_element(sexp, "members")
+        has_members = members_elem is not None
         members = [unquote_string(token) for token in members_elem[1:]] if members_elem else []
 
         known_elements = {"id", "type", "name", "layer", "locked", "members"}
@@ -673,6 +696,10 @@ class GeneratedObject:
             GeneratedProperty.from_sexp(elem)
             for elem in sexp[1:]
             if isinstance(elem, list) and elem and elem[0] not in known_elements
+        ]
+        unknown_atoms = [
+            elem for elem in sexp[1:]
+            if type(elem) is str and elem != "locked"
         ]
 
         return cls(
@@ -683,6 +710,8 @@ class GeneratedObject:
             locked=locked,
             properties=properties,
             members=members,
+            _has_members=has_members,
+            _unknown_atoms=unknown_atoms,
             _raw_sexp=sexp,
         )
 
@@ -704,8 +733,10 @@ class GeneratedObject:
             result.append(["locked", "yes"])
         for prop in self.properties:
             result.append(prop.to_sexp())
-        if self.members:
+        if self.members or self._has_members:
             result.append(["members"] + list(self.members))
+        for atom in self._unknown_atoms:
+            result.append(atom)
         return result
 
 
@@ -736,22 +767,32 @@ class StackupLayer:
     loss_tangent: Optional[float] = None
     color: Optional[str] = None
     sublayers: List[StackupLayerSubLayer] = field(default_factory=list)
+    # Source declaration presence; preserve positional constructor compatibility.
+    has_thickness: bool = False
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'StackupLayer':
         name = unquote_string(sexp[1])
-        type_name = unquote_string(get_value(sexp, 'type', ''))
+        reader = SexpReader(sexp, start_index=2)
+        type_name = unquote_string(reader.take_value('type', ''))
 
-        color = unquote_string(get_value(sexp, 'color'))
-        material = unquote_string(get_value(sexp, 'material'))
-        epsilon_r = get_value(sexp, 'epsilon_r')
-        loss_tangent = get_value(sexp, 'loss_tangent')
+        color_raw = reader.take_value('color')
+        color = unquote_string(color_raw) if color_raw is not None else None
+        material_raw = reader.take_value('material')
+        material = unquote_string(material_raw) if material_raw is not None else None
+        epsilon_r = reader.take_value('epsilon_r')
+        loss_tangent = reader.take_value('loss_tangent')
 
         thickness = 0.0
         thickness_locked = False
-        thickness_elem = find_element(sexp, 'thickness')
-        if thickness_elem:
+        thickness_elem = reader.take_last('thickness')
+        if thickness_elem is not None:
+            if len(thickness_elem) < 2:
+                raise ValueError("Stackup thickness requires a finite numeric value")
             thickness = float(thickness_elem[1])
+            if not math.isfinite(thickness):
+                raise ValueError("Stackup thickness requires a finite numeric value")
             thickness_locked = 'locked' in thickness_elem
 
         return cls(
@@ -760,18 +801,22 @@ class StackupLayer:
             thickness=thickness,
             thickness_locked=thickness_locked,
             material=material,
-            epsilon_r=float(epsilon_r) if epsilon_r else None,
-            loss_tangent=float(loss_tangent) if loss_tangent else None,
+            epsilon_r=float(epsilon_r) if epsilon_r is not None else None,
+            loss_tangent=float(loss_tangent) if loss_tangent is not None else None,
             color=color,
+            has_thickness=thickness_elem is not None,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
+        if not math.isfinite(self.thickness) or self.thickness < 0:
+            raise ValueError("Stackup thickness must be finite and nonnegative")
         result = ['layer', QuotedString(self.name), ['type', QuotedString(self.type_name)]]
 
         if self.color:
             result.append(['color', QuotedString(self.color)])
 
-        if self.thickness > 0:
+        if self.has_thickness or self.thickness > 0:
             thickness_elem = ['thickness', self.thickness]
             if self.thickness_locked:
                 thickness_elem.append('locked')
@@ -781,11 +826,12 @@ class StackupLayer:
             result.append(['material', QuotedString(self.material)])
 
         if self.epsilon_r is not None:
-            result.append(['epsilon_r', self.epsilon_r])
+            result.append(['epsilon_r', _RoundTripFloat(self.epsilon_r)])
 
         if self.loss_tangent is not None:
-            result.append(['loss_tangent', self.loss_tangent])
+            result.append(['loss_tangent', _RoundTripFloat(self.loss_tangent)])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_item_type(self) -> StackupItemType:
@@ -811,24 +857,23 @@ class Stackup:
     dielectric_constraints: bool = False
     edge_connector: EdgeConnectorConstraint = EdgeConnectorConstraint.NONE
     edge_plating: bool = False
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Stackup':
-        layers = []
-        for elem in sexp:
-            if isinstance(elem, list) and len(elem) > 0:
-                if elem[0] == 'layer':
-                    layers.append(StackupLayer.from_sexp(elem))
+        reader = SexpReader(sexp, start_index=1)
+        layers = [StackupLayer.from_sexp(elem) for elem in reader.take_all('layer')]
 
-        copper_finish = unquote_string(get_value(sexp, 'copper_finish'))
+        cf_raw = reader.take_value('copper_finish')
+        copper_finish = unquote_string(cf_raw) if cf_raw is not None else None
 
         dielectric_constraints = False
-        dc_elem = find_element(sexp, 'dielectric_constraints')
+        dc_elem = reader.take_last('dielectric_constraints')
         if dc_elem and len(dc_elem) > 1:
             dielectric_constraints = dc_elem[1] in ('yes', True)
 
         edge_connector = EdgeConnectorConstraint.NONE
-        ec_elem = find_element(sexp, 'edge_connector')
+        ec_elem = reader.take_last('edge_connector')
         if ec_elem and len(ec_elem) > 1:
             ec_val = unquote_string(ec_elem[1])
             if ec_val == 'bevelled':
@@ -837,7 +882,7 @@ class Stackup:
                 edge_connector = EdgeConnectorConstraint.IN_USE
 
         edge_plating = False
-        ep_elem = find_element(sexp, 'edge_plating')
+        ep_elem = reader.take_last('edge_plating')
         if ep_elem and len(ep_elem) > 1:
             edge_plating = ep_elem[1] in ('yes', True)
 
@@ -846,7 +891,8 @@ class Stackup:
             copper_finish=copper_finish,
             dielectric_constraints=dielectric_constraints,
             edge_connector=edge_connector,
-            edge_plating=edge_plating
+            edge_plating=edge_plating,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
@@ -866,6 +912,7 @@ class Stackup:
         if self.edge_plating:
             result.append(['edge_plating', 'yes'])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_board_thickness(self) -> float:
@@ -890,6 +937,17 @@ class Stackup:
 # Dimension
 # -----------------------------------------------------------------------------
 
+def _dimension_flag(sexp: list, name: str) -> bool:
+    """A dimension format or style flag, as KiCad 10.0.8 reads it.
+
+    KiCad 8 writes a bare token and KiCad 10 writes ``(name yes)``; both go
+    through ``parseMaybeAbsentBool( true )`` (pcbnew/pcb_io/kicad_sexpr/
+    pcb_io_kicad_sexpr_parser.cpp:4843-4844 for ``suppress_zeroes``,
+    :4918-4919 for ``keep_text_aligned``). Matches the Rust reader.
+    """
+    return has_flag(sexp, name) or _parse_yes_no_bool(find_element(sexp, name), False)
+
+
 @dataclass
 class DimensionFormat:
     """Format settings for dimension annotations."""
@@ -900,6 +958,7 @@ class DimensionFormat:
     precision: int = 4
     override_value: Optional[str] = None
     suppress_zeroes: bool = False
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'DimensionFormat':
@@ -907,14 +966,32 @@ class DimensionFormat:
         if not format_elem:
             return cls()
 
+        override_value = None
+        for stanza in find_all_elements(sexp, 'format'):
+            for declaration in find_all_elements(stanza, 'override_value'):
+                if len(declaration) != 2 or isinstance(declaration[1], list):
+                    raise ValueError("dimension override_value requires one scalar")
+                override_value = unquote_string(declaration[1])
+
+        reader = SexpReader(format_elem, start_index=1)
+        prefix = unquote_string(reader.take_value('prefix', ''))
+        suffix = unquote_string(reader.take_value('suffix', ''))
+        units = int(reader.take_value('units', 2))
+        units_format = int(reader.take_value('units_format', 1))
+        precision = int(reader.take_value('precision', 4))
+        reader.take_all('override_value')
+        suppress_present, suppress_val, _ = reader.take_flag('suppress_zeroes')
+        suppress_zeroes = bool(suppress_val) if suppress_present else False
+
         return cls(
-            prefix=unquote_string(get_value(format_elem, 'prefix', '')),
-            suffix=unquote_string(get_value(format_elem, 'suffix', '')),
-            units=int(get_value(format_elem, 'units', 2)),
-            units_format=int(get_value(format_elem, 'units_format', 1)),
-            precision=int(get_value(format_elem, 'precision', 4)),
-            override_value=unquote_string(get_value(format_elem, 'override_value')) if get_value(format_elem, 'override_value') else None,
-            suppress_zeroes=_parse_yes_no_bool(find_element(format_elem, 'suppress_zeroes'), False),
+            prefix=prefix,
+            suffix=suffix,
+            units=units,
+            units_format=units_format,
+            precision=precision,
+            override_value=override_value,
+            suppress_zeroes=suppress_zeroes,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
@@ -924,10 +1001,11 @@ class DimensionFormat:
                   ['units', self.units],
                   ['units_format', self.units_format],
                   ['precision', self.precision]]
-        if self.override_value:
+        if self.override_value is not None:
             result.append(['override_value', QuotedString(self.override_value)])
         if self.suppress_zeroes:
             result.append(['suppress_zeroes', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -942,6 +1020,7 @@ class DimensionStyle:
     extension_offset: float = 0.0
     keep_text_aligned: bool = True
     text_frame: Optional[int] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'DimensionStyle':
@@ -949,15 +1028,28 @@ class DimensionStyle:
         if not style_elem:
             return cls()
 
+        reader = SexpReader(style_elem, start_index=1)
+        thickness = float(reader.take_value('thickness', 0.2))
+        arrow_length = float(reader.take_value('arrow_length', 1.27))
+        text_position_mode = int(reader.take_value('text_position_mode', 0))
+        arrow_direction = str(reader.take_value('arrow_direction', 'outward'))
+        extension_height = float(reader.take_value('extension_height', 0.58642))
+        extension_offset = float(reader.take_value('extension_offset', 0.0))
+        keep_present, keep_val, _ = reader.take_flag('keep_text_aligned')
+        keep_text_aligned = bool(keep_val) if keep_present else False
+        tf_val = reader.take_value('text_frame')
+        text_frame = int(tf_val) if tf_val is not None else None
+
         return cls(
-            thickness=float(get_value(style_elem, 'thickness', 0.2)),
-            arrow_length=float(get_value(style_elem, 'arrow_length', 1.27)),
-            text_position_mode=int(get_value(style_elem, 'text_position_mode', 0)),
-            arrow_direction=str(get_value(style_elem, 'arrow_direction', 'outward')),
-            extension_height=float(get_value(style_elem, 'extension_height', 0.58642)),
-            extension_offset=float(get_value(style_elem, 'extension_offset', 0.0)),
-            keep_text_aligned=_parse_yes_no_bool(find_element(style_elem, 'keep_text_aligned'), False),
-            text_frame=int(get_value(style_elem, 'text_frame')) if get_value(style_elem, 'text_frame') is not None else None,
+            thickness=thickness,
+            arrow_length=arrow_length,
+            text_position_mode=text_position_mode,
+            arrow_direction=arrow_direction,
+            extension_height=extension_height,
+            extension_offset=extension_offset,
+            keep_text_aligned=keep_text_aligned,
+            text_frame=text_frame,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self, dimension_type: str = 'aligned') -> list:
@@ -987,6 +1079,7 @@ class DimensionStyle:
         result.append(['extension_offset', self.extension_offset])
         if self.keep_text_aligned:
             result.append(['keep_text_aligned', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -1004,6 +1097,8 @@ class Dimension:
     format: DimensionFormat = field(default_factory=DimensionFormat)
     style: DimensionStyle = field(default_factory=DimensionStyle)
     gr_text: Optional[GrText] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @staticmethod
@@ -1059,7 +1154,7 @@ class Dimension:
         if fmt.suppress_zeroes:
             text = text.rstrip("0").rstrip(".")
 
-        if fmt.override_value:
+        if fmt.override_value is not None:
             text = fmt.override_value
 
         unit_text = {0: " in", 1: " mils", 2: " mm", 3: " mm"}.get(units, " mm")
@@ -1099,7 +1194,7 @@ class Dimension:
 
         start = self.points[0]
         end = self.points[1]
-        if self.orientation == 1:
+        if self.effective_orientation() == 1:
             crossbar_start = (start[0] + self.height, start[1])
             crossbar_end = (crossbar_start[0], end[1])
         else:
@@ -1207,42 +1302,76 @@ class Dimension:
             return 0.0
         start = self.points[0]
         end = self.points[1]
-        if self.dimension_type == "aligned":
-            return math.hypot(end[0] - start[0], end[1] - start[1])
-        if self.dimension_type == "orthogonal":
-            if self.orientation == 1:
-                return abs(end[1] - start[1])
-            return abs(end[0] - start[0])
+        if self.dimension_type in {"aligned", "orthogonal"}:
+            measurement = self.resolved_measurement_mm()
+            assert measurement is not None
+            return measurement
         return math.hypot(end[0] - start[0], end[1] - start[1])
+
+    def resolved_measurement_mm(self) -> float | None:
+        """Return the source-owned portable measurement, absent for drawing marks."""
+        from .kicad_dimension_source import resolved_dimension_measurement_mm
+
+        return resolved_dimension_measurement_mm(self)
+
+    def effective_orientation(self) -> int:
+        """KiCad clamps the authored integer orientation to horizontal/vertical."""
+        if self.orientation is not None and (
+            isinstance(self.orientation, bool) or not isinstance(self.orientation, int)
+        ):
+            raise ValueError("source orthogonal dimension orientation must be an integer")
+        return max(0, min(1, self.orientation or 0))
+
+    def resolved_points_iu(self) -> tuple[tuple[int, int], ...]:
+        """Resolve original witness points to the source's bounded integer grid."""
+        from .kicad_dimension_source import resolved_dimension_points_iu
+
+        return resolved_dimension_points_iu(self)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Dimension':
-        dimension_type = str(get_value(sexp, 'type', 'aligned'))
-        layer = unquote_string(get_value(sexp, 'layer', 'Cmts.User'))
-        uuid = unquote_string(get_value(sexp, 'uuid'))
-        height = float(get_value(sexp, 'height', 0.0))
-        leader_length = get_value(sexp, 'leader_length')
-        orientation = get_value(sexp, 'orientation')
+        reader = SexpReader(sexp, start_index=1)
+        dimension_type = str(reader.take_value('type', 'aligned'))
+        layer = unquote_string(reader.take_value('layer', 'Cmts.User'))
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        height = float(reader.take_value('height', 0.0))
+        leader_length = reader.take_value('leader_length')
+        orientation = None
+        for declaration in reader.take_all('orientation'):
+            if len(declaration) != 2 or isinstance(declaration[1], bool) or not isinstance(declaration[1], int):
+                raise ValueError("dimension orientation requires one unquoted integer")
+            orientation = declaration[1]
 
-        pts_elem = find_element(sexp, 'pts')
         points = []
-        if pts_elem:
+        for pts_elem in reader.take_all('pts'):
+            current_points = []
             for xy in find_all_elements(pts_elem, 'xy'):
-                if len(xy) >= 3:
-                    points.append((float(xy[1]), float(xy[2])))
+                if len(xy) != 3 or any(
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) for value in xy[1:]
+                ):
+                    raise ValueError("dimension witness points require two finite unquoted numbers")
+                current_points.append((float(xy[1]), float(xy[2])))
+            if len(current_points) != 2 or len(pts_elem) != 3:
+                raise ValueError("dimension requires two witness point rows")
+            points = current_points
 
+        reader.take_all('format')
         format_obj = DimensionFormat.from_sexp(sexp)
+        reader.take_all('style')
         style_obj = DimensionStyle.from_sexp(sexp)
 
         # Parse the gr_text inside the dimension
-        gr_text_elem = find_element(sexp, 'gr_text')
+        gr_text_elem = reader.take_last('gr_text')
         gr_text = GrText.from_sexp(gr_text_elem) if gr_text_elem else None
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         return cls(
             dimension_type=dimension_type,
             layer=layer,
             uuid=uuid,
-            locked=_parse_yes_no_bool(find_element(sexp, 'locked'), False),
+            locked=locked,
             points=points,
             height=height,
             leader_length=float(leader_length) if leader_length is not None else None,
@@ -1250,6 +1379,8 @@ class Dimension:
             format=format_obj,
             style=style_obj,
             gr_text=gr_text,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -1258,8 +1389,8 @@ class Dimension:
         if self.locked:
             result.append(['locked', 'yes'])
         result.append(['layer', QuotedString(self.layer)])
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
 
         if self.points:
             pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
@@ -1278,6 +1409,7 @@ class Dimension:
         if self.gr_text:
             result.append(self.gr_text.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -1300,25 +1432,29 @@ class Image:
     locked: bool = False
     data: str = ""  # Base64 encoded image data
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Image':
-        at_elem = find_element(sexp, 'at')
+        reader = SexpReader(sexp, start_index=1)
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
 
-        scale = float(get_value(sexp, 'scale', 1.0))
-        layer = unquote_string(get_value(sexp, 'layer', FRONT_SILKSCREEN_LAYER))
-        locked = _parse_yes_no_bool(find_element(sexp, 'locked'))
+        scale = float(reader.take_value('scale', 1.0))
+        layer = unquote_string(reader.take_value('layer', FRONT_SILKSCREEN_LAYER))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         # Data is stored as multiple quoted strings
-        data_elem = find_element(sexp, 'data')
+        data_elem = reader.take_last('data')
         data = ""
         if data_elem:
             data = "".join(unquote_string(s) for s in data_elem[1:])
 
-        uuid = unquote_string(get_value(sexp, 'uuid'))
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             at_x=at_x, at_y=at_y,
@@ -1327,6 +1463,8 @@ class Image:
             locked=locked,
             data=data,
             uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -1343,8 +1481,9 @@ class Image:
                          for i in range(0, len(self.data), MIME_BASE64_LENGTH)]
             data_elem = ['data'] + [QuotedString(line) for line in data_lines]
             result.append(data_elem)
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -1360,17 +1499,19 @@ class TitleBlock:
     rev: str = ""
     company: str = ""
     comments: Dict[int, str] = field(default_factory=dict)  # comment number -> text
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'TitleBlock':
-        title = unquote_string(get_value(sexp, 'title', ''))
-        date = unquote_string(get_value(sexp, 'date', ''))
-        rev = unquote_string(get_value(sexp, 'rev', ''))
-        company = unquote_string(get_value(sexp, 'company', ''))
+        reader = SexpReader(sexp, start_index=1)
+        title = unquote_string(reader.take_value('title', ''))
+        date = unquote_string(reader.take_value('date', ''))
+        rev = unquote_string(reader.take_value('rev', ''))
+        company = unquote_string(reader.take_value('company', ''))
 
         comments = {}
-        for comment_elem in find_all_elements(sexp, 'comment'):
+        for comment_elem in reader.take_all('comment'):
             if len(comment_elem) >= 3:
                 num = int(comment_elem[1])
                 text = unquote_string(comment_elem[2])
@@ -1379,6 +1520,7 @@ class TitleBlock:
         return cls(
             title=title, date=date, rev=rev, company=company,
             comments=comments,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -1394,6 +1536,7 @@ class TitleBlock:
             result.append(['company', QuotedString(self.company)])
         for num in sorted(self.comments.keys()):
             result.append(['comment', num, QuotedString(self.comments[num])])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -1417,34 +1560,43 @@ class TableCell:
     effects: Optional[Effects] = None
     render_cache: Optional[RenderCache] = None
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'TableCell':
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        start = find_element(sexp, 'start')
-        end = find_element(sexp, 'end')
+        start = reader.take_last('start')
+        end = reader.take_last('end')
         start_x = float(start[1]) if start else 0.0
         start_y = float(start[2]) if start else 0.0
         end_x = float(end[1]) if end else 0.0
         end_y = float(end[2]) if end else 0.0
 
-        margins_elem = find_element(sexp, 'margins')
+        margins_elem = reader.take_last('margins')
         margins = (0.0, 0.0, 0.0, 0.0)
         if margins_elem and len(margins_elem) >= 5:
             margins = (float(margins_elem[1]), float(margins_elem[2]),
                       float(margins_elem[3]), float(margins_elem[4]))
 
-        span_elem = find_element(sexp, 'span')
+        span_elem = reader.take_last('span')
         span = (1, 1)
         if span_elem and len(span_elem) >= 3:
             span = (int(span_elem[1]), int(span_elem[2]))
 
         effects = None
-        effects_elem = find_element(sexp, 'effects')
-        if effects_elem:
-            effects = Effects.from_sexp(sexp)
+        effects_elem = reader.take_last('effects')
+        if effects_elem is not None:
+            effects = Effects.from_sexp(['table_cell', effects_elem])
+
+        rc_elem = reader.take_last('render_cache')
+        render_cache = RenderCache.from_sexp(['table_cell', rc_elem]) if rc_elem is not None else None
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             text=text,
@@ -1452,12 +1604,14 @@ class TableCell:
             end_x=end_x, end_y=end_y,
             margins=margins,
             span=span,
-            angle=float(get_value(sexp, 'angle', 0.0)),
-            layer=unquote_string(get_value(sexp, 'layer', FRONT_COPPER_LAYER)),
-            locked=_parse_yes_no_bool(find_element(sexp, 'locked'), False),
+            angle=float(reader.take_value('angle', 0.0)),
+            layer=unquote_string(reader.take_value('layer', FRONT_COPPER_LAYER)),
+            locked=locked,
             effects=effects,
-            render_cache=RenderCache.from_sexp(sexp),
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            render_cache=render_cache,
+            uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -1476,12 +1630,13 @@ class TableCell:
         if self.angle != 0.0:
             result.append(['angle', self.angle])
         result.append(['layer', QuotedString(self.layer)])
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         if self.effects:
             result.append(self.effects.to_sexp())
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     @staticmethod
@@ -1550,54 +1705,67 @@ class Table:
     row_heights: List[float] = field(default_factory=list)
     cells: List[TableCell] = field(default_factory=list)
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _border_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _separators_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Table':
-        column_count = int(get_value(sexp, 'column_count', 1))
-        layer = unquote_string(get_value(sexp, 'layer', FRONT_COPPER_LAYER))
+        reader = SexpReader(sexp, start_index=1)
+        column_count = int(reader.take_value('column_count', 1))
+        layer = unquote_string(reader.take_value('layer', FRONT_COPPER_LAYER))
 
         # Border settings
-        border_elem = find_element(sexp, 'border')
+        border_elem = reader.take_last('border')
         border_external = True
         border_header = False
         border_stroke = None
+        border_unknown: List[Any] = []
         if border_elem:
-            border_external = get_value(border_elem, 'external') == 'yes'
-            border_header = get_value(border_elem, 'header') == 'yes'
-            stroke_elem = find_element(border_elem, 'stroke')
-            if stroke_elem:
-                border_stroke = Stroke.from_sexp(border_elem)
+            br = SexpReader(border_elem, start_index=1)
+            border_external = br.take_value('external') == 'yes'
+            border_header = br.take_value('header') == 'yes'
+            stroke_elem = br.take_last('stroke')
+            if stroke_elem is not None:
+                border_stroke = Stroke.from_sexp(['border', stroke_elem])
+            border_unknown = br.remaining()
 
         # Separator settings
-        sep_elem = find_element(sexp, 'separators')
+        sep_elem = reader.take_last('separators')
         separators_rows = True
         separators_cols = True
         separators_stroke = None
+        separators_unknown: List[Any] = []
         if sep_elem:
-            separators_rows = get_value(sep_elem, 'rows') == 'yes'
-            separators_cols = get_value(sep_elem, 'cols') == 'yes'
-            stroke_elem = find_element(sep_elem, 'stroke')
-            if stroke_elem:
-                separators_stroke = Stroke.from_sexp(sep_elem)
+            sr = SexpReader(sep_elem, start_index=1)
+            separators_rows = sr.take_value('rows') == 'yes'
+            separators_cols = sr.take_value('cols') == 'yes'
+            stroke_elem = sr.take_last('stroke')
+            if stroke_elem is not None:
+                separators_stroke = Stroke.from_sexp(['separators', stroke_elem])
+            separators_unknown = sr.remaining()
 
         # Column widths and row heights
-        col_widths_elem = find_element(sexp, 'column_widths')
+        col_widths_elem = reader.take_last('column_widths')
         column_widths = []
         if col_widths_elem:
             column_widths = [float(v) for v in col_widths_elem[1:]]
 
-        row_heights_elem = find_element(sexp, 'row_heights')
+        row_heights_elem = reader.take_last('row_heights')
         row_heights = []
         if row_heights_elem:
             row_heights = [float(v) for v in row_heights_elem[1:]]
 
         # Cells
         cells = []
-        cells_elem = find_element(sexp, 'cells')
+        cells_elem = reader.take_last('cells')
         if cells_elem:
             for cell_elem in find_all_elements(cells_elem, 'table_cell'):
                 cells.append(TableCell.from_sexp(cell_elem))
+
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             column_count=column_count,
@@ -1611,7 +1779,11 @@ class Table:
             column_widths=column_widths,
             row_heights=row_heights,
             cells=cells,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _border_unknown=border_unknown,
+            _separators_unknown=separators_unknown,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -1626,6 +1798,7 @@ class Table:
         border.append(['header', 'yes' if self.border_header else 'no'])
         if self.border_stroke:
             border.append(self.border_stroke.to_sexp())
+        append_unclaimed(border, self._border_unknown)
         result.append(border)
 
         # Separators
@@ -1634,6 +1807,7 @@ class Table:
         sep.append(['cols', 'yes' if self.separators_cols else 'no'])
         if self.separators_stroke:
             sep.append(self.separators_stroke.to_sexp())
+        append_unclaimed(sep, self._separators_unknown)
         result.append(sep)
 
         # Widths and heights
@@ -1649,8 +1823,9 @@ class Table:
                 cells_elem.append(cell.to_sexp())
             result.append(cells_elem)
 
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -1665,32 +1840,48 @@ class Group:
     uuid: Optional[str] = None
     locked: bool = False
     members: List[str] = field(default_factory=list)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_members: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Group':
         name = unquote_string(sexp[1])
+        reader = SexpReader(sexp, start_index=2)
         # parseGROUP at pcb_io_kicad_sexpr_parser.cpp:7155 accepts both
         # `(id ...)` (formats [20200811, 20231215)) and `(uuid ...)`.
         # We always emit the canonical (uuid ...) form on the way out.
-        uuid = unquote_string(get_value(sexp, 'uuid'))
-        if not uuid:
-            uuid = unquote_string(get_value(sexp, 'id'))
-        locked = has_flag(sexp, 'locked') or _parse_yes_no_bool(find_element(sexp, 'locked'), False)
+        uuid_raw = reader.take_value('uuid')
+        id_raw = reader.take_value('id')
+        uuid, has_empty_uuid = parse_uuid_field(uuid_raw if uuid_raw is not None else id_raw)
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
-        members_elem = find_element(sexp, 'members')
+        members_elem = reader.take_last('members')
+        has_members = members_elem is not None
         members = [unquote_string(m) for m in members_elem[1:]] if members_elem else []
 
-        return cls(name=name, uuid=uuid, locked=locked, members=members, _raw_sexp=sexp)
+        return cls(
+            name=name,
+            uuid=uuid,
+            locked=locked,
+            members=members,
+            _has_empty_uuid=has_empty_uuid,
+            _has_members=has_members,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
 
     def to_sexp(self) -> list:
         result = ['group', QuotedString(self.name)]
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         if self.locked:
             result.append(['locked', 'yes'])
-        if self.members:
+        if self.members or self._has_members:
             result.append(['members'] + [QuotedString(m) for m in self.members])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 

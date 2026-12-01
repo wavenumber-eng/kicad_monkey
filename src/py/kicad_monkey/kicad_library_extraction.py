@@ -7,8 +7,8 @@ library bundles without mutating the source schematic or PCB files.
 
 from __future__ import annotations
 
-import copy
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -16,12 +16,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any
 
 from .kicad_base import find_all_elements, find_element, unquote_string
+from .kicad_environment import KiCadEnvironment
 from .kicad_footprint import KiCadFootprint
 from .kicad_lib_symbol import LibSymbol
 from .kicad_model import EmbeddedFile, Model
@@ -30,11 +32,10 @@ from .kicad_pcb import KiCadPcb
 from .kicad_pcb_footprint import Footprint
 from .kicad_pcb_other import Image, NetRef
 from .kicad_pcb_projection import KiCadPcbProjection
-from .kicad_environment import KiCadEnvironment
 from .kicad_project import find_adjacent_kicad_project_path
 from .kicad_project_libraries import KiCadLibraryTable, KiCadLibraryTableKind
-from .kicad_sch_image import SchImage
 from .kicad_sch_enums import PropertyId, StandardPropertyKey
+from .kicad_sch_image import SchImage
 from .kicad_sch_symbol import SchSymbol
 from .kicad_sexpr import SexpSelector, iter_sexp_form_spans, parse_sexp
 from .kicad_symbol_lib import KiCadSymbolLib
@@ -80,6 +81,32 @@ class KiCadModelReferenceKind(StrEnum):
     PROJECT_RELATIVE = "project_relative"
     ABSOLUTE = "absolute"
     OTHER = "other"
+
+
+class KiCadModelResolutionStatus(StrEnum):
+    """Host resolution outcome for one authored KiCad model locator."""
+
+    RESOLVED = "resolved"
+    MISSING = "missing"
+    VARIABLE_UNRESOLVED = "variable_unresolved"
+
+
+@dataclass(frozen=True)
+class KiCadModelResolution:
+    """Bounded model payload outcome without exposing an absolute host path."""
+
+    authored_locator: str
+    status: KiCadModelResolutionStatus
+    resolved_name: str | None = None
+    payload: bytes | None = field(default=None, repr=False)
+    via_sibling: bool = False
+    standard_library_reference: bool = False
+
+    @property
+    def resolved(self) -> bool:
+        """Return whether a nonempty bounded payload was resolved."""
+
+        return self.status is KiCadModelResolutionStatus.RESOLVED
 
 
 class KiCadExtractionDedupePolicy(StrEnum):
@@ -877,7 +904,7 @@ def _embedded_file_from_path(path: Path, *, name: str | None = None) -> Embedded
 
 
 @dataclass(frozen=True)
-class _ModelSearch:
+class KiCadModelSearchContext:
     """Resolution inputs for KiCad 3D model references.
 
     ``variables`` maps path-variable names to directories.  ``fallback_model_dir``
@@ -892,6 +919,7 @@ class _ModelSearch:
     fallback_model_dir: Path | None = None
     search_dirs: tuple[Path, ...] = ()
     resolve_wrl_siblings: bool = True
+    max_search_entries: int = 20_000
 
 
 @dataclass(frozen=True)
@@ -910,7 +938,7 @@ def _build_model_search(
     model_search_dirs: Sequence[Path] | None = None,
     use_installed_kicad: bool = True,
     resolve_wrl_siblings: bool = True,
-) -> _ModelSearch:
+) -> KiCadModelSearchContext:
     """Build a model resolver from installed KiCad plus explicit caller input.
 
     Variable precedence (low to high): installed-KiCad model-dir defaults,
@@ -929,18 +957,14 @@ def _build_model_search(
             kicad_env = KiCadEnvironment()
             variables.update(kicad_env.path_variable_map())
             config_search_dirs.extend(kicad_env.extra_3d_model_search_dirs())
-            highest = kicad_env.highest_installation()
-            if highest is not None:
-                model_dir = highest.root / "share" / "kicad" / "3dmodels"
-                if model_dir.exists():
-                    fallback_model_dir = model_dir
+            fallback_model_dir = kicad_env.fallback_model_dir()
         except Exception:
             pass
     variables.update(os.environ)
     if env:
         variables.update(env)
     explicit_search_dirs = [Path(path) for path in (model_search_dirs or ())]
-    return _ModelSearch(
+    return KiCadModelSearchContext(
         variables=variables,
         fallback_model_dir=fallback_model_dir,
         search_dirs=tuple(explicit_search_dirs + config_search_dirs),
@@ -948,13 +972,21 @@ def _build_model_search(
     )
 
 
-def _expand_model_path(model_path: str, *, project_root: Path, env: dict[str, str]) -> tuple[Path | None, bool]:
+def _expand_model_path(
+    model_path: str,
+    *,
+    project_root: Path | None,
+    env: dict[str, str],
+) -> tuple[Path | None, bool]:
     unresolved = False
 
     def replace_var(match: re.Match[str]) -> str:
         nonlocal unresolved
         name = next(group for group in match.groups() if group is not None)
-        value = str(project_root) if name == "KIPRJMOD" else env.get(name)
+        if name == "KIPRJMOD":
+            value = str(project_root) if project_root is not None else None
+        else:
+            value = env.get(name)
         if value is None:
             unresolved = True
             return match.group(0)
@@ -965,12 +997,16 @@ def _expand_model_path(model_path: str, *, project_root: Path, env: dict[str, st
         return None, True
     path = Path(expanded)
     if not path.is_absolute() and expanded:
+        if project_root is None:
+            return None, False
         path = project_root / path
     return path, False
 
 
 _LEADING_VAR_RE = re.compile(r"^\$\{[^}]+\}[\\/]?(.*)$")
-_KICAD_ENV_PREFIX_RE = re.compile(r"^\$\{KICAD\d+_3DMODEL_DIR\}")
+_KICAD_ENV_PREFIX_RE = re.compile(
+    r"^\$\{(?:KICAD[0-9]+_3DMODEL_DIR|KISYS3DMOD)\}"
+)
 
 
 def _is_kicad_env_model(model_path: str) -> bool:
@@ -992,18 +1028,45 @@ def _existing_model_file(path: Path, *, resolve_wrl_siblings: bool) -> tuple[Pat
     if resolve_wrl_siblings and path.suffix.lower() == ".wrl":
         for sibling_suffix in (".step", ".stp"):
             sibling = path.with_suffix(sibling_suffix)
-            if sibling.exists():
+            if sibling.is_file():
                 return sibling, True
-    if path.exists():
+    if path.is_file():
         return path, False
     return None, False
+
+
+def _model_search_entries(root: Path):
+    """Stream entries without following directory symlinks or collecting a tree."""
+    if root.is_file():
+        yield root
+        return
+    if not root.is_dir():
+        return
+    directories = []
+    try:
+        directories.append(os.scandir(root))
+        while directories:
+            entry = next(directories[-1], None)
+            if entry is None:
+                directories.pop().close()
+                continue
+            candidate = Path(entry.path)
+            yield candidate
+            if candidate.is_dir() and not candidate.is_symlink():
+                directories.append(os.scandir(candidate))
+    except OSError as exc:
+        code = exc.errno if exc.errno is not None else "unknown"
+        raise ValueError(f"Failed to read KiCad external model; operating-system error {code}") from None
+    finally:
+        for directory in directories:
+            directory.close()
 
 
 def _resolve_model_file(
     model_path: str,
     *,
-    project_root: Path,
-    search: _ModelSearch,
+    project_root: Path | None,
+    search: KiCadModelSearchContext,
 ) -> _ModelFileResolution:
     """Resolve a model reference to a concrete file using the search ladder.
 
@@ -1038,9 +1101,148 @@ def _resolve_model_file(
             non_step_hit = (found, via_sibling)
     if non_step_hit is not None:
         return _ModelFileResolution(path=non_step_hit[0], exists=True, via_sibling=non_step_hit[1])
+
+    normalized = model_path.replace("\\", "/")
+    if normalized and "/" not in normalized and "${" not in normalized:
+        matches: dict[Path, tuple[Path, bool]] = {}
+        visited = 0
+        for root in search.search_dirs:
+            for candidate in _model_search_entries(root):
+                visited += 1
+                if visited > search.max_search_entries:
+                    raise ValueError("KiCad model search exceeds entry limit")
+                if not candidate.is_file() or candidate.name.casefold() != normalized.casefold():
+                    continue
+                found, via_sibling = _existing_model_file(
+                    candidate,
+                    resolve_wrl_siblings=search.resolve_wrl_siblings,
+                )
+                if found is not None:
+                    matches[found.resolve()] = (found, via_sibling)
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous KiCad external model {model_path!r}: "
+                f"{len(matches)} candidates"
+            )
+        if matches:
+            found, via_sibling = next(iter(matches.values()))
+            return _ModelFileResolution(
+                path=found,
+                exists=True,
+                via_sibling=via_sibling,
+            )
     if candidates:
         return _ModelFileResolution(path=candidates[0], exists=False)
     return _ModelFileResolution(path=None, exists=False, var_unresolved=unresolved)
+
+
+class KiCadModelResolver:
+    """Resolve repeated KiCad model locators with one environment snapshot.
+
+    KiCad Monkey owns variable precedence, configured search directories, and
+    WRL-to-STEP sibling selection. The public result carries the authored
+    locator and bounded bytes but deliberately omits the resolved absolute
+    path so downstream packages do not persist host identity.
+    """
+
+    def __init__(
+        self,
+        env: dict[str, str] | None = None,
+        *,
+        model_search_dirs: Sequence[Path] | None = None,
+        use_installed_kicad: bool = True,
+        resolve_wrl_siblings: bool = True,
+    ) -> None:
+        self._search = _build_model_search(
+            env,
+            model_search_dirs=model_search_dirs,
+            use_installed_kicad=use_installed_kicad,
+            resolve_wrl_siblings=resolve_wrl_siblings,
+        )
+
+    @classmethod
+    def from_context(cls, context: KiCadModelSearchContext) -> KiCadModelResolver:
+        """Use an explicit snapshot; do not discover or reread host configuration."""
+        if context.max_search_entries < 1:
+            raise ValueError("KiCad model search entry limit must be positive")
+        resolver = cls.__new__(cls)
+        resolver._search = KiCadModelSearchContext(
+            variables=dict(context.variables),
+            fallback_model_dir=context.fallback_model_dir,
+            search_dirs=tuple(Path(path) for path in context.search_dirs),
+            resolve_wrl_siblings=context.resolve_wrl_siblings,
+            max_search_entries=context.max_search_entries,
+        )
+        return resolver
+
+    def context(self) -> KiCadModelSearchContext:
+        """Return a copied host snapshot, never a canonical model/report field."""
+        return KiCadModelSearchContext(
+            variables=dict(self._search.variables),
+            fallback_model_dir=self._search.fallback_model_dir,
+            search_dirs=tuple(self._search.search_dirs),
+            resolve_wrl_siblings=self._search.resolve_wrl_siblings,
+            max_search_entries=self._search.max_search_entries,
+        )
+
+    def resolve(
+        self,
+        authored_locator: str,
+        *,
+        project_root: Path | str | None,
+        max_bytes: int = 64 * 1024 * 1024,
+    ) -> KiCadModelResolution:
+        """Return one bounded payload or an explicit unresolved outcome."""
+
+        if max_bytes < 1:
+            raise ValueError("KiCad model byte limit must be positive")
+        locator = str(authored_locator or "").strip()
+        resolution = _resolve_model_file(
+            locator,
+            project_root=Path(project_root) if project_root is not None else None,
+            search=self._search,
+        )
+        standard = _is_kicad_env_model(locator)
+        if not resolution.exists or resolution.path is None:
+            status = (
+                KiCadModelResolutionStatus.VARIABLE_UNRESOLVED
+                if resolution.var_unresolved
+                else KiCadModelResolutionStatus.MISSING
+            )
+            return KiCadModelResolution(
+                authored_locator=locator,
+                status=status,
+                via_sibling=resolution.via_sibling,
+                standard_library_reference=standard,
+            )
+
+        path = resolution.path
+        try:
+            with path.open("rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                if size > max_bytes:
+                    raise ValueError(
+                        f"KiCad external model exceeds file limit: {path.name}"
+                    )
+                payload = stream.read(max_bytes + 1)
+        except OSError as exc:
+            code = exc.errno if exc.errno is not None else "unknown"
+            raise ValueError(
+                f"Failed to read KiCad external model {path.name!r}; "
+                f"operating-system error {code}"
+            ) from None
+        if not payload or len(payload) > max_bytes:
+            raise ValueError(
+                f"KiCad external model is empty or exceeds file limit: {path.name}"
+            )
+        return KiCadModelResolution(
+            authored_locator=locator,
+            status=KiCadModelResolutionStatus.RESOLVED,
+            resolved_name=path.name,
+            payload=payload,
+            via_sibling=resolution.via_sibling,
+            standard_library_reference=standard,
+        )
 
 
 def _unique_embedded_name(source_name: str, existing: set[str]) -> str:
@@ -1061,7 +1263,7 @@ def _classify_model_path(
     project_root: Path,
     embedded_files: dict[str, EmbeddedFile],
     board_embedded_files: dict[str, EmbeddedFile] | None = None,
-    search: _ModelSearch,
+    search: KiCadModelSearchContext,
 ) -> tuple[KiCadModelReferenceKind, str, bool, str, bool, str, tuple[str, ...]]:
     diagnostics: list[str] = []
     if model_path.startswith("kicad-embed://"):
@@ -1130,7 +1332,7 @@ def _scan_models_for_owner(
     embedded_files: Iterable[EmbeddedFile],
     project_root: Path,
     board_embedded_files: Iterable[EmbeddedFile] = (),
-    search: _ModelSearch,
+    search: KiCadModelSearchContext,
 ) -> list[KiCadModelReferenceScan]:
     embedded_map = _embedded_file_map(embedded_files)
     board_embedded_map = _embedded_file_map(board_embedded_files)
@@ -1178,7 +1380,7 @@ def _scan_footprint_file_models(
     path: Path,
     *,
     project_root: Path,
-    search: _ModelSearch,
+    search: KiCadModelSearchContext,
 ) -> list[KiCadModelReferenceScan]:
     text = _read_kicad_text(path)
     owner = _footprint_file_owner_from_text(path, text)
@@ -1215,7 +1417,7 @@ def _scan_3d_models_with_diagnostics(
     *,
     progress: _ProgressCallback | None = None,
     scope: _ProjectAssetScope | None = None,
-    search: _ModelSearch | None = None,
+    search: KiCadModelSearchContext | None = None,
 ) -> tuple[
     tuple[KiCadModelReferenceScan, ...],
     tuple[KiCadFootprintModelCoverage, ...],
@@ -1400,7 +1602,7 @@ def embed_external_model_payloads(
     env: dict[str, str] | None = None,
     model_search_dirs: Sequence[Path] | None = None,
     use_installed_kicad: bool = True,
-    search: _ModelSearch | None = None,
+    search: KiCadModelSearchContext | None = None,
 ) -> KiCadFootprint:
     """Return a footprint with resolvable external STEP/STP models embedded.
 
@@ -1697,7 +1899,9 @@ def _strip_pad_instance_metadata(
 
 
 def _filter_footprint_library_metadata(footprint: KiCadFootprint) -> KiCadFootprint:
-    from .kicad_filter_footprint_metadata import fp_filter__remove_schematic_inherited_metadata
+    from .kicad_filter_footprint_metadata import (
+        fp_filter__remove_schematic_inherited_metadata,
+    )
 
     sexp = fp_filter__remove_schematic_inherited_metadata(footprint.to_sexp())
     return KiCadFootprint.from_sexp(sexp)
@@ -2696,6 +2900,10 @@ __all__ = [
     "KiCadFootprintExtractionRecord",
     "KiCadModelReferenceKind",
     "KiCadModelReferenceScan",
+    "KiCadModelResolution",
+    "KiCadModelResolutionStatus",
+    "KiCadModelResolver",
+    "KiCadModelSearchContext",
     "KiCadProjectAssetScan",
     "KiCadSymbolExtractionRecord",
     "build_extraction_metadata_bundle",

@@ -2,6 +2,8 @@
 
 mod custom_pads;
 mod emit;
+mod knockout;
+pub use knockout::recover_board_text_knockout_cache;
 mod padstacks;
 mod resource;
 mod rule_areas;
@@ -83,6 +85,19 @@ pub struct AuthoredStackupLayer {
     pub epsilon_r: Option<f64>,
     pub loss_tangent: Option<f64>,
     pub color: Option<String>,
+    /// Further parameter groups of this dielectric, written as `addsublayer`.
+    pub sublayers: Vec<AuthoredStackupSubLayer>,
+}
+
+/// One `addsublayer` parameter group of a dielectric stackup layer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AuthoredStackupSubLayer {
+    pub thickness_mm: Option<f64>,
+    pub thickness_locked: bool,
+    pub material: Option<String>,
+    pub epsilon_r: Option<f64>,
+    pub loss_tangent: Option<f64>,
+    pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,6 +113,8 @@ pub struct AuthoredStackup {
 pub struct AuthoredSetup {
     pub aux_axis_origin: AuthoredPoint,
     pub grid_origin: AuthoredPoint,
+    /// None keeps legacy emission; explicit intent may omit or emit zero.
+    pub emit_grid_origin: Option<bool>,
     /// Board-level surface-policy fallbacks used when neither the footprint
     /// nor the pad authors a corresponding override.
     pub pad_to_mask_clearance_mm: f64,
@@ -107,7 +124,26 @@ pub struct AuthoredSetup {
     /// Effective board defaults; via-local optional overrides remain separate.
     pub tenting_front: bool,
     pub tenting_back: bool,
+    /// None keeps legacy bare-side emission. Some uses exact optional sides;
+    /// an empty policy omits the clause rather than manufacturing defaults.
+    pub tenting_declaration: Option<AuthoredFrontBackPolicy>,
     pub stackup: Option<AuthoredStackup>,
+}
+
+impl AuthoredSetup {
+    /// Select declaration presence independently of the effective zero default.
+    pub fn set_grid_origin_declaration(&mut self, point: Option<AuthoredPoint>) {
+        self.emit_grid_origin = Some(point.is_some());
+        self.grid_origin = point.unwrap_or_default();
+    }
+
+    /// Retain absent sides and explicit yes/no board-policy declarations.
+    /// Omitting this operation preserves legacy constructor/output behavior.
+    pub fn set_tenting_declaration(&mut self, policy: AuthoredFrontBackPolicy) {
+        self.tenting_front = policy.front.unwrap_or(false);
+        self.tenting_back = policy.back.unwrap_or(false);
+        self.tenting_declaration = Some(policy);
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -325,6 +361,88 @@ pub struct AuthoredBoardText {
     pub uuid: String,
 }
 
+impl AuthoredBoardText {
+    /// Emit one actual board text through existing Source validation/emission.
+    /// The explicit catalogue proves local layer membership; the caller retains
+    /// complete board occurrence, resource and receipt closure obligations.
+    pub fn canonical_text(
+        &self,
+        layers: &[AuthoredLayer],
+        limits: PcbAuthoringLimits,
+    ) -> Result<String, Error> {
+        emit::board_text_fragment(self, layers, limits)
+    }
+}
+
+/// A KiCad 10 barcode symbology, by its source `type` token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthoredBarcodeKind {
+    Code39,
+    Code128,
+    DataMatrix,
+    Qr,
+    MicroQr,
+}
+
+impl AuthoredBarcodeKind {
+    pub const fn source_token(self) -> &'static str {
+        match self {
+            Self::Code39 => "code39",
+            Self::Code128 => "code128",
+            Self::DataMatrix => "datamatrix",
+            Self::Qr => "qr",
+            Self::MicroQr => "microqr",
+        }
+    }
+
+    pub const fn has_error_correction(self) -> bool {
+        matches!(self, Self::Qr | Self::MicroQr)
+    }
+}
+
+/// QR and Micro QR error-correction level, by its source `ecc_level` token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthoredBarcodeEccLevel {
+    L,
+    M,
+    Q,
+    H,
+}
+
+impl AuthoredBarcodeEccLevel {
+    pub const fn source_token(self) -> &'static str {
+        match self {
+            Self::L => "L",
+            Self::M => "M",
+            Self::Q => "Q",
+            Self::H => "H",
+        }
+    }
+}
+
+/// One `(barcode ...)` on a board or in a footprint. A footprint barcode's
+/// `at` is local to the footprint, as a footprint text's is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredBarcode {
+    pub at: AuthoredPoint,
+    pub angle_degrees: f64,
+    pub layer: String,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub text: String,
+    pub text_height_mm: f64,
+    pub kind: AuthoredBarcodeKind,
+    /// QR and Micro QR only.
+    pub ecc_level: Option<AuthoredBarcodeEccLevel>,
+    pub locked: bool,
+    pub show_text: bool,
+    pub knockout: bool,
+    /// `margins`: x for left and right, y for top and bottom. Written when the
+    /// barcode is a knockout or either margin is nonzero.
+    pub margins_mm: AuthoredPoint,
+    pub uuid: String,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthoredPadKind {
     Smd,
@@ -527,6 +645,11 @@ pub struct AuthoredVia {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthoredModel {
     pub path: String,
+    /// Written `(hide yes)` when set; KiCad shows a model by default.
+    pub hidden: bool,
+    /// Written `(opacity x.xxxx)` when present; KiCad writes it only when the
+    /// opacity is not 1, its default.
+    pub opacity: Option<f64>,
     pub offset_mm: [f64; 3],
     pub scale: [f64; 3],
     pub rotate_degrees: [f64; 3],
@@ -560,6 +683,15 @@ pub struct AuthoredFootprint {
     pub clearance_mm: Option<f64>,
     /// Absent means inherit the zone's connection policy.
     pub zone_connect: Option<AuthoredZoneConnection>,
+    /// `net_tie_pad_groups`: the pad numbers of each net tie, written as one
+    /// comma-separated string per group (`"1, 2"`).
+    pub net_tie_pad_groups: Vec<Vec<String>>,
+    /// `duplicate_pad_numbers_are_jumpers`: pads that share a number are one
+    /// jumper. Written only when set (KiCad's default is no).
+    pub duplicate_pad_numbers_are_jumpers: bool,
+    /// `jumper_pad_groups`: the pad numbers of each jumper, one child list
+    /// per group (`("1" "2")`).
+    pub jumper_pad_groups: Vec<Vec<String>>,
     /// Properties with no authored presentation children. These remain
     /// distinct from hidden graphical properties: emitting default coordinates
     /// would create source geometry that did not exist.
@@ -567,8 +699,16 @@ pub struct AuthoredFootprint {
     pub properties: Vec<AuthoredFootprintProperty>,
     pub texts: Vec<AuthoredFootprintText>,
     pub text_boxes: Vec<AuthoredTextBox>,
+    pub barcodes: Vec<AuthoredBarcode>,
     pub graphics: Vec<AuthoredGraphic>,
     pub pads: Vec<AuthoredPad>,
+    /// Rule areas the footprint owns, in its local frame as its graphics
+    /// are. A board occurrence writes them in board coordinates, as KiCad
+    /// stores a footprint's zones.
+    pub rule_areas: Vec<AuthoredRuleArea>,
+    /// `component_classes`: the names of the classes a board occurrence
+    /// belongs to (KiCad 9 static component classes).
+    pub component_classes: Vec<String>,
     pub models: Vec<AuthoredModel>,
     pub embedded_files: Vec<AuthoredEmbeddedFile>,
 }
@@ -585,12 +725,18 @@ impl AuthoredFootprint {
             solder_paste_margin_ratio: None,
             clearance_mm: None,
             zone_connect: None,
+            net_tie_pad_groups: Vec::new(),
+            duplicate_pad_numbers_are_jumpers: false,
+            jumper_pad_groups: Vec::new(),
             scalar_properties: Vec::new(),
             properties: Vec::new(),
             texts: Vec::new(),
             text_boxes: Vec::new(),
+            barcodes: Vec::new(),
             graphics: Vec::new(),
             pads: Vec::new(),
+            rule_areas: Vec::new(),
+            component_classes: Vec::new(),
             models: Vec::new(),
             embedded_files: Vec::new(),
         }
@@ -622,6 +768,14 @@ impl AuthoredStandaloneFootprint {
     }
 
     pub fn canonical_text(&self, limits: PcbAuthoringLimits) -> Result<String, Error> {
+        Ok(emit::footprint_text(self, limits)?.text)
+    }
+
+    /// The written footprint and the warnings about objects written as given.
+    pub fn canonical_text_with_warnings(
+        &self,
+        limits: PcbAuthoringLimits,
+    ) -> Result<PcbAuthoredText, Error> {
         emit::footprint_text(self, limits)
     }
 
@@ -649,12 +803,26 @@ pub struct AuthoredFootprintOccurrence {
     pub placement_sheet_file: Option<String>,
 }
 
+impl AuthoredFootprintOccurrence {
+    /// Emit this actual occurrence fragment through the source writer.
+    /// Root pose/identity, fields and derived cache coordinates are validated.
+    /// This context-free fragment cannot prove board net/resource closure;
+    /// callers must separately validate actual board membership and bindings.
+    pub fn canonical_text(&self, limits: PcbAuthoringLimits) -> Result<String, Error> {
+        emit::occurrence_text(self, limits)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthoredSegment {
     pub start: AuthoredPoint,
     pub end: AuthoredPoint,
     pub width_mm: f64,
     pub layer: String,
+    /// Same-side solder-mask layer when the route is explicitly exposed.
+    pub solder_mask_layer: Option<String>,
+    /// Local opening expansion. Absence uses the board setup expansion.
+    pub solder_mask_margin_mm: Option<f64>,
     pub net_code: i64,
     pub uuid: String,
 }
@@ -666,6 +834,10 @@ pub struct AuthoredRoutingArc {
     pub end: AuthoredPoint,
     pub width_mm: f64,
     pub layer: String,
+    /// Same-side solder-mask layer when the route is explicitly exposed.
+    pub solder_mask_layer: Option<String>,
+    /// Local opening expansion. Absence uses the board setup expansion.
+    pub solder_mask_margin_mm: Option<f64>,
     pub net_code: i64,
     pub uuid: String,
 }
@@ -706,8 +878,65 @@ impl AuthoredZonePadConnection {
     }
 }
 
+/// KiCad's `hatch_border_algorithm`: the hatch fill's border is as wide as
+/// the hatch lines or as the zone's minimum thickness.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthoredZoneHatchBorder {
+    HatchThickness,
+    MinThickness,
+}
+
+impl AuthoredZoneHatchBorder {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HatchThickness => "hatch_thickness",
+            Self::MinThickness => "min_thickness",
+        }
+    }
+
+    pub fn from_source_token(token: &str) -> Option<Self> {
+        match token {
+            "hatch_thickness" => Some(Self::HatchThickness),
+            "min_thickness" => Some(Self::MinThickness),
+            _ => None,
+        }
+    }
+}
+
+/// A hatch-pattern fill (`(mode hatch)`), written as pcbnew writes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredZoneHatchedFill {
+    pub thickness_mm: f64,
+    pub gap_mm: f64,
+    pub orientation_deg: f64,
+    /// `hatch_smoothing_level` (0 is none; written, with
+    /// `hatch_smoothing_value`, only when positive).
+    pub smoothing_level: i64,
+    pub smoothing_value: f64,
+    pub border: AuthoredZoneHatchBorder,
+    pub min_hole_area: f64,
+}
+
+impl AuthoredZoneHatchedFill {
+    /// A hatch fill with pcbnew's defaults for the refinements: no
+    /// smoothing (value 0.1), hatch-thickness border, minimum hole area 0.3.
+    pub fn new(thickness_mm: f64, gap_mm: f64, orientation_deg: f64) -> Self {
+        Self {
+            thickness_mm,
+            gap_mm,
+            orientation_deg,
+            smoothing_level: 0,
+            smoothing_value: 0.1,
+            border: AuthoredZoneHatchBorder::HatchThickness,
+            min_hole_area: 0.3,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthoredZoneFill {
+    pub enabled: bool,
+    pub hatch: Option<AuthoredZoneHatchedFill>,
     pub thermal_gap_mm: f64,
     pub thermal_bridge_width_mm: f64,
     pub island_removal_mode: Option<i64>,
@@ -718,6 +947,10 @@ pub struct AuthoredZoneFill {
 pub struct AuthoredZonePolygon {
     /// One source ring in board coordinates. Winding/topology remains caller-owned.
     pub points: Vec<AuthoredPoint>,
+    /// The edge from `points[i]` to the next point is an arc through
+    /// `arc_mids[i]` when that is `Some`; empty means every edge is straight.
+    /// An arc edge is written as KiCad's `(arc (start) (mid) (end))`.
+    pub arc_mids: Vec<Option<AuthoredPoint>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -747,6 +980,351 @@ pub struct AuthoredZone {
     pub fill: Option<AuthoredZoneFill>,
     pub outlines: Vec<AuthoredZonePolygon>,
     pub filled_polygons: Vec<AuthoredZoneFilledPolygon>,
+}
+
+impl AuthoredZone {
+    /// Emit one zone with explicit actual net/layer catalogues. This proves
+    /// those references and local Source fields, not other board-family closure.
+    pub fn canonical_text(
+        &self,
+        layers: &[AuthoredLayer],
+        nets: &[AuthoredNet],
+        limits: PcbAuthoringLimits,
+    ) -> Result<String, Error> {
+        emit::zone_text(self, layers, nets, limits)
+    }
+}
+
+/// A KiCad 10 board dimension kind, with the fields only that kind has.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AuthoredDimensionKind {
+    /// Measures the distance between its two points along their line.
+    Aligned {
+        /// Signed distance of the dimension line from the measured points.
+        height_mm: f64,
+        extension_height_mm: f64,
+        arrow_direction: AuthoredDimensionArrowDirection,
+    },
+    /// Measures the horizontal or vertical distance between its two points.
+    Orthogonal {
+        height_mm: f64,
+        extension_height_mm: f64,
+        arrow_direction: AuthoredDimensionArrowDirection,
+        orientation: AuthoredDimensionOrientation,
+    },
+    /// An arrow from its start to a text at the end of a leader line.
+    Leader {
+        text_frame: AuthoredDimensionTextFrame,
+    },
+    /// A center mark: a cross at its start, one arm reaching its end. KiCad
+    /// writes no `format` and no text for it.
+    Center,
+    /// Measures the radius from its start (the center) to its end, with a
+    /// leader of this length.
+    Radial { leader_length_mm: f64 },
+}
+
+impl AuthoredDimensionKind {
+    /// The `(type ...)` token KiCad writes.
+    pub const fn source_token(&self) -> &'static str {
+        match self {
+            Self::Aligned { .. } => "aligned",
+            Self::Orthogonal { .. } => "orthogonal",
+            Self::Leader { .. } => "leader",
+            Self::Center => "center",
+            Self::Radial { .. } => "radial",
+        }
+    }
+}
+
+/// KiCad's `arrow_direction`, written for aligned and orthogonal dimensions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AuthoredDimensionArrowDirection {
+    Inward,
+    #[default]
+    Outward,
+}
+
+impl AuthoredDimensionArrowDirection {
+    pub const fn source_token(self) -> &'static str {
+        match self {
+            Self::Inward => "inward",
+            Self::Outward => "outward",
+        }
+    }
+
+    pub fn from_source_token(token: &str) -> Option<Self> {
+        match token {
+            "inward" => Some(Self::Inward),
+            "outward" => Some(Self::Outward),
+            _ => None,
+        }
+    }
+}
+
+/// An orthogonal dimension's `orientation` (KiCad's `PCB_DIM_ORTHOGONAL::DIR`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuthoredDimensionOrientation {
+    Horizontal,
+    Vertical,
+}
+
+impl AuthoredDimensionOrientation {
+    pub const fn source_code(self) -> i64 {
+        match self {
+            Self::Horizontal => 0,
+            Self::Vertical => 1,
+        }
+    }
+
+    pub const fn from_source_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Horizontal),
+            1 => Some(Self::Vertical),
+            _ => None,
+        }
+    }
+}
+
+/// A leader's `text_frame` (KiCad's `DIM_TEXT_BORDER`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AuthoredDimensionTextFrame {
+    #[default]
+    None,
+    Rectangle,
+    Circle,
+    RoundRect,
+}
+
+impl AuthoredDimensionTextFrame {
+    pub const fn source_code(self) -> i64 {
+        match self {
+            Self::None => 0,
+            Self::Rectangle => 1,
+            Self::Circle => 2,
+            Self::RoundRect => 3,
+        }
+    }
+
+    pub const fn from_source_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::None),
+            1 => Some(Self::Rectangle),
+            2 => Some(Self::Circle),
+            3 => Some(Self::RoundRect),
+            _ => None,
+        }
+    }
+}
+
+/// The `units` of a dimension's value (KiCad's `DIM_UNITS_MODE`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AuthoredDimensionUnits {
+    Inch,
+    Mils,
+    #[default]
+    Mm,
+    Automatic,
+}
+
+impl AuthoredDimensionUnits {
+    pub const fn source_code(self) -> i64 {
+        match self {
+            Self::Inch => 0,
+            Self::Mils => 1,
+            Self::Mm => 2,
+            Self::Automatic => 3,
+        }
+    }
+
+    pub const fn from_source_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Inch),
+            1 => Some(Self::Mils),
+            2 => Some(Self::Mm),
+            3 => Some(Self::Automatic),
+            _ => None,
+        }
+    }
+}
+
+/// How a dimension's value shows its unit (KiCad's `DIM_UNITS_FORMAT`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AuthoredDimensionUnitsFormat {
+    /// `1234.0`
+    NoSuffix,
+    /// `1234.0 mm`
+    #[default]
+    BareSuffix,
+    /// `1234.0 (mm)`
+    ParenSuffix,
+}
+
+impl AuthoredDimensionUnitsFormat {
+    pub const fn source_code(self) -> i64 {
+        match self {
+            Self::NoSuffix => 0,
+            Self::BareSuffix => 1,
+            Self::ParenSuffix => 2,
+        }
+    }
+
+    pub const fn from_source_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::NoSuffix),
+            1 => Some(Self::BareSuffix),
+            2 => Some(Self::ParenSuffix),
+            _ => None,
+        }
+    }
+}
+
+/// Where a dimension's text sits (KiCad's `DIM_TEXT_POSITION`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AuthoredDimensionTextPosition {
+    #[default]
+    Outside,
+    Inline,
+    Manual,
+}
+
+impl AuthoredDimensionTextPosition {
+    pub const fn source_code(self) -> i64 {
+        match self {
+            Self::Outside => 0,
+            Self::Inline => 1,
+            Self::Manual => 2,
+        }
+    }
+
+    pub const fn from_source_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Outside),
+            1 => Some(Self::Inline),
+            2 => Some(Self::Manual),
+            _ => None,
+        }
+    }
+}
+
+/// A dimension's `format`: how its value is written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredDimensionFormat {
+    pub prefix: String,
+    pub suffix: String,
+    pub units: AuthoredDimensionUnits,
+    pub units_format: AuthoredDimensionUnitsFormat,
+    /// KiCad's `DIM_PRECISION` code, written as given: 0 to 5 are fixed
+    /// decimal places, 6 to 9 the unit-scaled `V_VV` forms.
+    pub precision: i64,
+    /// Text shown in place of the measured value.
+    pub override_value: Option<String>,
+    pub suppress_zeroes: bool,
+}
+
+impl Default for AuthoredDimensionFormat {
+    /// KiCad's defaults, as the reader takes them when `format` is absent.
+    fn default() -> Self {
+        Self {
+            prefix: String::new(),
+            suffix: String::new(),
+            units: AuthoredDimensionUnits::Mm,
+            units_format: AuthoredDimensionUnitsFormat::BareSuffix,
+            precision: 4,
+            override_value: None,
+            suppress_zeroes: false,
+        }
+    }
+}
+
+/// A dimension's `style`, the fields every kind writes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredDimensionStyle {
+    pub thickness_mm: f64,
+    pub arrow_length_mm: f64,
+    pub text_position: AuthoredDimensionTextPosition,
+    pub extension_offset_mm: f64,
+    pub keep_text_aligned: bool,
+}
+
+/// A dimension's `gr_text`. Its layer, lock and UUID are the dimension's:
+/// KiCad writes the dimension's own as the text's
+/// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:994-995 and 2265-2329
+/// at 10.0.8). Color and hyperlink are never written (:2318-2322).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredDimensionText {
+    /// The shown text, value with prefix and suffix, as KiCad last drew it.
+    pub text: String,
+    pub at: AuthoredPoint,
+    pub angle_degrees: f64,
+    pub knockout: bool,
+    pub effects: AuthoredTextEffects,
+    pub render_cache: Option<TextRenderCache>,
+}
+
+/// One board `(dimension ...)`, written as KiCad 10.0.8 saves it
+/// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:886-998).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthoredDimension {
+    pub kind: AuthoredDimensionKind,
+    pub layer: String,
+    pub locked: bool,
+    /// Written as the dimension's and its text's UUID. A source dimension
+    /// whose `gr_text` carries another UUID loads in KiCad with the text's
+    /// (parseDIMENSION parses the text into the dimension,
+    /// pcb_io_kicad_sexpr_parser.cpp:4715 and 4019-4024 at 10.0.8).
+    pub uuid: String,
+    /// The `pts` pair: KiCad's start and end.
+    pub start: AuthoredPoint,
+    pub end: AuthoredPoint,
+    /// KiCad writes one for every kind but [`AuthoredDimensionKind::Center`],
+    /// which must have `None`. `None` on another kind writes none, and KiCad
+    /// loads its defaults (those of [`AuthoredDimensionFormat::default`]).
+    pub format: Option<AuthoredDimensionFormat>,
+    pub style: AuthoredDimensionStyle,
+    /// KiCad writes one for every kind but a center mark, which must have
+    /// `None`. `None` on another kind writes no `gr_text`.
+    pub text: Option<AuthoredDimensionText>,
+}
+
+/// What the writer reports about a source it wrote.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum PcbAuthoringWarningCode {
+    /// A KiCad UUID occurs more than once. It is written as given: KiCad
+    /// loads and saves repeated UUIDs as they are.
+    UuidRepeated,
+    /// A group's own UUID, or a UUID it names as a member, is repeated. The
+    /// group is written as given, but KiCad binds it through a cache that
+    /// keeps only the last item loaded with a UUID, so the membership it
+    /// loads is ambiguous in the source itself.
+    GroupMembershipAmbiguous,
+}
+
+impl PcbAuthoringWarningCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UuidRepeated => "uuid_repeated",
+            Self::GroupMembershipAmbiguous => "group_membership_ambiguous",
+        }
+    }
+}
+
+/// One warning about a written source; the object was written.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PcbAuthoringWarning {
+    pub code: PcbAuthoringWarningCode,
+    /// The authored object kind, for example `pad` or `footprint property`.
+    pub object_kind: String,
+    pub uuid: Option<String>,
+    pub message: String,
+}
+
+/// A written source and the warnings about it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PcbAuthoredText {
+    pub text: String,
+    /// One warning per reported object, in validation order.
+    pub warnings: Vec<PcbAuthoringWarning>,
 }
 
 /// One board-root source property, independent of footprint graphical fields.
@@ -781,6 +1359,8 @@ pub struct AuthoredPcb {
     pub graphics: Vec<AuthoredGraphic>,
     pub texts: Vec<AuthoredBoardText>,
     pub text_boxes: Vec<AuthoredTextBox>,
+    pub barcodes: Vec<AuthoredBarcode>,
+    pub dimensions: Vec<AuthoredDimension>,
     pub footprints: Vec<AuthoredFootprintOccurrence>,
     pub vias: Vec<AuthoredVia>,
     pub segments: Vec<AuthoredSegment>,
@@ -807,6 +1387,8 @@ impl Default for AuthoredPcb {
             graphics: Vec::new(),
             texts: Vec::new(),
             text_boxes: Vec::new(),
+            barcodes: Vec::new(),
+            dimensions: Vec::new(),
             footprints: Vec::new(),
             vias: Vec::new(),
             segments: Vec::new(),
@@ -820,7 +1402,17 @@ impl Default for AuthoredPcb {
 }
 
 impl AuthoredPcb {
+    /// The written board. Use [`Self::canonical_text_with_warnings`] to keep
+    /// what the writer reports, such as repeated UUIDs.
     pub fn canonical_text(&self, limits: PcbAuthoringLimits) -> Result<String, Error> {
+        Ok(emit::board_text(self, limits)?.text)
+    }
+
+    /// The written board and the warnings about objects written as given.
+    pub fn canonical_text_with_warnings(
+        &self,
+        limits: PcbAuthoringLimits,
+    ) -> Result<PcbAuthoredText, Error> {
         emit::board_text(self, limits)
     }
 

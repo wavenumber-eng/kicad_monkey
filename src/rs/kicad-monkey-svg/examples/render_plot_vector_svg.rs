@@ -7,8 +7,8 @@ use kicad_monkey_contracts::generated::{
     schematic_plot_document::SchematicPlotDocumentA0, symbol_plot_document::SymbolPlotDocumentA0,
 };
 use kicad_monkey_svg::{
-    SvgArtifact, SvgFitOptions, SvgRenderContextA1, SvgRenderLimits, ViewportPolicy,
-    render_board_document_svg, render_footprint_svg, render_schematic_svg, render_symbol_svg,
+    SvgArtifact, SvgFitOptions, SvgRenderContextA1, ViewportPolicy, render_board_document_svg,
+    render_footprint_svg, render_schematic_svg, render_symbol_svg,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -37,7 +37,7 @@ fn run() -> Result<(), String> {
         return Err(usage.to_owned());
     }
     let context = SvgRenderContextA1::default()
-        .validate(Default::default())
+        .validate()
         .map_err(|error| error.to_string())?;
     let viewport = ViewportPolicy::Fit(SvgFitOptions {
         // Browser coverage deliberately exercises the renderer's own fitted
@@ -46,31 +46,26 @@ fn run() -> Result<(), String> {
         min_extent_nm: 1,
         fallback: None,
     });
-    let limits = SvgRenderLimits::default();
     let artifact: SvgArtifact = match family.as_str() {
         "footprint" => render_footprint_svg(
             &typed_vector::<FootprintPlotDocumentA0>(&vectors, &id)?,
             viewport,
             &context,
-            limits,
         ),
         "symbol" => render_symbol_svg(
             &typed_vector::<SymbolPlotDocumentA0>(&vectors, &id)?,
             viewport,
             &context,
-            limits,
         ),
         "board" => render_board_document_svg(
             &typed_vector::<BoardPlotDocumentA0>(&vectors, &id)?,
             viewport,
             &context,
-            limits,
         ),
         "schematic" => render_schematic_svg(
             &typed_vector::<SchematicPlotDocumentA0>(&vectors, &id)?,
             viewport,
             &context,
-            limits,
         ),
         _ => return Err(format!("unsupported family {family:?}")),
     }

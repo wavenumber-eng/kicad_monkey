@@ -90,6 +90,26 @@ def kicad_model_local_pose(
     )
 
 
+def kicad_model_turned_pose(
+    pcb: KiCadPcb,
+    footprint: Footprint,
+    model: Model,
+) -> KiCadModelPose:
+    """Return ``Rz(footprint angle) · local pose``: the pose before XY placement.
+
+    A shaded drawing is keyed by this pose, so its light stays fixed to the
+    board on a turned part, and copies at one rotation differ only by a
+    translation. Rust Toon builds the same product with the same helpers.
+    """
+    local_pose = kicad_model_local_pose(pcb, footprint, model)
+    angle = math.radians(float(getattr(footprint, "at_angle", 0.0) or 0.0))
+    return KiCadModelPose(
+        matrix=_matrix_multiply(_rotation_z_matrix(angle), local_pose.matrix),
+        side=local_pose.side,
+        board_thickness_mm=local_pose.board_thickness_mm,
+    )
+
+
 def transform_model_local_world_to_board_world(
     footprint: Footprint,
     point: tuple[float, float],
@@ -320,6 +340,7 @@ __all__ = [
     "board_world_to_svg",
     "kicad_model_pose",
     "kicad_model_local_pose",
+    "kicad_model_turned_pose",
     "model_local_bounds_to_svg_rect",
     "model_bounds_to_svg_rect",
     "transform_footprint_local_to_board",

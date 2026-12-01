@@ -11,10 +11,11 @@ etc.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
-from .kicad_base import find_all_elements, find_element, unquote_string
+from .kicad_base import unquote_string
 from .kicad_sexpr import QuotedString, SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
@@ -58,6 +59,7 @@ class LibSubSymbol:
     text_boxes: List['SymTextBox'] = field(default_factory=list)
     pins: List['SymPin'] = field(default_factory=list)
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: list | None = field(default=None, repr=False)
 
     @classmethod
@@ -73,6 +75,7 @@ class LibSubSymbol:
         from .kicad_sym_text_box import SymTextBox
 
         name = unquote_string(sexp[1])
+        reader = SexpReader(sexp, start_index=2)
 
         # Parse unit/style from name suffix (e.g., "_1_0")
         unit, style = 1, 0
@@ -86,20 +89,20 @@ class LibSubSymbol:
                     pass
 
         # Parse graphic elements
-        unit_name_elem = find_element(sexp, 'unit_name')
+        unit_name_elem = reader.take_last('unit_name')
         unit_name = (
             unquote_string(unit_name_elem[1])
             if unit_name_elem and len(unit_name_elem) > 1
             else None
         )
-        arcs = [SymArc.from_sexp(e) for e in find_all_elements(sexp, 'arc')]
-        circles = [SymCircle.from_sexp(e) for e in find_all_elements(sexp, 'circle')]
-        polylines = [SymPolyline.from_sexp(e) for e in find_all_elements(sexp, 'polyline')]
-        rectangles = [SymRectangle.from_sexp(e) for e in find_all_elements(sexp, 'rectangle')]
-        beziers = [SymBezier.from_sexp(e) for e in find_all_elements(sexp, 'bezier')]
-        texts = [SymText.from_sexp(e) for e in find_all_elements(sexp, 'text')]
-        text_boxes = [SymTextBox.from_sexp(e) for e in find_all_elements(sexp, 'text_box')]
-        pins = [SymPin.from_sexp(e) for e in find_all_elements(sexp, 'pin')]
+        arcs = [SymArc.from_sexp(e) for e in reader.take_all('arc')]
+        circles = [SymCircle.from_sexp(e) for e in reader.take_all('circle')]
+        polylines = [SymPolyline.from_sexp(e) for e in reader.take_all('polyline')]
+        rectangles = [SymRectangle.from_sexp(e) for e in reader.take_all('rectangle')]
+        beziers = [SymBezier.from_sexp(e) for e in reader.take_all('bezier')]
+        texts = [SymText.from_sexp(e) for e in reader.take_all('text')]
+        text_boxes = [SymTextBox.from_sexp(e) for e in reader.take_all('text_box')]
+        pins = [SymPin.from_sexp(e) for e in reader.take_all('pin')]
 
         return cls(
             name=name,
@@ -114,6 +117,7 @@ class LibSubSymbol:
             texts=texts,
             text_boxes=text_boxes,
             pins=pins,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -146,6 +150,7 @@ class LibSubSymbol:
         for pin in self.pins:
             result.append(pin.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

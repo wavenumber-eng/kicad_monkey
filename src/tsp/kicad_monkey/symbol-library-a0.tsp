@@ -26,12 +26,6 @@ model SymbolSummary {
 model SymbolLibraryReadRequest {
   type: "kicad_monkey.symbol_library_read.request";
   version: "a0";
-  max_source_bytes: uint64;
-  max_depth: uint32;
-  max_symbols: uint32;
-  max_metadata_forms: uint32;
-  max_subsymbols: uint32;
-  max_pins: uint32;
 }
 
 /** Typed symbol-library facts retaining source order. */
@@ -61,13 +55,6 @@ model SymbolLibraryEditRequest {
   symbol_name: string;
   field: SymbolBooleanField;
   value: boolean;
-  max_source_bytes: uint64;
-  max_output_bytes: uint64;
-  max_depth: uint32;
-  max_symbols: uint32;
-  max_metadata_forms: uint32;
-  max_subsymbols: uint32;
-  max_pins: uint32;
 }
 
 /** Edit metadata paired with a separate resulting KiCad byte buffer. */

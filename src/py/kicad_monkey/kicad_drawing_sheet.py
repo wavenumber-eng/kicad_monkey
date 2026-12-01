@@ -74,8 +74,9 @@ if TYPE_CHECKING:
 
 # Verbatim copy of ``defaultDrawingSheet[]`` from
 # ``common/drawing_sheet/drawing_sheet_default_description.cpp``
-# (commit 76f8839fd232; matches the staged kicad-cli build). The
-# ``\n`` are part of the file content as KiCad's parser expects.
+# (identical in KiCad 10.0.8, the staged kicad-cli build, and in master
+# 76f8839fd232). The ``\n`` are part of the file content as KiCad's parser
+# expects.
 DEFAULT_KICAD_WKS = (
     "(kicad_wks (version 20210606) (generator pl_editor)\n"
     "(setup (textsize 1.5 1.5)(linewidth 0.15)(textlinewidth 0.15)\n"
@@ -252,12 +253,12 @@ _VAR_RE = re.compile(r"\$\{([^}]*)\}")
 _LEGACY_RE = re.compile(r"%(%|C[0-9]|[A-Za-z])")
 
 # Maximum number of ``${VAR}`` substitution passes before giving up.
-# Mirrors KiCad's ``ADVANCED_CFG::m_ResolveTextRecursionDepth`` (default
-# 5; we use a slightly larger bound to tolerate test fixtures that
-# chain a few extra hops). Cycles (``${A}`` → ``${B}`` → ``${A}``) are
+# KiCad's ``ADVANCED_CFG::m_ResolveTextRecursionDepth``: nested text
+# variables resolve at most 6 times (common/advanced_config.cpp:326, used by
+# common/common.cpp:338-345). Cycles (``${A}`` → ``${B}`` → ``${A}``) are
 # detected by tracking whether the previous pass changed the buffer:
 # once a fixed point is reached the loop exits early.
-_MAX_VAR_EXPANSION_DEPTH = 10
+_MAX_VAR_EXPANSION_DEPTH = 6
 
 
 def _resolve_context_value(name: str, ctx: dict, project_vars: dict) -> Optional[str]:

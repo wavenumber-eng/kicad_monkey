@@ -19,37 +19,6 @@
         },
         "value": {
             "type": "boolean"
-        },
-        "max_source_bytes": {
-            "type": "string"
-        },
-        "max_output_bytes": {
-            "type": "string"
-        },
-        "max_depth": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-        },
-        "max_symbols": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-        },
-        "max_metadata_forms": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-        },
-        "max_subsymbols": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-        },
-        "max_pins": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
         }
     },
     "required": [
@@ -57,14 +26,7 @@
         "version",
         "symbol_name",
         "field",
-        "value",
-        "max_source_bytes",
-        "max_output_bytes",
-        "max_depth",
-        "max_symbols",
-        "max_metadata_forms",
-        "max_subsymbols",
-        "max_pins"
+        "value"
     ],
     "unevaluatedProperties": {
         "not": {}

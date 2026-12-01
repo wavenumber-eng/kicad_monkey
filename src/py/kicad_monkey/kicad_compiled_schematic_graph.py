@@ -383,9 +383,10 @@ class _TerminalBuildContext:
         if terminal in self.subgraph_terminals:
             return
         if terminal.get("local_net_occurrence_ref"):
-            raise ValueError(
-                "one semantic terminal source resolves to multiple local nets"
-            )
+            # Drawn pins with no saved UUID to tell them apart, on another
+            # island: the terminal keeps its first net. Rust reports this as
+            # ``pin_identity_repeated``.
+            return
         existing_name = str(terminal.get("name", "") or "")
         if name and (not existing_name or name < existing_name):
             terminal["name"] = name

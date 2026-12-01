@@ -1,0 +1,81 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "per_layer_padstack",
+  "origin": "authored_synthetic_project",
+  "root_project": "per_layer_padstack.kicad_pro",
+  "purpose": "4-layer THT pads with front/inner/back per-layer copper shapes and remove_unused_layers.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "per_layer_padstack",
+    "remove_unused_layers",
+    "keep_end_layers"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "In1.Cu",
+    "In2.Cu",
+    "B.Cu",
+    "F.Mask",
+    "B.Mask",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/per_layer_padstack.kicad_pcb",
+      "sha256": "98d5769b61957eb330ec7e7728c9df316a5f79f818e114855fdd9dfc6a2b8ce9"
+    },
+    {
+      "path": "input/per_layer_padstack.kicad_pro",
+      "sha256": "fb25405dc3a305a83c9926df3b2cf0887139f9508140ec4b132a89fee21eb406"
+    },
+    {
+      "path": "input/per_layer_padstack.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/per_layer_padstack-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/per_layer_padstack kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber per_layer_padstack.kicad_pcb",
+        "sha256": "bf7036af9f2dba15882e3b4ad42e636abf68d14340c9f10a10a6ef67652e2e62"
+      },
+      {
+        "path": "reference_output/per_layer_padstack-In1_Cu.g1",
+        "kind": "pcb_gerber",
+        "layer": "In1.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/per_layer_padstack kicad-cli pcb export gerbers --layers In1.Cu --output pcb_gerber per_layer_padstack.kicad_pcb",
+        "sha256": "fb1af47e038f175ac71df36e921af36fb6ee8bd24927b97526db0c8c952d24d9"
+      },
+      {
+        "path": "reference_output/per_layer_padstack-In2_Cu.g2",
+        "kind": "pcb_gerber",
+        "layer": "In2.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/per_layer_padstack kicad-cli pcb export gerbers --layers In2.Cu --output pcb_gerber per_layer_padstack.kicad_pcb",
+        "sha256": "ae32160a1c415f3205836da79fbadc6b04d6452dd68a6e611b9c28510ff47a43"
+      },
+      {
+        "path": "reference_output/per_layer_padstack-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/per_layer_padstack kicad-cli pcb export gerbers --layers B.Cu --output pcb_gerber per_layer_padstack.kicad_pcb",
+        "sha256": "ab0cce0970c34c70829946d67de0bd8ac32bda283a6befe7efe442250340feb9"
+      },
+      {
+        "path": "reference_output/per_layer_padstack-PTH.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/per_layer_padstack kicad-cli pcb export drill --excellon-separate-th --output pcb_drill per_layer_padstack.kicad_pcb",
+        "sha256": "4617f30432aabb3e02c117f46240cea876eb48ad1d94f7d23b1d06fc0599feb5"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

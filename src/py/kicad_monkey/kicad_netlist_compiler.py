@@ -50,6 +50,7 @@ from .kicad_netlist_model import (
 from .kicad_schematic_connectivity import (
     ConnectivityGraph,
     CoordKey,
+    _placed_pin_uuids,
     detect_no_connects,
     iter_symbol_pins,
     snap_mm_to_iu,
@@ -227,6 +228,10 @@ class _PinDriver:
     source_uuid: str = ""
     svg_uuid: str = ""
     pin_svg_uuid: str = ""
+    # The parent symbol's own ``(on_board ...)`` flag. KiCad's connection
+    # graph keeps an off-board symbol's pins, so they still join and name
+    # nets, but its board netlist export lists none of them as net nodes.
+    on_board: bool = True
 
     @property
     def name(self) -> str:
@@ -909,10 +914,8 @@ def _collect_pin_drivers(
         # resolved unit (not the schematic body's literal ``unit=1`` for
         # legacy fixtures whose unit lives in ``(symbol_instances …)``).
         symbol_pins = list(iter_symbol_pins(symbol, lib_symbol, unit_override=unit))
-        placed_pin_uuid_by_number = {
-            str(getattr(pin, "number", "") or ""): str(getattr(pin, "uuid", "") or "")
-            for pin in getattr(symbol, "pins", ()) or ()
-        }
+        # Pins sharing a number are separate placed pins with their own UUIDs.
+        placed_pin_uuids = _placed_pin_uuids(symbol, lib_symbol)
 
         materialized_pins: List[Tuple[str, float, float, "SymPin", CoordKey]] = []
         pin_coords_by_number: Dict[str, List[CoordKey]] = {}
@@ -1036,7 +1039,7 @@ def _collect_pin_drivers(
                 pin_power_value = pname
                 pin_is_implicit_hidden_power = True
 
-            source_pin_uuid = placed_pin_uuid_by_number.get(str(pin_number), "")
+            source_pin_uuid = placed_pin_uuids.get(id(lib_pin), "")
             if not placed_symbol_pin_has_drawing(symbol, lib_symbol, lib_pin):
                 # Hidden pins and pins whose geometry/text both collapse have
                 # no independently rendered drawing element.
@@ -1077,6 +1080,7 @@ def _collect_pin_drivers(
                         source_uuid=source_pin_uuid,
                         svg_uuid=getattr(symbol, "uuid", "") or "",
                         pin_svg_uuid=pin_svg_uuid,
+                        on_board=bool(getattr(symbol, "on_board", True)),
                     )
                 )
 

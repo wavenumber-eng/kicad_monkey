@@ -346,7 +346,7 @@ def _synthesize_pad_drill_outlines_for_layer(
         fp_angle = float(getattr(fp, "at_angle", 0.0) or 0.0)
         fp_x = float(getattr(fp, "at_x", 0.0) or 0.0)
         fp_y = float(getattr(fp, "at_y", 0.0) or 0.0)
-        fp_rad = math.radians(fp_angle)
+        fp_rad = math.radians(-fp_angle)
         fp_cos = math.cos(fp_rad)
         fp_sin = math.sin(fp_rad)
         for pad in getattr(fp, "pads", None) or []:
@@ -356,16 +356,10 @@ def _synthesize_pad_drill_outlines_for_layer(
             if pad_type_value != PadType.THRU_HOLE.value:
                 continue
 
+            # The drill sits at the pad position; its offset moves only the
+            # copper shape (KiCad's PlotDrillMarks plots at pad->GetPosition()).
             pad_local_x = float(pad.at_x)
             pad_local_y = float(pad.at_y)
-            offset_x = float(pad.drill_offset_x or 0.0)
-            offset_y = float(pad.drill_offset_y or 0.0)
-            if offset_x or offset_y:
-                pa = math.radians(float(pad.at_angle))
-                ox = offset_x * math.cos(pa) - offset_y * math.sin(pa)
-                oy = offset_x * math.sin(pa) + offset_y * math.cos(pa)
-                pad_local_x += ox
-                pad_local_y += oy
 
             abs_x = fp_x + pad_local_x * fp_cos - pad_local_y * fp_sin
             abs_y = fp_y + pad_local_x * fp_sin + pad_local_y * fp_cos
@@ -384,7 +378,7 @@ def _synthesize_pad_drill_outlines_for_layer(
                 minor = min(pad.drill_width, pad.drill_height)
                 if major <= 0 or minor <= 0:
                     continue
-                total_orient = fp_angle + float(pad.at_angle)
+                total_orient = float(pad.at_angle)
                 theta = math.radians(-total_orient)
                 if pad.drill_height > pad.drill_width:
                     theta += math.pi / 2.0
@@ -445,7 +439,9 @@ def render_pcb_ir_to_svg(
 ) -> str:
     """Render a :class:`KiCadPcb` to SVG via the plotter-IR pipeline.
 
-    Always uses the all-layer bounding box for viewBox sizing. When
+    The frame is kicad-cli's fit-to-board page: the board outline's extent
+    without its stroke when the board has a closed outline
+    (``pcb_svg_page_bounding_box``), else the all-layer bounding box. When
     ``layers`` is provided, records whose layer set does not intersect the
     requested set are dropped before rendering.
     """
@@ -454,7 +450,7 @@ def render_pcb_ir_to_svg(
 
     from .kicad_ir_to_svg import render_ir_to_svg
     from .kicad_lib_symbol_to_ir import mm_to_nm
-    from .kicad_pcb_bounds import compute_pcb_svg_bounding_box, empty_pcb_svg
+    from .kicad_pcb_bounds import empty_pcb_svg, pcb_svg_page_bounding_box
     from .kicad_pcb_svg_enrichment import (
         pcb_root_svg_attrs,
         pcb_svg_enrichment_metadata_element,
@@ -467,7 +463,7 @@ def render_pcb_ir_to_svg(
         KiCadSvgRenderProfile,
     )
 
-    bbox = compute_pcb_svg_bounding_box(pcb, None)
+    bbox = pcb_svg_page_bounding_box(pcb)
     if bbox.is_empty:
         return empty_pcb_svg()
 

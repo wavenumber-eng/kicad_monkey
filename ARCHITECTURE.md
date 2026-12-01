@@ -117,8 +117,12 @@ outside the parser.
 
 ## Corpus And Test Model
 
-The public corpus is transported as `tests/corpus/kicad.zip`. The loose corpus
-mirror is ignored locally and extracted by test helpers when needed.
+The test corpus lives outside the repository: `WN_TEST_CORPUS` names its root
+and the KiCad tree is `WN_TEST_CORPUS/kicad`. Real-world projects are
+`kicad/real_world/<key>/` case folders that tests collect at run time
+(ADR-002, 2026-11-15 amendment). Synthetic cases are whole KiCad projects in
+git at `tests/cases/<topic>/<case>/`, found through `WN_KICAD_SYNTHETICS`
+(ADR-002, 2026-11-18 amendment; [docs/testing.md](docs/testing.md)).
 
 Persistent cases should use:
 
@@ -146,8 +150,7 @@ Rack lanes:
 - promoted public API import resolution;
 - design-doc and Rack test ownership;
 - source ruff gate;
-- package pyright gate;
-- corpus archive packaging policy.
+- package pyright gate.
 
 ## References
 

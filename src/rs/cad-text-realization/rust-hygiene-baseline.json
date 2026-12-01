@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "rationale": "Debt the engine brought from KiCad Monkey when it moved to cad/text_realization (2588efd3a); the ratchet holds it there and any new or larger violation fails. compose_shaped_contours, the one clippy error it brought, was split instead (f193d1339).",
+  "violations": [
+    {"path":"src/font_container/preflight.rs","item":"woff2_cff","rule":"max_cyclomatic_complexity","value":13},
+    {"path":"src/lib.rs","item":"RealizationState<'_>::emit_chars","rule":"max_cyclomatic_complexity","value":13},
+    {"path":"src/stroke_font.rs","item":"<file>","rule":"max_file_lines","value":1229}
+  ]
+}

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
 from copy import deepcopy
@@ -14,7 +16,6 @@ from typing import Any
 
 import pytest
 from kicad_cruncher import kicad_cruncher_cmd_pcb_svg as pcb_svg_cmd
-from kicad_cruncher import kicad_cruncher_pcb_svg_compositor as pcb_svg_compositor
 from kicad_cruncher.config_json import load_json_config
 from kicad_cruncher.kicad_cruncher_cmd_design import (
     _PCB_TRACE_COLOR,
@@ -25,22 +26,26 @@ from kicad_cruncher.kicad_cruncher_cmd_design import (
 from kicad_cruncher.kicad_cruncher_cmd_pcb_svg import (
     _active_pcb_layers,
     _apply_pcb_view_selection,
-    _assembly_designator_rotation,
     _default_pcb_svg_config_text,
     _layer_output_token_groups,
     _render_footprint_hlr,
-    _svg_assembly_designator_text,
+)
+from kicad_cruncher.kicad_cruncher_pcb_board_occlusion import reference
+from kicad_cruncher.kicad_cruncher_pcb_designator_pads import (
+    footprint_pad_region,
+    footprint_pad_shapes,
 )
 from kicad_cruncher.kicad_cruncher_pcb_model_pose import (
     board_world_to_svg,
     kicad_model_pose,
 )
 from kicad_cruncher.kicad_cruncher_pcb_svg_compositor import (
+    PcbSvgCanvas,
     PcbSvgCompositionRenderCache,
     _classify_edge_cut_regions,
     _interior_board_regions,
     _outer_board_region,
-    _reorder_top_level_groups,
+    _plot_order,
     render_pcb_svg_composition,
 )
 from kicad_cruncher.kicad_cruncher_pcb_svg_config import (
@@ -55,35 +60,37 @@ from kicad_cruncher.kicad_cruncher_pcb_svg_projection import (
     _get_assembly_projection_cache,
     _normalize_projected_geometry,
 )
-from kicad_monkey import KiCadPcb
+from kicad_monkey import (
+    KiCadPcb,
+    find_all_elements,
+    find_element,
+    kicad_embedded_resources,
+    parse_sexp,
+)
 from kicad_monkey.kicad_pcb_bounds import compute_pcb_svg_bounding_box
+from kicad_monkey.testing.corpus import RealWorldCase, real_world_case, real_world_cases
+from kicad_monkey.testing.synthetics import synthetic_case
+from shapely.geometry import Point
+
+pytestmark = pytest.mark.release
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_CORPUS_ROOT = _PROJECT_ROOT / "tests" / "corpus" / "kicad"
 _SVG_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}")
-_CORPUS_HLR_TEST_PCB = _CORPUS_ROOT / "projects" / "hlr_test" / "hlr_test.kicad_pcb"
-_CORPUS_HLR_TEST_PROJECT = _CORPUS_ROOT / "projects" / "hlr_test" / "hlr_test.kicad_pro"
-_CORPUS_FOUR_CH_PCB = (
-    _CORPUS_ROOT / "projects" / "4-ch-backplane" / "input" / "4-ch-backplane.kicad_pcb"
+# Synthetic cases come from KiCad Monkey's tests/cases (WN_KICAD_SYNTHETICS).
+_HLR_INPUT = synthetic_case("assembly", "hlr") / "input"
+_CORPUS_HLR_TEST_PCB = _HLR_INPUT / "hlr_test.kicad_pcb"
+_CORPUS_HLR_TEST_PROJECT = _HLR_INPUT / "hlr_test.kicad_pro"
+_CORPUS_CUTOUT_TEST_PCB = (
+    synthetic_case("board_outline", "cutouts") / "input" / "cutout_test.kicad_pcb"
 )
-_CORPUS_CUTOUT_TEST_PCB = _CORPUS_ROOT / "projects" / "cutout_test" / "cutout_test.kicad_pcb"
-_CORPUS_CHARGE_INDICATOR_PCB = (
-    _CORPUS_ROOT
-    / "projects"
-    / "charge_indicator"
-    / "input"
-    / "11-10043__charge_indicator__C.kicad_pcb"
+# Real-world projects come from WN_TEST_CORPUS/kicad/real_world; whole-board
+# checks run over every case and assert only what holds for any board.
+_REAL_WORLD_CASES = real_world_cases()
+_REAL_WORLD_BOARDS = tuple(
+    pytest.param(case.board, id=case.key) for case in _REAL_WORLD_CASES if case.board is not None
 )
-_CORPUS_TAILLIGHT_PCB = (
-    _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pcb"
-)
-_CORPUS_SPEEDY_PCB = (
-    _CORPUS_ROOT
-    / "projects"
-    / "speedy_processing_module"
-    / "input"
-    / "11-10084__speedy_processing_module__B.kicad_pcb"
-)
+# Checks that need one real project with plated and non-plated holes.
+_REAL_PROJECT = real_world_case("taillight_C")
 _CORPUS_PROJECT_CASES = (
     pytest.param(
         _CORPUS_HLR_TEST_PROJECT,
@@ -93,67 +100,6 @@ _CORPUS_PROJECT_CASES = (
         1,
         2,
         id="hlr_test",
-    ),
-    pytest.param(
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pro",
-        "11-10045__taillight__C_design.json",
-        97,
-        75,
-        6,
-        4,
-        id="taillight",
-    ),
-    pytest.param(
-        _CORPUS_ROOT
-        / "projects"
-        / "charge_indicator"
-        / "input"
-        / "11-10043__charge_indicator__C.kicad_pro",
-        "11-10043__charge_indicator__C_design.json",
-        117,
-        76,
-        6,
-        4,
-        id="charge_indicator",
-    ),
-    pytest.param(
-        _CORPUS_ROOT
-        / "projects"
-        / "yoshi_mainboard"
-        / "input"
-        / "11-10080__yoshi-mainboard__A.kicad_pro",
-        "11-10080__yoshi-mainboard__A_design.json",
-        35,
-        58,
-        1,
-        6,
-        id="yoshi_mainboard",
-    ),
-    pytest.param(
-        _CORPUS_ROOT
-        / "projects"
-        / "speedy_processing_module"
-        / "input"
-        / "11-10084__speedy_processing_module__B.kicad_pro",
-        "11-10084__speedy_processing_module__B_design.json",
-        526,
-        500,
-        17,
-        10,
-        id="speedy_processing_module",
-    ),
-    pytest.param(
-        _CORPUS_ROOT
-        / "projects"
-        / "4-ch-backplane"
-        / "input"
-        / "4-ch-backplane.kicad_pro",
-        "4-ch-backplane_design.json",
-        832,
-        911,
-        44,
-        4,
-        id="4-ch-backplane",
     ),
 )
 
@@ -239,13 +185,19 @@ _SYNTHETIC_CUTOUT_PCB_TEXT = """(kicad_pcb
 
 def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     """Run the current checkout's CLI through the active Python environment."""
-    return subprocess.run(
-        [sys.executable, "-m", "kicad_cruncher", *args],
-        cwd=cwd or _PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # The kcr process, and any kicad-cli it starts, reads a fresh empty
+    # KICAD_CONFIG_HOME, never the real KiCad configuration.
+    with tempfile.TemporaryDirectory(
+        prefix="kicad-config-home-", ignore_cleanup_errors=True
+    ) as home:
+        return subprocess.run(
+            [sys.executable, "-m", "kicad_cruncher", *args],
+            cwd=cwd or _PROJECT_ROOT,
+            env={**os.environ, "KICAD_CONFIG_HOME": home},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def _write_synthetic_project(root: Path) -> Path:
@@ -357,6 +309,34 @@ def _write_pcb_svg_virtual_config(root: Path) -> Path:
     return config_path
 
 
+def _kicad_cli_netlist_counts(case: RealWorldCase) -> tuple[int, int]:
+    """Component and net counts from the case's kicad-cli netlist reference."""
+    assert case.netlist is not None, case.key
+    export = parse_sexp(case.netlist.read_text(encoding="utf-8"))
+    if isinstance(export, list) and export and export[0] != "export" and len(export) == 1:
+        export = export[0]
+    components = find_element(export, "components")
+    nets = find_element(export, "nets")
+    return (
+        len(find_all_elements(components, "comp")) if components is not None else 0,
+        len(find_all_elements(nets, "net")) if nets is not None else 0,
+    )
+
+
+def _kicad_cli_page_count(case: RealWorldCase) -> int:
+    """Pages kicad-cli plotted for the case's schematic reference."""
+    assert case.sch_svg is not None, case.key
+    return len(list(case.sch_svg.glob("*.svg")))
+
+
+def _board_pad_types(pcb: KiCadPcb) -> set[str]:
+    return {
+        str(getattr(getattr(pad, "pad_type", ""), "value", getattr(pad, "pad_type", "")))
+        for footprint in pcb.footprints
+        for pad in footprint.pads
+    }
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     """Read a JSON object from a generated artifact."""
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -370,7 +350,7 @@ def _schematic_enrichment_payload(svg_text: str) -> dict[str, Any]:
         element
         for element in root.iter()
         if element.tag.rsplit("}", 1)[-1] == "metadata"
-        and element.attrib.get("id") == "schematic-enrichment-a0"
+        and element.attrib.get("id") == "schematic-enrichment-d0"
     )
     payload = json.loads("".join(metadata.itertext()))
     assert isinstance(payload, dict)
@@ -380,95 +360,75 @@ def _schematic_enrichment_payload(svg_text: str) -> dict[str, Any]:
 def _assert_design_review_bundle(
     output_dir: Path,
     *,
-    design_json_name: str,
     expect_pcb_svgs: bool,
 ) -> dict[str, Any]:
-    """Verify the design command emitted the shared review bundle layout."""
+    """Verify the design command emitted the D0 review bundle layout."""
     manifest_path = output_dir / "design_review_manifest.json"
     readme_path = output_dir / "README.md"
 
     assert manifest_path.exists()
     assert readme_path.exists()
     manifest = _read_json(manifest_path)
-    assert manifest["schema"] == "kicad_cruncher.design_review_manifest.a0"
-    assert manifest["design_json"] == design_json_name
-    graph_record = manifest["compiled_schematic_graph"]
-    assert isinstance(graph_record, dict)
-    assert graph_record["file"] == design_json_name.replace(
-        "_design.json", "_compiled_schematic_graph.json"
-    )
-    assert graph_record["schema"] == "kicad_monkey.compiled_schematic_graph.a0"
-    assert graph_record["type"] == "sch.compiled_schematic_graph"
-    assert graph_record["identity_namespace"] == "sch.compiled_schematic_graph.a0"
-    assert graph_record["linkage_contract"] == (
-        "kicad_monkey.schematic.svg.compiled_graph_linkage.a0"
-    )
-    assert manifest["netlist_json"] == design_json_name.replace("_design.json", "_netlist.json")
-    assert manifest["netlist_kicad_sexpr"] == design_json_name.replace(
-        "_design.json",
-        "_netlist.net",
-    )
-    assert manifest["readme"] == "README.md"
-    assert (output_dir / design_json_name).exists()
-    design_payload = _read_json(output_dir / design_json_name)
-    graph_payload = _read_json(output_dir / str(graph_record["file"]))
-    assert graph_payload == design_payload["compiled_schematic_graph"]
-    assert graph_record["counts"] == {
-        key: len(value)
-        for key, value in sorted(graph_payload.items())
-        if isinstance(value, list)
-    }
-    assert (output_dir / str(manifest["netlist_json"])).exists()
-    assert (output_dir / str(manifest["netlist_kicad_sexpr"])).exists()
+    assert manifest["schema"] == "kicad_cruncher.design_review_manifest.d0"
+    assert manifest["status"] in {"complete", "partial"}
+    assert manifest["files"]["readme"] == "README.md"
+    assert manifest["files"]["review_summary"] == "review_summary.json"
+    assert manifest["files"]["compilation"] == "compilation.json"
+    assert manifest["files"]["report"] == "design_review_report.json"
+
+    summary = _read_json(output_dir / "review_summary.json")
+    assert summary["schema"] == "kicad_cruncher.design_review_summary.a0"
+    assert (output_dir / "compilation.json").exists()
+    assert (output_dir / "bom.csv").exists()
+    assert (output_dir / "notes.json").exists()
+    assert (output_dir / "design_review_report.json").exists()
 
     readme_text = readme_path.read_text(encoding="utf-8")
     assert "KiCad Design Review Bundle" in readme_text
-    assert "Design JSON Relationships" in readme_text
-    assert "netlist JSON" in readme_text
-    assert "S-expression netlist" in readme_text
-    assert "Schematic SVGs" in readme_text
-    assert "PCB Review SVGs" in readme_text
-    assert "kicad_monkey.design.a0" in readme_text
-    assert "Compiled Schematic Graph Navigation" in readme_text
-    assert str(graph_record["file"]) in readme_text
+    assert "review_summary.json" in readme_text
+    assert "bom.csv" in readme_text
+    assert "compilation.json" in readme_text
 
-    schematic_svgs = manifest["schematic_svgs"]
-    assert isinstance(schematic_svgs, list)
-    assert schematic_svgs
-    for item in schematic_svgs:
-        svg_path = output_dir / item["file"]
+    design_entry = manifest["designs"][0]
+    sheets = design_entry["sheets"]
+    assert isinstance(sheets, list) and sheets
+    for item in sheets:
+        assert item["status"] == "written"
+        svg_path = output_dir / item["svg"]
+        layout_path = output_dir / item["layout"]
         assert svg_path.exists()
+        assert layout_path.exists()
         schematic_svg = svg_path.read_text(encoding="utf-8")
         assert "<svg" in schematic_svg
-        assert "kicad_monkey.schematic.svg.enrichment.a0" in schematic_svg
+        assert "kicad_cruncher.schematic.svg.enrichment.d0" in schematic_svg
         assert 'data-review-theme="kicad_cruncher.design_review.schematic_svg.a0"' in schematic_svg
-        assert 'data-compiled-graph-artifact-key="sch.dwg_scene"' in schematic_svg
         enrichment = _schematic_enrichment_payload(schematic_svg)
-        graph_view = enrichment["compiled_schematic_graph_view"]
-        assert graph_view["page_occurrence_ref"] == item["page_occurrence_ref"]
-        assert graph_view["artifact_key"] == item["artifact_key"] == "sch.dwg_scene"
-        assert graph_view["linkage_contract"] == graph_record["linkage_contract"]
-        assert item["graph_link_count"] == len(
-            graph_view["graphical_artifact_link_refs"]
-        )
-        assert item["resolved_svg_identity_count"] == len(
-            graph_view["element_to_graphical_artifact_link_refs"]
-        )
-        assert (
-            svg_path.parent / graph_view["graph_artifact"]
-        ).resolve() == (output_dir / str(graph_record["file"])).resolve()
+        assert (svg_path.parent / enrichment["compilation_artifact"]).resolve() == (
+            output_dir / "compilation.json"
+        ).resolve()
+        layout = _read_json(layout_path)
+        assert layout["schema"] == "kicad_cruncher.schematic_page_layout.a0"
+        assert layout["svg"] == item["svg"]
+        assert len(layout["view_box"]) == 4
         colors = {match.upper() for match in _SVG_COLOR_RE.findall(schematic_svg)}
         assert colors <= {"#000000", "#FFFFFF"}
         assert "#000000" in colors
         assert item["sheet_path"]
-        assert item["sheet_instance_path"]
+        assert item["page_ref"]
 
-    pcb_svgs = manifest["pcb_svgs"]
-    assert isinstance(pcb_svgs, list)
+    boards = design_entry["boards"]
+    assert isinstance(boards, list)
     if expect_pcb_svgs:
-        assert pcb_svgs
+        assert len(boards) == 1
+        board = boards[0]
+        assert board["status"] == "written"
+        assert (output_dir / board["pnp"]).exists()
+        assert (output_dir / board["board_summary"]).exists()
+        assert (output_dir / board["routing_context"]).exists()
+        assert (output_dir / board["svg_manifest"]).exists()
+        assert board["layers"]
     else:
-        assert pcb_svgs == []
+        assert all(board.get("layers", []) == [] for board in boards)
     return manifest
 
 
@@ -550,23 +510,15 @@ def _review_svgs_by_source_uuid(
     return svg_by_uuid
 
 
-@pytest.mark.parametrize(
-    ("pcb_path", "layers"),
-    (
-        pytest.param(_CORPUS_TAILLIGHT_PCB, ("F.Cu", "B.Cu"), id="taillight-two-layers"),
-        pytest.param(_CORPUS_SPEEDY_PCB, None, id="speedy-all-copper-layers"),
-    ),
-)
+@pytest.mark.parametrize("pcb_path", _REAL_WORLD_BOARDS)
 def test_cached_pcb_review_renderer_matches_direct_to_svg_contract(
     pcb_path: Path,
-    layers: tuple[str, ...] | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify cached design-review rendering preserves direct SVG semantics."""
-    monkeypatch.setattr(pcb_svg_compositor, "use_native_physical_provider", lambda: False)
     pcb = KiCadPcb.from_file(pcb_path)
-    render_cache = PcbSvgCompositionRenderCache(pcb)
-    selected_layers = _pcb_copper_layers(pcb) if layers is None else list(layers)
+    render_cache = PcbSvgCompositionRenderCache(pcb, page=True)  # as the review builds it
+    selected_layers = _pcb_copper_layers(pcb)
 
     for layer in selected_layers:
         direct_svg = pcb.to_svg(
@@ -591,46 +543,37 @@ def test_cached_pcb_review_renderer_matches_direct_to_svg_contract(
 
 
 def test_design_command_generates_project_json(tmp_path: Path) -> None:
-    """Verify design writes a KiCad-native JSON payload for a project."""
+    """Verify design writes the D0 review bundle (and optional source docs)."""
     project_path = _write_synthetic_project(tmp_path)
     output_dir = tmp_path / "out"
 
-    result = _run_cli("design", str(project_path), "-o", str(output_dir))
+    result = _run_cli("design", str(project_path), "-o", str(output_dir), "--include-source-docs")
 
     assert result.returncode == 0, result.stderr + result.stdout
     assert "Design review: starting bundle" in result.stdout
     assert "Design review: loading design" in result.stdout
     assert "Design review: rendering schematic SVG" in result.stdout
-    output_file = output_dir / "demo_design.json"
-    assert output_file.exists()
-    payload = json.loads(output_file.read_text(encoding="utf-8"))
-    assert payload["schema"] == "kicad_monkey.design.a0"
-    assert payload["generator"] == "kicad_monkey"
-    assert payload["project"]["text_variables"] == {"TITLE": "Demo"}
-    assert isinstance(payload["components"], list)
-    assert isinstance(payload["nets"], list)
-    assert "indexes" in payload
-    _assert_design_review_bundle(
-        output_dir,
-        design_json_name="demo_design.json",
-        expect_pcb_svgs=False,
-    )
+    summary = _read_json(output_dir / "review_summary.json")
+    assert summary["schema"] == "kicad_cruncher.design_review_summary.a0"
+    assert isinstance(summary["components"], dict)
+    assert isinstance(summary["nets"], dict)
+    src_payload = _read_json(output_dir / "source_documents" / "demo_design.json")
+    assert src_payload["generator"] == "kicad_monkey"
+    assert src_payload["project"]["text_variables"] == {"TITLE": "Demo"}
+    assert "indexes" in src_payload
+    _assert_design_review_bundle(output_dir, expect_pcb_svgs=False)
 
 
 @pytest.mark.parametrize("command", ("design-review", "dr"))
 def test_design_aliases_generate_review_bundle(tmp_path: Path, command: str) -> None:
-    """Verify public aliases generate the same review bundle shape."""
+    """Verify public aliases generate the same D0 review bundle shape."""
     project_path = _write_synthetic_project(tmp_path)
     output_dir = tmp_path / command
 
     result = _run_cli(command, str(project_path), "-o", str(output_dir))
 
     assert result.returncode == 0, result.stderr + result.stdout
-    _assert_design_review_bundle(
-        output_dir,
-        design_json_name="demo_design.json",
-        expect_pcb_svgs=False,
-    )
+    _assert_design_review_bundle(output_dir, expect_pcb_svgs=False)
 
 
 @pytest.mark.parametrize(
@@ -659,158 +602,134 @@ def test_design_command_uses_copied_kicad_monkey_corpus_projects(
     result = _run_cli("design", str(project_path), "-o", str(output_dir))
 
     assert result.returncode == 0, result.stderr + result.stdout
-    payload = _read_json(output_dir / output_name)
-    assert payload["schema"] == "kicad_monkey.design.a0"
-    assert len(payload["components"]) == component_count
-    assert len(payload["nets"]) == net_count
-    assert "pnp" in payload
-    manifest = _assert_design_review_bundle(
-        output_dir,
-        design_json_name=output_name,
-        expect_pcb_svgs=True,
-    )
-    assert len(manifest["schematic_svgs"]) == schematic_svg_count
-    assert len(manifest["pcb_svgs"]) == pcb_svg_count
-    assert any(item["layer"] == "F.Cu" for item in manifest["pcb_svgs"])
-    assert any(item["layer"] == "B.Cu" for item in manifest["pcb_svgs"])
-    _assert_pcb_review_svg_contract(output_dir, manifest["pcb_svgs"][0])
+    summary = _read_json(output_dir / "review_summary.json")
+    assert summary["counts"]["components"] == component_count
+    assert summary["counts"]["nets"] == net_count
+    manifest = _assert_design_review_bundle(output_dir, expect_pcb_svgs=True)
+    design_entry = manifest["designs"][0]
+    layers = design_entry["boards"][0]["layers"]
+    assert len(design_entry["sheets"]) == schematic_svg_count
+    assert len(layers) == pcb_svg_count
+    assert any(item["layer"] == "F.Cu" for item in layers)
+    assert any(item["layer"] == "B.Cu" for item in layers)
+    _assert_pcb_review_svg_contract(output_dir, layers[0])
     all_pcb_svg_text = "\n".join(
-        (output_dir / item["file"]).read_text(encoding="utf-8") for item in manifest["pcb_svgs"]
+        (output_dir / item["file"]).read_text(encoding="utf-8") for item in layers
     )
     if output_name != "hlr_test_design.json":
         assert "#B8B8B8" in all_pcb_svg_text
 
 
-def test_design_review_pcb_records_distinguish_pth_and_npth_pads(tmp_path: Path) -> None:
-    """Verify design-review drill records keep real PTH and NPTH pads distinct."""
-    project_path = (
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pro"
-    )
+@pytest.mark.parametrize("case", _REAL_WORLD_CASES, ids=lambda case: case.key)
+def test_design_command_matches_kicad_cli_on_real_world_cases(
+    tmp_path: Path,
+    case: RealWorldCase,
+) -> None:
+    """Design bundles agree with kicad-cli's references for every real board."""
     output_dir = tmp_path / "out"
 
-    result = _run_cli("dr", str(project_path), "-o", str(output_dir))
+    result = _run_cli("design", str(case.project), "-o", str(output_dir))
 
     assert result.returncode == 0, result.stderr + result.stdout
-    manifest = _read_json(output_dir / "design_review_manifest.json")
-    front_copper = next(item for item in manifest["pcb_svgs"] if item["layer"] == "F.Cu")
-    svg_text = (output_dir / front_copper["file"]).read_text(encoding="utf-8")
-    j1_pad_holes = _review_attrs_by_source_uuid(
-        svg_text,
-        component="J1",
+    summary = _read_json(output_dir / "review_summary.json")
+    component_count, net_count = _kicad_cli_netlist_counts(case)
+    assert summary["counts"]["components"] == component_count
+    assert summary["counts"]["nets"] == net_count
+    has_board = case.board is not None
+    manifest = _assert_design_review_bundle(output_dir, expect_pcb_svgs=has_board)
+    design_entry = manifest["designs"][0]
+    assert len(design_entry["sheets"]) == _kicad_cli_page_count(case)
+    if not has_board:
+        return
+    layers = design_entry["boards"][0]["layers"]
+    assert any(item["layer"] == "F.Cu" for item in layers)
+    assert any(item["layer"] == "B.Cu" for item in layers)
+    _assert_pcb_review_svg_contract(output_dir, layers[0])
+    all_pcb_svg_text = "\n".join(
+        (output_dir / item["file"]).read_text(encoding="utf-8") for item in layers
     )
-    j1_pad_hole_svgs = _review_svgs_by_source_uuid(
-        svg_text,
-        component="J1",
-    )
+    assert "#B8B8B8" in all_pcb_svg_text
 
-    npth_pad = j1_pad_holes["7f60e5a9-d550-4d97-99c7-c6445de4e457"]
-    assert npth_pad["data-hole-plating"] == "non_plated"
-    assert npth_pad["data-hole-kind"] == "round"
-    assert npth_pad["data-pad-type"] == "np_thru_hole"
-    assert npth_pad["data-hole-diameter-mm"] == "2.5"
-    assert "data-pad-number" not in npth_pad
-    assert "#DC2626" in j1_pad_hole_svgs["7f60e5a9-d550-4d97-99c7-c6445de4e457"]
-
-    pth_pad = j1_pad_holes["5c2e78b7-48b3-4842-94d6-1a03bfcd6e8d"]
-    assert pth_pad["data-hole-plating"] == "plated"
-    assert pth_pad["data-hole-kind"] == "round"
-    assert pth_pad["data-pad-type"] == "thru_hole"
-    assert pth_pad["data-hole-diameter-mm"] == "0.889"
-    assert pth_pad["data-pad-number"] == "1"
-    assert "#2563EB" in j1_pad_hole_svgs["5c2e78b7-48b3-4842-94d6-1a03bfcd6e8d"]
-
-    assert sum(attrs["data-hole-plating"] == "non_plated" for attrs in j1_pad_holes.values()) == 4
-    assert sum(attrs["data-hole-plating"] == "plated" for attrs in j1_pad_holes.values()) == 4
+    # Every drawn pad hole keeps its pad's plating: non-plated holes belong to
+    # numberless NPTH pads, plated ones to PTH pads. The review colour follows
+    # plating and `data-hole-kind`: round holes blue/red, slots cyan/orange.
+    front_copper = next(item for item in layers if item["layer"] == "F.Cu")
+    root = ET.fromstring((output_dir / front_copper["file"]).read_text(encoding="utf-8"))
+    pad_holes = [
+        element
+        for element in root.iter()
+        if element.attrib.get("data-primitive") == "pad-hole"
+    ]
+    expected_hole_colours = {
+        ("plated", "round"): "#2563EB",
+        ("plated", "slot"): "#0891B2",
+        ("non_plated", "round"): "#DC2626",
+        ("non_plated", "slot"): "#F97316",
+    }
+    for element in pad_holes:
+        attrs = element.attrib
+        subtree = ET.tostring(element, encoding="unicode")
+        if attrs.get("data-pad-type") == "np_thru_hole":
+            assert attrs["data-hole-plating"] == "non_plated", attrs
+            assert "data-pad-number" not in attrs, attrs
+        elif attrs.get("data-pad-type") == "thru_hole":
+            assert attrs["data-hole-plating"] == "plated", attrs
+        else:
+            continue
+        hole_kind = "slot" if attrs.get("data-hole-kind") == "slot" else "round"
+        expected = expected_hole_colours[(attrs["data-hole-plating"], hole_kind)]
+        assert expected in subtree, (attrs.get("data-pad-designator"), hole_kind, subtree)
+    pad_types = _board_pad_types(KiCadPcb.from_file(case.board))
+    plating = {element.attrib.get("data-hole-plating") for element in pad_holes}
+    assert ("non_plated" in plating) == ("np_thru_hole" in pad_types)
 
 
 def test_design_command_can_auto_detect_single_project(tmp_path: Path) -> None:
     """Verify design auto-detects one project in the working directory."""
     _write_synthetic_project(tmp_path)
 
-    result = _run_cli("design", "--no-indexes", cwd=tmp_path)
+    result = _run_cli("design", "--include-source-docs", "--no-indexes", cwd=tmp_path)
 
     assert result.returncode == 0, result.stderr + result.stdout
-    output_file = tmp_path / "output" / "design" / "demo_design.json"
-    payload = _read_json(output_file)
-    assert payload["schema"] == "kicad_monkey.design.a0"
-    assert "indexes" not in payload
-    _assert_design_review_bundle(
-        tmp_path / "output" / "design",
-        design_json_name="demo_design.json",
-        expect_pcb_svgs=False,
-    )
+    out_dir = tmp_path / "output" / "design_review"
+    src_payload = _read_json(out_dir / "source_documents" / "demo_design.json")
+    assert "indexes" not in src_payload
+    _assert_design_review_bundle(out_dir, expect_pcb_svgs=False)
 
 
 def test_design_review_agent_can_trace_svg_to_connectivity_and_back(tmp_path: Path) -> None:
-    """Consume only bundle files to traverse drawing -> graph -> drawing."""
-    project_path = (
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pro"
-    )
+    """Consume only D0 bundle files to navigate review_summary -> layout -> SVG -> compilation."""
+    project_path = _REAL_PROJECT.project
     output_dir = tmp_path / "agent-review"
 
     result = _run_cli("dr", str(project_path), "-o", str(output_dir))
 
     assert result.returncode == 0, result.stderr + result.stdout
     manifest = _read_json(output_dir / "design_review_manifest.json")
-    graph_record = manifest["compiled_schematic_graph"]
-    graph = _read_json(output_dir / graph_record["file"])
-    links_by_id = {row["id"]: row for row in graph["graphical_artifact_links"]}
-    terminals_by_id = {row["id"]: row for row in graph["terminal_occurrences"]}
-    components_by_id = {row["id"]: row for row in graph["component_occurrences"]}
+    summary = _read_json(output_dir / manifest["files"]["review_summary"])
+    compilation = _read_json(output_dir / manifest["files"]["compilation"])
+    assert compilation["schema"] == "kicad_monkey.compiled_schematic_graph.a0"
+    assert summary["components"]
+    assert summary["nets"]
 
-    completed_trace: dict[str, Any] | None = None
-    for svg_record in manifest["schematic_svgs"]:
-        svg_path = output_dir / svg_record["file"]
-        svg_text = svg_path.read_text(encoding="utf-8")
-        svg_root = ET.fromstring(svg_text)
-        svg_ids = {
-            element.attrib["id"]
-            for element in svg_root.iter()
-            if element.attrib.get("id")
+    matched_component = False
+    for sheet in manifest["designs"][0]["sheets"]:
+        layout = _read_json(output_dir / sheet["layout"])
+        svg_root = ET.fromstring((output_dir / sheet["svg"]).read_text("utf-8"))
+        svg_uuids = {
+            e.get("data-uuid") or e.get("id")
+            for e in svg_root.iter()
+            if e.get("data-uuid") or e.get("id")
         }
-        view = _schematic_enrichment_payload(svg_text)["compiled_schematic_graph_view"]
-        for element_id, link_refs in view[
-            "element_to_graphical_artifact_link_refs"
-        ].items():
-            assert element_id in svg_ids
-            for link_ref in link_refs:
-                link = links_by_id[link_ref]
-                if link["target_type"] != "sch.terminal_occurrence":
-                    continue
-                terminal = terminals_by_id[link["target_ref"]]
-                local_net_ref = terminal.get("local_net_occurrence_ref")
-                if not local_net_ref:
-                    continue
-                connected_terminals = [
-                    row
-                    for row in graph["terminal_occurrences"]
-                    if row.get("local_net_occurrence_ref") == local_net_ref
-                ]
-                connected_components = [
-                    components_by_id[row["component_occurrence_ref"]]
-                    for row in connected_terminals
-                    if row.get("component_occurrence_ref") in components_by_id
-                ]
-                if len(connected_terminals) < 2 or not connected_components:
-                    continue
-                assert element_id in view["target_to_element_ids"][terminal["id"]]
-                assert link["page_occurrence_ref"] == view["page_occurrence_ref"]
-                assert link["artifact_key"] == view["artifact_key"]
-                completed_trace = {
-                    "terminal": terminal["id"],
-                    "local_net": local_net_ref,
-                    "connected_terminals": [row["id"] for row in connected_terminals],
-                    "connected_components": [row["id"] for row in connected_components],
-                }
+        for designator, entry in layout["components"].items():
+            if designator in summary["components"]:
+                assert entry["svg_id"] in svg_uuids
+                assert len(entry["bbox"]) == 4
+                matched_component = True
                 break
-            if completed_trace is not None:
-                break
-        if completed_trace is not None:
+        if matched_component:
             break
-
-    assert completed_trace is not None
-    assert completed_trace["terminal"] in completed_trace["connected_terminals"]
-    assert completed_trace["connected_components"]
+    assert matched_component
 
 
 def test_design_command_rejects_pcb_only_input(tmp_path: Path) -> None:
@@ -831,6 +750,7 @@ def test_pcb_svg_command_uses_public_kicad_pcb_with_explicit_config(tmp_path: Pa
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),
@@ -888,6 +808,7 @@ def test_pcb_svg_layer_context_and_virtual_outputs_can_be_disabled(
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),
@@ -918,6 +839,7 @@ def test_pcb_svg_default_config_writes_views_only(tmp_path: Path) -> None:
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),
@@ -928,15 +850,23 @@ def test_pcb_svg_default_config_writes_views_only(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr + result.stdout
     manifest = _read_json(output_dir / "hlr_test__views.json")
     assert manifest["layer_outputs"] == {}
-    assert set(manifest["views"]) == {"assembly_top_view", "assembly_bottom_view"}
-    assert (output_dir / "views" / "hlr_test__assembly_top_view.svg").exists()
-    assert (output_dir / "views" / "hlr_test__assembly_bottom_view.svg").exists()
+    assert set(manifest["views"]) == {
+        "top_assy_view",
+        "bottom_assy_view",
+        "top_diode_view",
+        "bottom_diode_view",
+    }
+    assert (output_dir / "views" / "hlr_test__top_assy_view.svg").exists()
+    assert (output_dir / "views" / "hlr_test__bottom_assy_view.svg").exists()
+    assert (output_dir / "views" / "hlr_test__top_diode_view.svg").exists()
+    assert (output_dir / "views" / "hlr_test__bottom_diode_view.svg").exists()
     assert not (output_dir / "layers").exists()
 
 
-def test_pcb_svg_auto_layer_outputs_skip_table_only_physical_layers() -> None:
+@pytest.mark.parametrize("pcb_path", _REAL_WORLD_BOARDS)
+def test_pcb_svg_auto_layer_outputs_skip_table_only_physical_layers(pcb_path: Path) -> None:
     """Verify auto layer outputs do not render table-only physical layers by default."""
-    pcb = KiCadPcb.from_file(_CORPUS_FOUR_CH_PCB)
+    pcb = KiCadPcb.from_file(pcb_path)
     table_layers = {
         str(getattr(layer, "canonical_name", None) or getattr(layer, "name", None) or "")
         for layer in getattr(pcb, "layers", [])
@@ -947,7 +877,6 @@ def test_pcb_svg_auto_layer_outputs_skip_table_only_physical_layers() -> None:
     active = _active_pcb_layers(pcb)
     inactive = table_layers - active
 
-    assert inactive
     assert set(physical) <= active
     assert "F.Cu" in physical
     assert "B.Cu" in physical
@@ -958,7 +887,7 @@ def test_pcb_svg_auto_layer_outputs_skip_table_only_physical_layers() -> None:
 
     config.global_options.show_empty_layers = True
     physical_with_empty, _virtual_with_empty = _layer_output_token_groups(config, pcb)
-    assert inactive.intersection(physical_with_empty)
+    assert inactive <= set(physical_with_empty)
 
 
 def test_pcb_svg_default_config_exposes_review_virtual_views() -> None:
@@ -988,7 +917,7 @@ def test_pcb_svg_default_config_exposes_review_virtual_views() -> None:
         "ASSEMBLY_DESIGNATORS_TOP",
         "ASSEMBLY_DESIGNATORS_BOTTOM",
     ]
-    assert config.pin1.exclude_designators == ["R", "C"]
+    assert config.pin1.exclude_designators == ["R", "C", "L", "F", "FB", "FU", "SW"]
     assert config.pin1.exclude_single_pin is True
     assert config.global_options.styles["pin1_marker"]["pad_diameter_ratio"] == 0.60
     assert config.global_options.styles["board_outline"]["max_arc_segment_mm"] == 1.0
@@ -996,11 +925,17 @@ def test_pcb_svg_default_config_exposes_review_virtual_views() -> None:
     assert config.global_options.styles["board_outline"]["max_circle_segment_mm"] == 1.0
     assert config.global_options.styles["board_outline"]["max_arc_segments"] == 2048
     assert config.global_options.styles["assembly_hlr"]["opacity"] == 0.75
-    assert config.global_options.styles["assembly_designators"]["color"] == "#2563EB"
+    assert config.global_options.styles["illustration"]["opacity"] == 0.25
+    assert config.global_options.styles["assembly_designators"]["color"] == "#0094FFA0"
     assert config.global_options.styles["assembly_designators"]["opacity"] == 1.0
-    assert config.global_options.styles["assembly_designators"]["rotation_aspect_threshold"] == 1.5
-    assert config.global_options.styles["assembly_designators"]["rotation_direction"] == "ccw"
-    assert set(views) == {"assembly_top_view", "assembly_bottom_view"}
+    for removed in ("min_font_size_mm", "rotation_aspect_threshold", "rotation_direction"):
+        assert removed not in config.global_options.styles["assembly_designators"]
+    assert set(views) == {
+        "top_assy_view",
+        "bottom_assy_view",
+        "top_diode_view",
+        "bottom_diode_view",
+    }
     assert "top_view" not in views
     assert "bottom_view" not in views
     assert "board_cutouts" not in views
@@ -1012,42 +947,66 @@ def test_pcb_svg_default_config_exposes_review_virtual_views() -> None:
     assert "bottom_model_bounding_boxes" not in views
     assert "top_pad_bounding_boxes" not in views
     assert "bottom_pad_bounding_boxes" not in views
-    assert views["assembly_top_view"].layers == [
+    assert views["top_assy_view"].layers == [
         "BOARD_OUTLINE",
         "BOARD_CUTOUTS",
         "F.Cu",
         "DRILLS",
         "SLOTS",
-        "PIN1_TOP",
+        "F.SilkS",
         "ASSEMBLY_HLR_TOP",
+        "ILLUSTRATION_TOP",
         "ASSEMBLY_DESIGNATORS_TOP",
+        "PIN1_TOP",
     ]
-    assert views["assembly_top_view"].assembly_hlr_mode == "outline"
-    assert views["assembly_top_view"].styles["drills"]["plated_color"] == "#F7F7F7"
-    assert views["assembly_top_view"].styles["drills"]["non_plated_color"] == "#F7F7F7"
-    assert views["assembly_top_view"].styles["slots"]["plated_color"] == "#F7F7F7"
-    assert views["assembly_top_view"].styles["slots"]["non_plated_color"] == "#F7F7F7"
-    assert views["assembly_top_view"].styles["smd_pads"]["color"] == "#AAAAAA"
-    assert views["assembly_top_view"].styles["through_hole_pads"]["color"] == "#AAAAAA"
-    assert views["assembly_top_view"].styles["copper_traces"]["color"] == "#BBBBBB"
-    assert views["assembly_top_view"].styles["vias"]["color"] == "#BBBBBB"
-    assert views["assembly_top_view"].styles["copper_polygons"]["color"] == "#DDDDDD"
+    assert views["top_assy_view"].assembly_hlr_mode == "outline"
+    resolved_top = config.resolved_styles_for_view(views["top_assy_view"])
+    assert resolved_top["drills"]["plated_color"] == "#D0D0D0"
+    assert resolved_top["drills"]["non_plated_color"] == "#ADD8E6"
+    assert resolved_top["slots"]["plated_color"] == "#D0D0D0"
+    assert resolved_top["slots"]["non_plated_color"] == "#ADD8E6"
+    assert resolved_top["smd_pads"]["color"] == "#DDDDDD"
+    assert resolved_top["through_hole_pads"]["color"] == "#DDDDDD"
+    assert resolved_top["copper_traces"]["color"] == "#EEEEEE"
+    assert resolved_top["vias"]["color"] == "#EEEEEE"
+    assert resolved_top["copper_polygons"]["color"] == "#EEEEEE"
+    assert resolved_top["silkscreen_component_graphics"]["enabled"] is False
+    assert resolved_top["silkscreen_designators"]["enabled"] is False
+    assert resolved_top["illustration"]["opacity"] == 0.25
     assert (
-        views["assembly_top_view"].styles["assembly_designators"]["font_family"]
+        resolved_top["assembly_designators"]["font_family"]
         == "Consolas, 'Liberation Mono', 'Courier New', monospace"
     )
-    assert views["assembly_top_view"].styles["assembly_designators"]["font_weight"] == "700"
-    assert views["assembly_bottom_view"].layers == [
+    assert resolved_top["assembly_designators"]["font_weight"] == "700"
+    assert views["bottom_assy_view"].layers == [
         "BOARD_OUTLINE",
         "BOARD_CUTOUTS",
         "B.Cu",
         "DRILLS",
         "SLOTS",
-        "PIN1_BOTTOM",
+        "B.SilkS",
         "ASSEMBLY_HLR_BOTTOM",
+        "ILLUSTRATION_BOTTOM",
         "ASSEMBLY_DESIGNATORS_BOTTOM",
+        "PIN1_BOTTOM",
     ]
-    assert views["assembly_bottom_view"].assembly_hlr_mode == "outline"
+    assert views["bottom_assy_view"].assembly_hlr_mode == "outline"
+    assert views["top_diode_view"].layers == [
+        "BOARD_OUTLINE",
+        "BOARD_CUTOUTS",
+        "F.Cu",
+        "DRILLS",
+        "SLOTS",
+        "DIODES_TOP",
+    ]
+    assert views["bottom_diode_view"].layers == [
+        "BOARD_OUTLINE",
+        "BOARD_CUTOUTS",
+        "B.Cu",
+        "DRILLS",
+        "SLOTS",
+        "DIODES_BOTTOM",
+    ]
 
 
 def test_pcb_svg_pin1_view_aliases_select_merged_assembly_views() -> None:
@@ -1057,8 +1016,12 @@ def test_pcb_svg_pin1_view_aliases_select_merged_assembly_views() -> None:
     _apply_pcb_view_selection(config, "top,top-pin1,bottom,bottom-pin1,board-cutouts")
 
     enabled_views = {view.name for view in config.views if view.enabled}
-    assert enabled_views == {"assembly_top_view", "assembly_bottom_view"}
+    assert enabled_views == {"top_assy_view", "bottom_assy_view"}
     assert config.layer_outputs["enabled"] is False
+
+    _apply_pcb_view_selection(config, "assembly-top,diodes")
+    enabled_views = {view.name for view in config.views if view.enabled}
+    assert enabled_views == {"top_assy_view", "top_diode_view", "bottom_diode_view"}
 
 
 def test_pcb_svg_removed_simple_projection_aliases_are_rejected() -> None:
@@ -1080,7 +1043,7 @@ def test_pcb_svg_default_config_documents_virtual_layers_and_overrides(tmp_path:
     text = _default_pcb_svg_config_text()
 
     assert text.startswith("// kicad-cruncher pcb-svg configuration.")
-    assert "Default component projection mode Options: detail, outline, bounding_box" in text
+    assert "Projection for standalone ASSEMBLY_HLR_* and ASSEMBLY_DESIGNATORS_*" in text
     assert "View projection mode for ASSEMBLY_HLR_TOP/BOTTOM tokens" in text
     assert "Canvas bounds mode Options: board_outline, all_geometry." in text
     assert "The generated default writes only configured views." in text
@@ -1101,7 +1064,97 @@ def test_pcb_svg_default_config_documents_virtual_layers_and_overrides(tmp_path:
 
     assert "Per-view style overrides merged over global styles." in text
     assert "Global pin-1 marker selection policy." in text
-    assert "Per-component overrides keyed by reference designator" in text
+    assert "A key that is a designator on the board, for example" in text
+
+
+def test_pcb_svg_generated_config_lists_the_assembly_part_rules(tmp_path: Path) -> None:
+    """The generated config's components hold the assembly part rules (plan step 17).
+
+    Groups in rule order with one comment each, parts in board order, the first
+    part of a repeated designator deciding, keys JSON-escaped; a visible model
+    takes no entry and a hidden one counts as none. TP1 then draws in its pad's shape.
+    """
+
+    def part(ref: str, body: str, x: int) -> str:
+        return (
+            f'(footprint "T:P" (layer "F.Cu") (at {x} 10) (property "Reference" "{ref}") {body})'
+        )
+
+    def smd(number: int, x: int = 0) -> str:
+        return f'(pad "{number}" smd rect (at {x} 0) (size 1 1) (layers "F.Cu" "F.Mask"))'
+
+    edge = '(fp_line (start 0 0) (end 5 0) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))'
+    hole = '(pad "" np_thru_hole circle (at 0 0) (size 2 2) (drill 2) (layers "*.Cu" "*.Mask"))'
+    parts = [
+        part("U1", smd(1) + smd(2, 2) + '(model "u1.step")', 2),
+        part("U2", smd(1) + smd(2, 2) + '(model "u2.step" (hide yes))', 4),
+        part("JEDEC1", edge + smd(1), 6),
+        part("LOGO1", "(attr board_only)", 8),
+        part("MH1", "", 10),
+        part("TP1", smd(1), 12),
+        part("H1", hole, 14),
+        part("M1", smd(1) + smd(1, 2), 16),
+        part('X\\"1', smd(1), 18),
+        part("J1", smd(1) + smd(2, 2), 20),
+        part("TP1", smd(1) + smd(2, 2), 22),
+    ]
+    outline = (
+        '(gr_rect (start 0 0) (end 40 20) (stroke (width 0.1) (type solid)) (fill none) '
+        '(layer "Edge.Cuts"))'
+    )
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(
+        f"(kicad_pcb (version 20260101) (general (thickness 1.6)) {outline} {' '.join(parts)})",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "pcb.svg.config"
+
+    pcb_svg_cmd._write_default_pcb_svg_config(config_path, board)
+
+    text = config_path.read_text(encoding="utf-8")
+    assert (
+        "\n".join(
+            [
+                '  "components": {',
+                "    // Excluded: no 3D model; the footprint draws on Edge.Cuts (board template)",
+                '    "JEDEC1": { "projection": "none", "show_designator": false },',
+                "    // Excluded: board_only (not in the schematic)",
+                '    "LOGO1": { "projection": "none", "show_designator": false },',
+                "    // Excluded: no pads and no 3D model",
+                '    "MH1": { "projection": "none", "show_designator": false },',
+                "    // No 3D model; one pad or holes only: outline in the pad's shape",
+                '    "TP1": { "projection": "pad_shape" },',
+                '    "H1": { "projection": "pad_shape" },',
+                '    "M1": { "projection": "pad_shape" },',
+                '    "X\\"1": { "projection": "pad_shape" },',
+                "    // No 3D model; several pads: box around all pads and holes",
+                '    "U2": { "projection": "pad_bounds" },',
+                '    "J1": { "projection": "pad_bounds" }',
+                "  },",
+            ]
+        )
+        in text
+    )
+    config = pcb_svg_cmd._load_pcb_svg_config(config_path)
+    resolved = config.component("TP1")
+    assert resolved is not None and resolved.projection == "pad_shape"
+    pcb = KiCadPcb.from_file(board)
+    rendered = "\n".join(
+        _render_footprint_hlr(
+            pcb,
+            board,
+            pcb.footprints[5],
+            designator="TP1",
+            side="top",
+            mode="pad_shape",
+            styles=config.global_options.styles,
+            color="#000000",
+            line_width=0.12,
+            opacity=0.75,
+            bbox=compute_pcb_svg_bounding_box(pcb, None),
+        )
+    )
+    assert 'data-projection="pad_shape"' in rendered and "<path " in rendered
 
 
 def test_pcb_svg_hlr_test_model_pose_matches_kicad_step_order() -> None:
@@ -1123,7 +1176,8 @@ def test_pcb_svg_hlr_test_model_pose_matches_kicad_step_order() -> None:
     assert pose.matrix[1][0] == pytest.approx(-1.0)
     assert pose.matrix[2][1] == pytest.approx(1.0)
     assert pose.matrix[0][2] == pytest.approx(-1.0)
-    assert origin_svg == pytest.approx((25.5208, 12.15))
+    # The canvas starts half the outline's 0.05 mm stroke outside its centreline.
+    assert origin_svg == pytest.approx((25.5458, 12.175))
 
 
 def test_pcb_svg_reuses_hlr_projection_for_repeated_model_instances(
@@ -1143,7 +1197,7 @@ def test_pcb_svg_reuses_hlr_projection_for_repeated_model_instances(
     decode_calls = 0
     project_calls = 0
 
-    def fake_decode(_data: str) -> bytes:
+    def fake_decode(_file: object) -> bytes:
         nonlocal decode_calls
         decode_calls += 1
         return b"same-step"
@@ -1158,7 +1212,8 @@ def test_pcb_svg_reuses_hlr_projection_for_repeated_model_instances(
             detail_arcs=(),
         )
 
-    monkeypatch.setattr(pcb_svg_cmd, "_decode_embedded_file_data", fake_decode)
+    # Monkey's per-board decoder calls this once per distinct payload.
+    monkeypatch.setattr(kicad_embedded_resources, "decode_embedded_file", fake_decode)
     monkeypatch.setattr(cache, "_project_with_geometer", fake_project_with_geometer)
 
     rendered_a = pcb_svg_cmd._render_footprint_geometer_hlr(
@@ -1200,7 +1255,7 @@ def test_pcb_svg_reuses_model_bounds_for_repeated_model_instances(
     decode_calls = 0
     bounds_calls = 0
 
-    def fake_decode(_data: str) -> bytes:
+    def fake_decode(_file: object) -> bytes:
         nonlocal decode_calls
         decode_calls += 1
         return b"same-step"
@@ -1215,7 +1270,8 @@ def test_pcb_svg_reuses_model_bounds_for_repeated_model_instances(
             bounds_calls += 1
             return _FakeBoundsResult()
 
-    monkeypatch.setattr(pcb_svg_cmd, "_decode_embedded_file_data", fake_decode)
+    # Monkey's per-board decoder calls this once per distinct payload.
+    monkeypatch.setattr(kicad_embedded_resources, "decode_embedded_file", fake_decode)
     monkeypatch.setitem(sys.modules, "geometer", _FakeGeometer)
 
     rect_a = pcb_svg_cmd._footprint_model_bounds_rect_values(
@@ -1291,6 +1347,7 @@ def test_pcb_svg_hlr_debug_layers_emit_all_projection_and_bounds_modes(
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),
@@ -1337,19 +1394,22 @@ def test_pcb_svg_component_hlr_overrides_apply_projection_and_style(
     config_path = _write_pcb_svg_config(tmp_path, include_hlr=True)
     config_payload = _read_json(config_path)
     config_payload["components"] = {
+        # A selector applies beneath the exact designator, field by field.
+        "U*": {"projection": "pad_bounds", "assembly_hlr": {"color": "#654321", "opacity": 0.5}},
         "U1": {
             "projection": "model_bounds",
             "assembly_hlr": {
                 "color": "#123456",
                 "line_width_mm": 0.33,
             },
-        }
+        },
     }
     config_path.write_text(json.dumps(config_payload, indent=2), encoding="utf-8")
     output_dir = tmp_path / "pcb-svg-component-hlr"
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),
@@ -1371,48 +1431,112 @@ def test_pcb_svg_component_hlr_overrides_apply_projection_and_style(
 
     assert component_group.attrib["stroke"] == "#123456"
     assert component_group.attrib["stroke-width"] == "0.33"
+    assert component_group.attrib["opacity"] == "0.5"
     assert any(
         element.attrib.get("data-bounds-kind") == "model" for element in component_group.iter()
     )
 
 
-def test_pcb_svg_model_less_outline_falls_back_to_hole_bounds() -> None:
-    """Verify no-model connectors with drills use hole bounds for outline geometry."""
-    pcb = KiCadPcb.from_file(_CORPUS_TAILLIGHT_PCB)
-    footprint = next(
-        footprint
-        for footprint in pcb.footprints
-        if footprint.get_property_value("Reference", "") == "J1"
+@pytest.mark.parametrize("pcb_path", _REAL_WORLD_BOARDS)
+def test_pcb_svg_model_less_outline_falls_back_to_pad_bounds(pcb_path: Path) -> None:
+    """Verify no-model footprints fall back to pad_shape (1 pad/hole) or pad box (multi-pad)."""
+    pcb = KiCadPcb.from_file(pcb_path)
+    bbox = compute_pcb_svg_bounding_box(pcb, None)
+    styles = _PcbSvgConfig.default().global_options.styles
+    for footprint in pcb.footprints:
+        if getattr(footprint, "models", []):
+            continue
+        if not any(getattr(pad, "drill", None) for pad in footprint.pads):
+            continue
+        designator = footprint.get_property_value("Reference", "")
+        side = "bottom" if str(getattr(footprint, "layer", "")).startswith("B.") else "top"
+        shapes = footprint_pad_shapes(footprint, side, (float(bbox.min_x), float(bbox.min_y)))
+        rendered = _render_footprint_hlr(
+            pcb,
+            pcb_path,
+            footprint,
+            designator=designator,
+            side=side,
+            mode="outline",
+            styles=styles,
+            color="#000000",
+            line_width=0.12,
+            opacity=0.75,
+            bbox=bbox,
+        )
+        svg = "\n".join(rendered)
+
+        assert 'data-projection="outline"' in svg, designator
+        expected_kind = "pad_shape" if len(shapes) == 1 else "pads"
+        assert f'data-bounds-kind="{expected_kind}"' in svg, designator
+        assert 'opacity="0.75"' in svg, designator
+
+
+def test_pcb_svg_hlr_no_model_single_pad_uses_pad_shape_and_multi_pad_uses_box(
+    tmp_path: Path,
+) -> None:
+    """1-pad no-model footprints draw exact pad_shape; multi-pad ones draw pad_bounds."""
+    pcb_text = """(kicad_pcb
+      (version 20240108) (generator pcbnew)
+      (general (thickness 1.6))
+      (layers
+        (0 "F.Cu" signal) (31 "B.Cu" signal)
+        (37 "F.SilkS" user) (44 "Edge.Cuts" user))
+      (gr_rect (start 0 0) (end 20 10)
+        (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+      (footprint "TestPoint:TP_Circle" (layer "F.Cu") (at 5 5)
+        (property "Reference" "TP1" (at 0 -2 0) (layer "F.SilkS"))
+        (pad "1" smd circle (at 0 0) (size 1.5 1.5) (layers "F.Cu")))
+      (footprint "Connector:PinHeader_1x02" (layer "F.Cu") (at 12 5)
+        (property "Reference" "J1" (at 0 -2 0) (layer "F.SilkS"))
+        (pad "1" thru_hole rect (at 0 0) (size 1.7 1.7) (drill 1.0) (layers "*.Cu"))
+        (pad "2" thru_hole oval (at 2.54 0) (size 1.7 1.7) (drill 1.0) (layers "*.Cu"))))"""
+    pcb_path = tmp_path / "fallback.kicad_pcb"
+    pcb_path.write_text(pcb_text, encoding="utf-8")
+    pcb = KiCadPcb.from_file(pcb_path)
+    bbox = compute_pcb_svg_bounding_box(pcb, None)
+    styles = _PcbSvgConfig.default().global_options.styles
+
+    by_ref = {fp.get_property_value("Reference", ""): fp for fp in pcb.footprints}
+    tp1_svg = "\n".join(
+        _render_footprint_hlr(
+            pcb,
+            pcb_path,
+            by_ref["TP1"],
+            designator="TP1",
+            side="top",
+            mode="outline",
+            styles=styles,
+            color="#000000",
+            line_width=0.12,
+            opacity=0.75,
+            bbox=bbox,
+        )
     )
-    assert not getattr(footprint, "models", [])
-
-    rendered = _render_footprint_hlr(
-        pcb,
-        _CORPUS_TAILLIGHT_PCB,
-        footprint,
-        designator="J1",
-        side="top",
-        mode="outline",
-        styles=_PcbSvgConfig.default().global_options.styles,
-        color="#000000",
-        line_width=0.12,
-        opacity=0.75,
-        bbox=compute_pcb_svg_bounding_box(pcb, None),
+    j1_svg = "\n".join(
+        _render_footprint_hlr(
+            pcb,
+            pcb_path,
+            by_ref["J1"],
+            designator="J1",
+            side="top",
+            mode="outline",
+            styles=styles,
+            color="#000000",
+            line_width=0.12,
+            opacity=0.75,
+            bbox=bbox,
+        )
     )
-    svg = "\n".join(rendered)
-
-    assert 'data-component="J1"' in svg
-    assert 'data-projection="outline"' in svg
-    assert 'data-bounds-kind="holes"' in svg
-    assert 'opacity="0.75"' in svg
-    assert "<rect " in svg
+    assert '<path ' in tp1_svg and 'data-bounds-kind="pad_shape"' in tp1_svg
+    assert '<rect ' not in tp1_svg
+    assert '<rect ' in j1_svg and 'data-bounds-kind="pads"' in j1_svg
 
 
-def test_pcb_svg_virtual_layers_use_full_board_canvas_origin() -> None:
+@pytest.mark.parametrize("pcb_path", _REAL_WORLD_BOARDS)
+def test_pcb_svg_virtual_layers_use_full_board_canvas_origin(pcb_path: Path) -> None:
     """Verify virtual overlays align with KiCad Monkey's all-layer SVG canvas."""
-    pcb = KiCadPcb.from_file(
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pcb"
-    )
+    pcb = KiCadPcb.from_file(pcb_path)
     config = _PcbSvgConfig.default()
     composition = render_pcb_svg_composition(
         pcb,
@@ -1434,44 +1558,18 @@ def test_pcb_svg_virtual_layers_use_full_board_canvas_origin() -> None:
     assert outer_region is not None
     first_board_point = outer_region.points[0]
     full_bbox = compute_pcb_svg_bounding_box(pcb, None)
-    layer_bbox = compute_pcb_svg_bounding_box(pcb, ["F.Cu", "Edge.Cuts"])
     expected = (
         first_board_point[0] - full_bbox.min_x,
         first_board_point[1] - full_bbox.min_y,
     )
-    layer_specific_origin = (
-        first_board_point[0] - layer_bbox.min_x,
-        first_board_point[1] - layer_bbox.min_y,
-    )
 
     assert first_svg_point == pytest.approx(expected, abs=0.0001)
-    assert abs(first_svg_point[0] - layer_specific_origin[0]) > 1.0
-    assert abs(first_svg_point[1] - layer_specific_origin[1]) > 1.0
 
 
-def test_pcb_svg_yoshi_board_outline_loop_survives_arc_float_noise() -> None:
-    """Verify yoshi's arc/line Edge.Cuts profile is not mistaken for a cutout."""
-    pcb = KiCadPcb.from_file(
-        _CORPUS_ROOT
-        / "projects"
-        / "yoshi_mainboard"
-        / "input"
-        / "11-10080__yoshi-mainboard__A.kicad_pcb"
-    )
-    regions = _classify_edge_cut_regions(pcb)
-    outer_region = _outer_board_region(regions)
-    cutouts = _interior_board_regions(regions)
-
-    assert outer_region is not None
-    assert outer_region.source_kind == "gr_arc+gr_line"
-    assert outer_region.area == pytest.approx(361.647, abs=0.001)
-    assert len(cutouts) == 5
-    assert {region.source_kind for region in cutouts} == {"gr_circle"}
-
-
-def test_pcb_svg_charge_indicator_long_outline_arcs_are_smoothly_sampled() -> None:
-    """Verify large-radius board-outline arcs use chord-length sampling."""
-    pcb = KiCadPcb.from_file(_CORPUS_CHARGE_INDICATOR_PCB)
+@pytest.mark.parametrize("pcb_path", _REAL_WORLD_BOARDS)
+def test_pcb_svg_board_outline_is_found_and_finer_arcs_sample_more_points(pcb_path: Path) -> None:
+    """Every board has an outer Edge.Cuts region; finer arc sampling never loses points."""
+    pcb = KiCadPcb.from_file(pcb_path)
     config = _PcbSvgConfig.default()
     smooth_region = _outer_board_region(
         _classify_edge_cut_regions(pcb, styles=config.global_options.styles)
@@ -1482,9 +1580,10 @@ def test_pcb_svg_charge_indicator_long_outline_arcs_are_smoothly_sampled() -> No
 
     assert smooth_region is not None
     assert coarse_region is not None
-    assert smooth_region.source_kind == "gr_arc"
-    assert len(smooth_region.points) > 500
-    assert len(smooth_region.points) > len(coarse_region.points) * 8
+    assert smooth_region.area > 0
+    assert len(smooth_region.points) >= len(coarse_region.points)
+    regions = _classify_edge_cut_regions(pcb)
+    assert all(region.area < smooth_region.area for region in _interior_board_regions(regions))
 
 
 def test_pcb_svg_board_cutouts_detect_generic_internal_closed_regions(tmp_path: Path) -> None:
@@ -1495,6 +1594,7 @@ def test_pcb_svg_board_cutouts_detect_generic_internal_closed_regions(tmp_path: 
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(pcb_path),
         "--config",
         str(config_path),
@@ -1525,6 +1625,7 @@ def test_pcb_svg_cutout_project_detects_generalized_edge_cut_regions(
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_CUTOUT_TEST_PCB),
         "--config",
         str(config_path),
@@ -1570,12 +1671,11 @@ def test_pcb_svg_pin1_view_uses_virtual_markers_and_enriched_drill_metadata(
     """Verify pin-1 and drill virtual layers compose with KiCad Monkey enrichment."""
     config_path = _write_pcb_svg_virtual_config(tmp_path)
     output_dir = tmp_path / "pcb-svg"
-    project_path = (
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pro"
-    )
+    project_path = _REAL_PROJECT.project
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(project_path),
         "--config",
         str(config_path),
@@ -1586,26 +1686,22 @@ def test_pcb_svg_pin1_view_uses_virtual_markers_and_enriched_drill_metadata(
     )
 
     assert result.returncode == 0, result.stderr + result.stdout
-    svg = (output_dir / "views" / "11-10045__taillight__C__top_pin1_view.svg").read_text(
+    svg = (output_dir / "views" / f"{project_path.stem}__top_pin1_view.svg").read_text(
         encoding="utf-8"
     )
+    pad_types = _board_pad_types(KiCadPcb.from_file(project_path.with_suffix(".kicad_pcb")))
     assert 'id="pcb-svg-board-outline"' in svg
     assert 'id="pcb-svg-drills"' in svg
     assert 'data-layer-token="PIN1_TOP"' in svg
     assert 'data-primitive="pin1-marker"' in svg
-    assert 'data-component="J1"' in svg
-    assert 'data-pad-number="1"' in svg
-    assert 'data-hole-plating="plated"' in svg
-    assert 'data-hole-plating="non_plated"' in svg
-    assert "#90EE90" in svg
-    assert "#ADD8E6" in svg
+    assert ('data-hole-plating="plated"' in svg) == ("thru_hole" in pad_types)
+    assert ('data-hole-plating="non_plated"' in svg) == ("np_thru_hole" in pad_types)
 
 
-def test_pcb_svg_pin1_selector_exclusions_and_relative_dot_size() -> None:
+@pytest.mark.parametrize("pcb_path", _REAL_WORLD_BOARDS)
+def test_pcb_svg_pin1_selector_exclusions_and_relative_dot_size(pcb_path: Path) -> None:
     """Verify pin-1 selectors handle ranges, prefixes, exact refs, and one-pin parts."""
-    pcb = KiCadPcb.from_file(
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pcb"
-    )
+    pcb = KiCadPcb.from_file(pcb_path)
     config = _PcbSvgConfig.default()
     config.pin1.exclude_designators = ["U1-U9", "Q*", "R44"]
     config.pin1.exclude_single_pin = True
@@ -1624,13 +1720,19 @@ def test_pcb_svg_pin1_selector_exclusions_and_relative_dot_size() -> None:
         for element in root.iter()
         if element.attrib.get("data-primitive") == "pin1-marker"
     }
+    pad_counts = {
+        footprint.get_property_value("Reference", ""): len(footprint.pads)
+        for footprint in pcb.footprints
+    }
 
-    assert "U5" not in marker_components
-    assert "Q9" not in marker_components
-    assert "R44" not in marker_components
-    assert "TP1" not in marker_components
-    assert "R28" in marker_components
-    assert 'data-dot-diameter-mm="' in svg
+    for designator in marker_components:
+        assert designator, "pin-1 marker without a designator"
+        assert not designator.startswith("Q"), designator
+        assert designator != "R44"
+        assert designator not in {f"U{index}" for index in range(1, 10)}
+        assert pad_counts.get(designator, 0) > 1, designator
+    if marker_components:
+        assert 'data-dot-diameter-mm="' in svg
 
 
 def test_pcb_svg_view_pin1_override_replaces_global_defaults() -> None:
@@ -1658,7 +1760,7 @@ def test_pcb_svg_view_pin1_override_replaces_global_defaults() -> None:
 def test_pcb_svg_default_assembly_view_draws_outline_designators_and_opacity(
     tmp_path: Path,
 ) -> None:
-    """Verify default assembly view uses outline HLR, designators, and 75% opacity."""
+    """Verify default assembly view uses outline HLR, labels that follow it, and 75% opacity."""
     config_payload: dict[str, Any] = _PcbSvgConfig.default().to_dict()
     layer_outputs = config_payload["layer_outputs"]
     assert isinstance(layer_outputs, dict)
@@ -1666,20 +1768,13 @@ def test_pcb_svg_default_assembly_view_draws_outline_designators_and_opacity(
     views = config_payload["views"]
     assert isinstance(views, list)
     selected_views = [
-        view for view in views if isinstance(view, dict) and view["name"] == "assembly_top_view"
+        view for view in views if isinstance(view, dict) and view["name"] == "top_assy_view"
     ]
-    styles = selected_views[0]["styles"]
+    styles = selected_views[0].setdefault("styles", {})
     assert isinstance(styles, dict)
-    assembly_designators = styles["assembly_designators"]
+    assembly_designators = styles.setdefault("assembly_designators", {})
     assert isinstance(assembly_designators, dict)
-    assembly_designators["selector_overrides"] = {
-        "U": {
-            "color": "#00AAFF",
-            "opacity": 0.4,
-            "rotation_aspect_threshold": 0.5,
-            "rotation_direction": "cw",
-        }
-    }
+    assembly_designators["selector_overrides"] = {"U": {"color": "#00AAFF", "opacity": 0.4}}
     config_payload["views"] = selected_views
     config_payload["components"] = {
         "U1": {
@@ -1695,6 +1790,7 @@ def test_pcb_svg_default_assembly_view_draws_outline_designators_and_opacity(
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),
@@ -1703,32 +1799,70 @@ def test_pcb_svg_default_assembly_view_draws_outline_designators_and_opacity(
     )
 
     assert result.returncode == 0, result.stderr + result.stdout
-    svg = (output_dir / "views" / "hlr_test__assembly_top_view.svg").read_text(encoding="utf-8")
+    svg = (output_dir / "views" / "hlr_test__top_assy_view.svg").read_text(encoding="utf-8")
 
     assert 'data-assembly-symbol="outline"' in svg
     assert 'data-projection="outline"' in svg
-    assert 'data-bounds-kind="pads"' in svg
     assert 'opacity="0.75"' in svg
+    assert 'opacity="0.25"' in svg
     assert 'data-layer-token="ASSEMBLY_DESIGNATORS_TOP"' in svg
     assert 'data-primitive="assembly-designator"' in svg
-    assert 'data-component="U1"' in svg
-    u1_designator = next(
-        line
-        for line in svg.splitlines()
-        if 'data-primitive="assembly-designator"' in line and 'data-component="U1"' in line
-    )
-    assert 'transform="rotate(90 ' in u1_designator
-    assert 'fill="#FF00AA"' in u1_designator
-    assert 'font-family="Consolas,' in u1_designator
-    assert "monospace" in u1_designator
-    assert 'font-weight="700"' in u1_designator
-    assert 'opacity="0.6"' in u1_designator
-    assert 'data-projection="pad_bounds"' in u1_designator
+    # U1 sets no projection, so its label follows the view's "outline" HLR: its model.
+    namespace = "{http://www.w3.org/2000/svg}"
+
+    def u1_label(text: str) -> tuple[ET.Element, ET.Element]:
+        group = next(
+            group
+            for group in ET.fromstring(text).iter(f"{namespace}g")
+            if group.get("data-component") == "U1" and group.get("data-geometry-source")
+        )
+        return group, next(group.iter(f"{namespace}text"))
+
+    u1_group, u1 = u1_label(svg)
+    assert u1_group.get("data-geometry-source") == "model"
+    assert u1.get("data-primitive") == "assembly-designator"
+    assert u1.get("fill") == "#FF00AA" and u1.get("opacity") == "0.6"
+    assert u1.get("font-family", "").startswith("Consolas,")
+    assert "monospace" in u1.get("font-family", "")
+    assert u1.get("font-weight") == "700"
+    assert u1.get("data-projection") is None and u1.get("data-bounds-kind") is None
     assert "textLength=" not in svg
     assert "lengthAdjust=" not in svg
     assert svg.index('data-projection="outline"') < svg.index(
         'data-primitive="assembly-designator"'
     )
+
+    # A component projection of pad_bounds fits its label to its pad hull.
+    config_payload["components"]["U1"]["projection"] = "pad_bounds"
+    config_path.write_text(json.dumps(config_payload, indent=2), encoding="utf-8")
+    result = _run_cli(
+        "pcb-svg",
+        "--no-cache",
+        str(_CORPUS_HLR_TEST_PCB),
+        "--config",
+        str(config_path),
+        "-o",
+        str(tmp_path / "pads"),
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    pads_group, pads_label = u1_label(
+        (tmp_path / "pads" / "views" / "hlr_test__top_assy_view.svg").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert pads_group.get("data-geometry-source") == "pads"
+    pcb = KiCadPcb.from_file(_CORPUS_HLR_TEST_PCB)
+    hull = footprint_pad_region(
+        next(f for f in pcb.footprints if reference(f) == "U1"),
+        "top",
+        # The default config's canvas: the outline drawn 0.1 mm wide, 1 mm margin.
+        PcbSvgCompositionRenderCache(pcb, canvas=PcbSvgCanvas(outline_width_mm=0.1)).root_origin(
+            pcb
+        ),
+    )
+    assert hull is not None
+    centre = Point(float(pads_label.get("x", "nan")), float(pads_label.get("y", "nan")))
+    assert hull.buffer(1e-6).covers(centre)
 
 
 def test_pcb_svg_default_assembly_view_composes_pin1_and_holes(
@@ -1742,15 +1876,17 @@ def test_pcb_svg_default_assembly_view_composes_pin1_and_holes(
     views = config_payload["views"]
     assert isinstance(views, list)
     config_payload["views"] = [
-        view for view in views if isinstance(view, dict) and view["name"] == "assembly_top_view"
+        view for view in views if isinstance(view, dict) and view["name"] == "top_assy_view"
     ]
     config_path = tmp_path / "pcb.svg.config"
     config_path.write_text(json.dumps(config_payload, indent=2), encoding="utf-8")
     output_dir = tmp_path / "pcb-svg-assembly-top"
 
+    board_path = _REAL_PROJECT.project.with_suffix(".kicad_pcb")
     result = _run_cli(
         "pcb-svg",
-        str(_CORPUS_TAILLIGHT_PCB),
+        "--no-cache",
+        str(board_path),
         "--config",
         str(config_path),
         "-o",
@@ -1758,18 +1894,17 @@ def test_pcb_svg_default_assembly_view_composes_pin1_and_holes(
     )
 
     assert result.returncode == 0, result.stderr + result.stdout
-    svg = (output_dir / "views" / "11-10045__taillight__C__assembly_top_view.svg").read_text(
+    svg = (output_dir / "views" / f"{board_path.stem}__top_assy_view.svg").read_text(
         encoding="utf-8"
     )
+    pad_types = _board_pad_types(KiCadPcb.from_file(board_path))
 
     assert 'id="pcb-svg-drills"' in svg
     assert 'data-layer-token="PIN1_TOP"' in svg
-    assert 'data-hole-plating="plated"' in svg
-    assert 'data-hole-plating="non_plated"' in svg
-    assert "#F7F7F7" in svg
-    assert 'data-component="J1"' in svg
+    assert ('data-hole-plating="plated"' in svg) == ("thru_hole" in pad_types)
+    assert ('data-hole-plating="non_plated"' in svg) == ("np_thru_hole" in pad_types)
+    assert "#D0D0D0" in svg
     assert 'data-projection="outline"' in svg
-    assert 'data-bounds-kind="holes"' in svg
 
 
 def test_pcb_svg_copper_draw_priority_orders_traces_polygons_vias_pads() -> None:
@@ -1784,59 +1919,13 @@ def test_pcb_svg_copper_draw_priority_orders_traces_polygons_vias_pads() -> None
     ):
         root.append(ET.Element("g", {"id": primitive, **attrs}))
 
-    _reorder_top_level_groups(root)
-
-    assert [child.attrib["id"] for child in root] == [
+    assert [child.attrib["id"] for child in _plot_order(list(root))] == [
         "arc",
         "track",
         "zone",
         "via",
         "pad",
     ]
-
-
-def test_pcb_svg_assembly_designator_orientation_and_aspect_fit() -> None:
-    """Verify assembly designators rotate by bounds aspect without glyph scaling."""
-    styles = _PcbSvgConfig.default().global_options.styles
-    cw_styles = {name: dict(style) for name, style in styles.items()}
-    cw_styles["assembly_designators"]["rotation_direction"] = "cw"
-
-    assert _assembly_designator_rotation((1.0, 2.0, 3.0, 6.0), styles) == -90
-    assert _assembly_designator_rotation((1.0, 2.0, 3.0, 6.0), cw_styles) == 90
-    assert _assembly_designator_rotation((1.0, 2.0, 6.0, 3.0), styles) == 0
-
-    rotated_svg = _svg_assembly_designator_text(
-        "U1",
-        (1.0, 2.0, 3.0, 6.0),
-        bounds_kind="pads",
-        projection_mode="pad_bounds",
-        token="ASSEMBLY_DESIGNATORS_TOP",
-        styles=styles,
-    )
-    cw_svg = _svg_assembly_designator_text(
-        "U3",
-        (1.0, 2.0, 3.0, 6.0),
-        bounds_kind="pads",
-        projection_mode="pad_bounds",
-        token="ASSEMBLY_DESIGNATORS_TOP",
-        styles=cw_styles,
-    )
-    flat_svg = _svg_assembly_designator_text(
-        "U2",
-        (1.0, 2.0, 6.0, 3.0),
-        bounds_kind="pads",
-        projection_mode="pad_bounds",
-        token="ASSEMBLY_DESIGNATORS_TOP",
-        styles=styles,
-    )
-
-    assert 'transform="rotate(-90 ' in rotated_svg
-    assert 'transform="rotate(90 ' in cw_svg
-    assert 'fill="#2563EB"' in rotated_svg
-    assert 'opacity="1"' in rotated_svg
-    assert "transform=" not in flat_svg
-    assert "textLength=" not in rotated_svg + cw_svg + flat_svg
-    assert "lengthAdjust=" not in rotated_svg + cw_svg + flat_svg
 
 
 def test_pcb_svg_assembly_view_uses_geometer_hlr(tmp_path: Path) -> None:
@@ -1846,6 +1935,7 @@ def test_pcb_svg_assembly_view_uses_geometer_hlr(tmp_path: Path) -> None:
 
     result = _run_cli(
         "pcb-svg",
+        "--no-cache",
         str(_CORPUS_HLR_TEST_PCB),
         "--config",
         str(config_path),

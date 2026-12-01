@@ -11,11 +11,4 @@ export interface SymbolLibraryEditRequestA0 {
   symbol_name: string;
   field: SymbolBooleanField;
   value: boolean;
-  max_source_bytes: string;
-  max_output_bytes: string;
-  max_depth: number;
-  max_symbols: number;
-  max_metadata_forms: number;
-  max_subsymbols: number;
-  max_pins: number;
 }

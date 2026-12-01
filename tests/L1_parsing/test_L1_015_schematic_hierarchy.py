@@ -9,9 +9,9 @@ Phase D Slice D-1. Locks the new ``KiCadSchematic`` hierarchy behaviors:
 2. ``walk_symbols()`` traverses the full hierarchy and yields the
    correct number of symbols across top + sub-sheets.
 3. ``walk_sheets()`` yields each sheet/child pair in declaration order.
-4. Loading a flat schematic (no sub-sheets) leaves
-   ``sub_schematics`` empty and ``walk_symbols`` equivalent to the
-   top-level symbols list.
+4. Loading a schematic whose only sub-sheet file is missing gives that
+   sheet an empty page, as KiCad does, and ``walk_symbols`` stays
+   equivalent to the top-level symbols list.
 5. Round-trip is unaffected — the new fields are runtime-only and
    never appear in ``to_text``.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from kicad_monkey import KiCadSchematic
+from kicad_monkey import KiCadDesign, KiCadSchematic
 from kicad_monkey.kicad_sch_sheet import SchSheet, SchSheetProperty
 from kicad_monkey.kicad_sch_symbol import SchSymbol
 from kicad_monkey.kicad_sym_property import SymProperty
@@ -158,7 +158,8 @@ class TestWalkSymbols:
 
     def test_flat_walk_equals_top_symbols(self, flat_sch: Path) -> None:
         sch = KiCadSchematic.from_file(flat_sch)
-        assert sch.sub_schematics == {}
+        # The missing sub-sheet is an empty page with no symbols.
+        assert all(child.placeholder for child in sch.sub_schematics.values())
         walked = [s for s, _, _ in sch.walk_symbols()]
         assert walked == sch.symbols
 
@@ -172,12 +173,14 @@ class TestWalkSheets:
         assert sheet.sheet_file == "pic_sockets.kicad_sch"
         assert child is sch.sub_schematics["pic_sockets.kicad_sch"]
 
-    def test_walk_sheets_empty_on_flat(self, flat_sch: Path) -> None:
+    def test_walk_sheets_yields_missing_sheet_as_empty_page(self, flat_sch: Path) -> None:
         sch = KiCadSchematic.from_file(flat_sch)
-        # Flat fixture's sheets either don't exist or can't be resolved
-        # (cli/variants is missing pic_sockets.kicad_sch). Either way,
-        # walk_sheets yields nothing because sub_schematics is empty.
-        assert list(sch.walk_sheets()) == []
+        # cli/variants is missing pic_sockets.kicad_sch. KiCad keeps the
+        # sheet and gives it an empty page, so walk_sheets yields it once.
+        pairs = list(sch.walk_sheets())
+        assert [sheet.sheet_file for sheet, _ in pairs] == ["pic_sockets.kicad_sch"]
+        assert pairs[0][1].placeholder
+        assert pairs[0][1].symbols == [] and pairs[0][1].sheets == []
 
 
 class TestHierarchyDoesNotAffectSerialization:
@@ -204,12 +207,140 @@ class TestHierarchyDoesNotAffectSerialization:
 
 
 class TestMissingSubSheetIsTolerated:
-    def test_dangling_sheetfile_skipped(self, flat_sch: Path) -> None:
+    def test_dangling_sheetfile_gets_an_empty_page(self, flat_sch: Path) -> None:
         """cli/variants/variants.kicad_sch declares pic_sockets.kicad_sch
-        but the file isn't shipped alongside it. Loading must succeed
-        with sub_schematics empty rather than raising."""
+        but the file isn't shipped alongside it. As KiCad does, loading
+        succeeds and the sheet gets an empty page, with an error on the sheet
+        symbol naming the file
+        (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:264-296)."""
         sch = KiCadSchematic.from_file(flat_sch)
-        # Parent loaded fine.
         assert sch.source_path is not None
-        # Dangling sheetfile reference left no entry in sub_schematics.
-        assert "pic_sockets.kicad_sch" not in sch.sub_schematics
+        child = sch.sub_schematics["pic_sockets.kicad_sch"]
+        assert child.placeholder
+        assert child.symbols == [] and child.sheets == []
+        reported = [row for row in sch.load_diagnostics if row.code == "sheet_file_missing"]
+        assert len(reported) == 1
+        assert reported[0].severity.value == "error"
+        assert reported[0].object_kind == "sheet"
+        assert "pic_sockets.kicad_sch" in reported[0].message
+
+
+def _sheet(file_name: str, uuid: str) -> str:
+    return (
+        f'(sheet (at 0 0) (size 10 10) (uuid "{uuid}")\n'
+        f'  (property "Sheetname" "{uuid}" (at 0 0 0))\n'
+        f'  (property "Sheetfile" "{file_name}" (at 0 0 0)))'
+    )
+
+
+def _page(*items: str) -> str:
+    return "(kicad_sch (version 20231120) (generator eeschema)\n" + "\n".join(items) + ")\n"
+
+
+class TestNeverStopLoading:
+    """Twin of the Rust index's never-stop hierarchy repairs."""
+
+    def test_unreadable_sheet_gets_an_empty_page_and_the_rest_loads(self, tmp_path: Path) -> None:
+        (tmp_path / "root.kicad_sch").write_text(
+            _page(_sheet("broken.kicad_sch", "broken-sheet"), _sheet("good.kicad_sch", "good-sheet")),
+            encoding="utf-8",
+        )
+        (tmp_path / "broken.kicad_sch").write_text("(kicad_sch (version 20231120", encoding="utf-8")
+        (tmp_path / "good.kicad_sch").write_text(
+            _page('(wire (pts (xy 0 0) (xy 10 0)) (uuid "good-wire"))'), encoding="utf-8"
+        )
+        sch = KiCadSchematic.from_file(tmp_path / "root.kicad_sch")
+        assert sch.sub_schematics["broken.kicad_sch"].placeholder
+        assert not sch.sub_schematics["good.kicad_sch"].placeholder
+        assert len(sch.sub_schematics["good.kicad_sch"].wires) == 1
+        reported = [(row.code, row.severity.value, row.object_uuid) for row in sch.load_diagnostics]
+        assert reported == [("sheet_file_unreadable", "error", "broken-sheet")]
+
+    def test_legacy_sheet_file_is_an_empty_page(self, tmp_path: Path) -> None:
+        """KiCad loads a sheet's file under whatever name the sheet gives; a
+        legacy ``.sch`` file the s-expression loader cannot read is an empty
+        page (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:264-283)."""
+        (tmp_path / "root.kicad_sch").write_text(
+            _page(_sheet("legacy.sch", "legacy")), encoding="utf-8"
+        )
+        (tmp_path / "legacy.sch").write_text(
+            "EESchema Schematic File Version 4\n$EndSCHEMATC\n", encoding="utf-8"
+        )
+        sch = KiCadSchematic.from_file(tmp_path / "root.kicad_sch")
+        assert sch.sub_schematics["legacy.sch"].placeholder
+        reported = [(row.code, row.severity.value, row.object_uuid) for row in sch.load_diagnostics]
+        assert reported == [("sheet_file_unreadable", "error", "legacy")]
+
+    def test_repeated_ancestor_is_left_out(self, tmp_path: Path) -> None:
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "root.kicad_sch").write_text(
+            _page(_sheet("sub/child.kicad_sch", "child")), encoding="utf-8"
+        )
+        (tmp_path / "sub" / "child.kicad_sch").write_text(
+            _page(_sheet("../root.kicad_sch", "root")), encoding="utf-8"
+        )
+        sch = KiCadSchematic.from_file(tmp_path / "root.kicad_sch")
+        child = sch.sub_schematics["sub/child.kicad_sch"]
+        # KiCad removes the recursive sheet; it gets no page
+        # (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:217-237).
+        assert child.removed_sheets == {0}
+        assert child.sub_schematics == {}
+        reported = [(row.code, row.severity.value, row.object_uuid) for row in child.load_diagnostics]
+        assert reported == [("sheet_recursion", "info", "root")]
+
+    def test_sheet_cycle_reached_from_two_entry_points_is_removed_once(
+        self, tmp_path: Path
+    ) -> None:
+        """Twin of the Rust
+        ``a_sheet_cycle_reached_from_two_entry_points_is_removed_from_its_file_once``:
+        R holds A and B, A uses B and B uses A. KiCad loads B's file once and
+        removes its recursive sheet there, so the pages are R, R/A, R/A/B and
+        R/B (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:217-262)."""
+        (tmp_path / "root.kicad_sch").write_text(
+            _page(_sheet("a.kicad_sch", "a"), _sheet("b.kicad_sch", "b")), encoding="utf-8"
+        )
+        (tmp_path / "a.kicad_sch").write_text(_page(_sheet("b.kicad_sch", "a-b")), encoding="utf-8")
+        (tmp_path / "b.kicad_sch").write_text(_page(_sheet("a.kicad_sch", "b-a")), encoding="utf-8")
+        design = KiCadDesign.from_file(tmp_path / "root.kicad_sch")
+        pages = [
+            (instance.sheet_path, Path(str(instance.source_path)).name)
+            for instance in design.schematic_instances()
+        ]
+        assert pages == [
+            ("/", "root.kicad_sch"),
+            ("/a/", "a.kicad_sch"),
+            ("/a/a-b/", "b.kicad_sch"),
+            ("/b/", "b.kicad_sch"),
+        ]
+        reported = [
+            (row.code, Path(row.source_path).name, row.object_uuid)
+            for row in design.schematic_diagnostics()
+        ]
+        assert reported == [("sheet_recursion", "b.kicad_sch", "b-a")]
+
+    def test_repeated_uuid_is_incremented(self, tmp_path: Path) -> None:
+        (tmp_path / "root.kicad_sch").write_text(
+            _page(
+                '(wire (pts (xy 0 0) (xy 10 0)) (uuid "00000000-0000-0000-0000-000000000001"))',
+                '(wire (pts (xy 0 5) (xy 10 5)) (uuid "00000000-0000-0000-0000-000000000001"))',
+            ),
+            encoding="utf-8",
+        )
+        sch = KiCadSchematic.from_file(tmp_path / "root.kicad_sch")
+        # KiCad increments a repeated UUID until it is unused
+        # (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp:118-128).
+        assert [wire.uuid for wire in sch.wires] == [
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002",
+        ]
+        reported = [(row.code, row.severity.value) for row in sch.load_diagnostics]
+        assert reported == [("uuid_repeated", "info")]
+
+    def test_unreadable_root_is_an_empty_page(self, tmp_path: Path) -> None:
+        root = tmp_path / "root.kicad_sch"
+        root.write_text("(not_a_schematic)", encoding="utf-8")
+        page = KiCadSchematic.load_page(root)
+        assert page.placeholder
+        assert page.symbols == [] and page.sheets == []
+        reported = [(row.code, row.severity.value) for row in page.load_diagnostics]
+        assert reported == [("sheet_file_unreadable", "error")]

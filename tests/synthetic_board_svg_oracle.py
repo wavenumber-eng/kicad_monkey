@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import subprocess
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, Tuple, cast
 
 from kicad_monkey.testing.corpus import get_kicad_pcb_foundation_dir
 
-from kicad_cli_resolver import kicad_cli_subprocess_env, resolve_kicad_cli
+from kicad_cli_resolver import kicad_cli_subprocess_env, resolve_kicad_cli, run_kicad_cli
 from svg.canonical_svg import semantic_metrics as canonical_semantic_metrics
 
 
@@ -337,11 +337,24 @@ def export_svg_with_kicad_cli(
     output_path: Path,
     timeout_s: int = 60,
 ) -> None:
-    """Export board SVG with kicad-cli using deterministic CLI options."""
+    """Export board SVG with kicad-cli using deterministic CLI options.
+
+    The board's folder (with any project file) is copied next to the output
+    first: kicad-cli may write sidecar files beside its input, and the corpus
+    is read-only.
+    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    staged_dir = output_path.parent / f".{output_path.stem}.input"
+    shutil.copytree(
+        board_path.parent,
+        staged_dir,
+        dirs_exist_ok=True,
+        ignore=shutil.ignore_patterns("*.kicad_prl", "*.lck"),
+    )
+    board_path = staged_dir / board_path.name
     layer_csv = ",".join(layers)
 
-    result = subprocess.run(
+    result = run_kicad_cli(
         [
             str(kicad_cli),
             "pcb",

@@ -80,6 +80,7 @@ import json
 from typing import Any, Iterable
 
 from .kicad_plotter_ir import KiCadPlotterDocument, KiCadPlotterOp
+from .kicad_recorder_loader import RECORDER_NON_DRAWING_KINDS
 from .kicad_recorder_stroked_text_fold import (
     STROKED_TEXT_FOLD_KIND,
     STROKED_TEXT_FOLD_MIN_POINTS,
@@ -120,20 +121,9 @@ MATCH_WINDOW_UNBOUNDED = 0
 # =============================================================================
 
 
-_RECORDER_STATE_KINDS: frozenset[str] = frozenset(
-    {
-        "SetColor",
-        "SetCurrentLineWidth",
-        "SetDash",
-        "SetViewport",
-        "SetPageSettings",
-        "StartPlot",
-        "EndPlot",
-        "StartBlock",
-        "EndBlock",
-        "PenTo",
-    }
-)
+# Recorder ops that draw nothing (PLOTTER state, lifecycle and metadata)
+# never enter the matched streams.
+_RECORDER_STATE_KINDS: frozenset[str] = RECORDER_NON_DRAWING_KINDS
 
 
 # Synthetic / stylistic kinds that are semantically equivalent for this

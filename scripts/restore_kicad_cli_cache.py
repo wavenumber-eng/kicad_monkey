@@ -7,7 +7,12 @@ The restored tree is written to:
 Run with:
 
     uv run --with boto3 python scripts/restore_kicad_cli_cache.py \
-        --short-hash b70f2b514aa2-irbbox
+        --short-hash <short_hash>
+
+Only manifest builds with r2_* fields can be restored. When the requested
+build, or every manifest build, has none, the script says so, names the
+manifest builds and how to stage them by hand, and exits with status 2
+without downloading anything.
 """
 
 from __future__ import annotations
@@ -53,11 +58,34 @@ class KicadCliCacheEntry:
     r2_sha256: str
 
 
+class NoR2CacheEntryError(RuntimeError):
+    """The manifest has no R2-backed build to restore (for this short hash)."""
+
+    def __init__(self, message: str, manifest_hashes: list[str]) -> None:
+        super().__init__(message)
+        self.manifest_hashes = manifest_hashes
+
+
+def no_r2_entry_message(error: NoR2CacheEntryError) -> str:
+    builds = ", ".join(error.manifest_hashes) or "none"
+    return (
+        f"{error}\n"
+        f"manifest builds: {builds}\n"
+        "Nothing was downloaded. Stage a manifest build by hand: copy its tree "
+        "to <cache-root>/<short_hash>/ and set KICAD_CLI_CACHE_ROOT to "
+        "<cache-root>, or point KICAD_CLI at its bin/kicad-cli.exe."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     load_dotenv(args.env_file)
 
-    entry = _select_cache_entry(args.manifest, args.short_hash)
+    try:
+        entry = _select_cache_entry(args.manifest, args.short_hash)
+    except NoR2CacheEntryError as error:
+        print(no_r2_entry_message(error), file=sys.stderr)
+        return 2
     config = config_from_env(default_bucket=entry.r2_bucket)
     target_dir = _target_dir(args, entry)
 
@@ -258,6 +286,11 @@ def _select_cache_entry(
     if not isinstance(versions, list):
         raise RuntimeError(f"manifest has no [[versions]] entries: {manifest_path}")
 
+    manifest_hashes = [
+        str(raw_entry.get("short_hash"))
+        for raw_entry in versions
+        if isinstance(raw_entry, dict) and raw_entry.get("short_hash")
+    ]
     candidates: list[dict[str, Any]] = []
     for raw_entry in versions:
         if not isinstance(raw_entry, dict):
@@ -272,9 +305,12 @@ def _select_cache_entry(
 
     if not candidates:
         if short_hash is None:
-            raise RuntimeError("manifest has no R2-backed kicad-cli versions")
-        raise RuntimeError(
-            f"manifest has no R2-backed version with short_hash={short_hash!r}"
+            raise NoR2CacheEntryError(
+                "manifest has no R2-backed kicad-cli versions", manifest_hashes
+            )
+        raise NoR2CacheEntryError(
+            f"manifest has no R2-backed version with short_hash={short_hash!r}",
+            manifest_hashes,
         )
 
     raw = candidates[-1]

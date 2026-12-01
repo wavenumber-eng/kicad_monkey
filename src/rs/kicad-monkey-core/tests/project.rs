@@ -1,4 +1,5 @@
-use kicad_monkey_core::{ProjectDocument, ProjectErrorKind, ProjectLimits, ProjectView};
+use kicad_monkey_core::project::PROJECT_MAX_JSON_DEPTH;
+use kicad_monkey_core::{ProjectDocument, ProjectErrorKind, ProjectView};
 use serde_json::json;
 use std::io::{Cursor, Write};
 
@@ -89,8 +90,7 @@ const PROJECT: &str = r##"{
 
 #[test]
 fn typed_project_fields_cover_compiler_and_board_settings() {
-    let document =
-        ProjectDocument::parse(PROJECT.to_owned(), ProjectLimits::default()).expect("project");
+    let document = ProjectDocument::parse(PROJECT.to_owned()).expect("project");
     let view = document.view();
     assert_project_metadata(view);
     assert_net_settings(view);
@@ -102,7 +102,6 @@ fn project_bus_aliases_match_kicad_normalization_and_monkey_collision_policy() {
     let document = ProjectDocument::parse(
         r#"{"schematic":{"bus_aliases":{" CTRL ":[" A ","",12," A "],"EMPTY":["   "],"CTRL":["B","B"],"IGNORED":"not-an-array","   ":["X"]}}}"#
             .to_owned(),
-        ProjectLimits::default(),
     )
     .expect("project");
     assert_eq!(
@@ -121,85 +120,41 @@ fn project_bus_aliases_match_kicad_normalization_and_monkey_collision_policy() {
 }
 
 #[test]
-fn project_bus_alias_limits_accept_exact_and_reject_one_under() {
+fn project_bus_aliases_have_no_count_or_string_ceilings() {
     let source = r#"{"schematic":{"bus_aliases":{"A":["B","C"],"D":["E"]}}}"#;
-    let exact = ProjectLimits {
-        max_bus_aliases: 2,
-        max_bus_alias_members: 3,
-        max_typed_string_bytes: 5,
-        ..ProjectLimits::default()
-    };
-    assert_eq!(
-        ProjectDocument::parse(source.to_owned(), exact)
-            .expect("source")
-            .view()
-            .bus_aliases()
-            .expect("exact aliases")
-            .len(),
-        2
-    );
-    for limits in [
-        ProjectLimits {
-            max_bus_aliases: 1,
-            ..exact
-        },
-        ProjectLimits {
-            max_bus_alias_members: 2,
-            ..exact
-        },
-        ProjectLimits {
-            max_typed_string_bytes: 4,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            ProjectDocument::parse(source.to_owned(), limits)
-                .expect("source")
-                .view()
-                .bus_aliases()
-                .expect_err("one under")
-                .kind,
-            ProjectErrorKind::ResourceLimit
-        );
-    }
+    let aliases = ProjectDocument::parse(source.to_owned())
+        .expect("source")
+        .view()
+        .bus_aliases()
+        .expect("aliases");
+    assert_eq!(aliases.len(), 2);
+    assert_eq!(aliases[0].members, ["B", "C"]);
 }
 
 #[test]
-fn project_bus_alias_mutations_validate_limits_before_commit() {
-    let limits = ProjectLimits {
-        max_bus_aliases: 1,
-        max_bus_alias_members: 2,
-        max_typed_string_bytes: 3,
-        ..ProjectLimits::default()
-    };
-    let mut document =
-        ProjectDocument::parse(r#"{"schematic":{}}"#.to_owned(), limits).expect("project");
-
+fn project_bus_alias_mutations_commit_and_reparse() {
+    let mut document = ProjectDocument::parse(r#"{"schematic":{}}"#.to_owned()).expect("project");
     assert!(
         document
-            .set_path("schematic.bus_aliases", json!({"A": ["B", "C"]}))
-            .expect("exact alias limits")
+            .set_path(
+                "schematic.bus_aliases",
+                json!({"AA": ["B", "C", "D"], "E": []})
+            )
+            .expect("alias mutation")
     );
     assert_eq!(
         document.view().bus_aliases().expect("aliases"),
-        [kicad_monkey_core::ProjectBusAlias {
-            name: "A".to_owned(),
-            members: vec!["B".to_owned(), "C".to_owned()],
-        }]
+        [
+            kicad_monkey_core::ProjectBusAlias {
+                name: "AA".to_owned(),
+                members: vec!["B".to_owned(), "C".to_owned(), "D".to_owned()],
+            },
+            kicad_monkey_core::ProjectBusAlias {
+                name: "E".to_owned(),
+                members: Vec::new(),
+            },
+        ]
     );
-    let accepted_source = document.source().to_owned();
-
-    for value in [
-        json!({"A": ["B", "C"], "D": []}),
-        json!({"A": ["B", "C", "D"]}),
-        json!({"AA": ["B", "C"]}),
-    ] {
-        let error = document
-            .set_path("schematic.bus_aliases", value)
-            .expect_err("one-over mutation");
-        assert_eq!(error.kind, ProjectErrorKind::ResourceLimit);
-        assert_eq!(document.source(), accepted_source);
-    }
 }
 
 #[test]
@@ -210,7 +165,7 @@ fn missing_or_wrong_shaped_project_bus_aliases_are_ignored() {
         r#"{"schematic":{"bus_aliases":[]}}"#,
         r#"{"schematic":{"bus_aliases":{"A":null}}}"#,
     ] {
-        let aliases = ProjectDocument::parse(source.to_owned(), ProjectLimits::default())
+        let aliases = ProjectDocument::parse(source.to_owned())
             .expect("project")
             .view()
             .bus_aliases()
@@ -224,7 +179,6 @@ fn schematic_drawing_settings_convert_mils_and_enforce_the_plot_pen_floor() {
     let project = ProjectDocument::parse(
         r#"{"schematic":{"drawing":{"text_offset_ratio":0.08,"default_line_thickness":10.0}}}"#
             .to_owned(),
-        ProjectLimits::default(),
     )
     .expect("project");
     let settings = project.view().schematic_drawing_settings();
@@ -233,7 +187,6 @@ fn schematic_drawing_settings_convert_mils_and_enforce_the_plot_pen_floor() {
 
     let project = ProjectDocument::parse(
         r#"{"schematic":{"drawing":{"default_line_thickness":0.0}}}"#.to_owned(),
-        ProjectLimits::default(),
     )
     .expect("project");
     assert_eq!(
@@ -287,40 +240,19 @@ fn assert_board_settings(view: ProjectView<'_>) {
 
 #[test]
 fn exact_and_canonical_writes_are_stable_and_ordered() {
-    let document =
-        ProjectDocument::from_reader(Cursor::new(PROJECT.as_bytes()), ProjectLimits::default())
-            .expect("project");
+    let document = ProjectDocument::from_reader(Cursor::new(PROJECT.as_bytes())).expect("project");
     let mut output = Vec::new();
     document.write_to(&mut output).expect("exact write");
     assert_eq!(output, PROJECT.as_bytes());
     assert_eq!(document.canonical_text().expect("canonical"), PROJECT);
-    let reparsed = ProjectDocument::parse(
-        document.canonical_text().expect("canonical"),
-        ProjectLimits::default(),
-    )
-    .expect("reparse");
+    let reparsed =
+        ProjectDocument::parse(document.canonical_text().expect("canonical")).expect("reparse");
     assert_eq!(reparsed.canonical_text().expect("second"), PROJECT);
 }
 
 #[test]
-fn exact_promoted_collection_limits_are_accepted() {
-    let document = ProjectDocument::parse(
-        PROJECT.to_owned(),
-        ProjectLimits {
-            max_source_bytes: PROJECT.len(),
-            max_output_bytes: PROJECT.len(),
-            max_text_variables: 2,
-            max_variants: 2,
-            max_net_classes: 1,
-            max_netclass_assignments: 1,
-            max_netclass_assignment_references: 1,
-            max_netclass_patterns: 1,
-            max_net_colors: 1,
-            max_diff_pair_dimensions: 1,
-            ..ProjectLimits::default()
-        },
-    )
-    .expect("exact limits");
+fn promoted_collections_read_without_ceilings() {
+    let document = ProjectDocument::parse(PROJECT.to_owned()).expect("project");
     assert_eq!(
         document.view().text_variables().expect("variables").len(),
         2
@@ -349,7 +281,6 @@ fn exact_promoted_collection_limits_are_accepted() {
 fn null_variant_description_matches_python_none() {
     let document = ProjectDocument::parse(
         r#"{"schematic":{"variants":[{"name":"Null","description":null}]}}"#.to_owned(),
-        ProjectLimits::default(),
     )
     .expect("project");
     assert_eq!(
@@ -365,7 +296,6 @@ fn null_variant_description_matches_python_none() {
 fn removed_null_variant_description_matches_python_none() {
     let mut document = ProjectDocument::parse(
         r#"{"schematic":{"variants":[{"name":"Null","description":null}]}}"#.to_owned(),
-        ProjectLimits::default(),
     )
     .expect("project");
     assert_eq!(
@@ -378,109 +308,51 @@ fn removed_null_variant_description_matches_python_none() {
 }
 
 #[test]
-fn json_node_and_depth_preflight_accept_exact_and_reject_one_over() {
-    let dense = r#"{"values":[0,1,{"x":"y"}]}"#;
-    ProjectDocument::parse(
-        dense.to_owned(),
-        ProjectLimits {
-            max_json_nodes: 6,
-            max_json_depth: 3,
-            ..ProjectLimits::default()
-        },
-    )
-    .expect("exact dense and nested limits");
-
-    for limits in [
-        ProjectLimits {
-            max_json_nodes: 5,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_json_depth: 2,
-            ..ProjectLimits::default()
-        },
-    ] {
-        assert_eq!(
-            ProjectDocument::parse(dense.to_owned(), limits)
-                .expect_err("one over")
-                .kind,
-            ProjectErrorKind::ResourceLimit
-        );
-    }
+fn dense_project_json_has_no_node_ceiling() {
+    let values = (0..100_000)
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(r#"{{"values":[{values}]}}"#);
+    ProjectDocument::parse(source).expect("dense JSON");
 }
 
+/// serde_json builds, clones, serializes and drops `Value` recursively, so
+/// nesting keeps one stack-safety bound, `PROJECT_MAX_JSON_DEPTH`.
 #[test]
-fn configurable_json_depth_governs_valid_input_beyond_serde_default() {
-    const DEPTH: usize = 160;
-    let source = format!("{}0{}", "{\"value\":".repeat(DEPTH), "}".repeat(DEPTH));
-    ProjectDocument::parse(
-        source.clone(),
-        ProjectLimits {
-            max_json_depth: DEPTH,
-            ..ProjectLimits::default()
-        },
-    )
-    .expect("valid JSON above Serde's former implicit ceiling");
+fn json_nesting_has_only_the_stack_safety_bound() {
+    let nested = |depth: usize| format!("{}0{}", "{\"value\":".repeat(depth), "}".repeat(depth));
+    ProjectDocument::parse(nested(PROJECT_MAX_JSON_DEPTH))
+        .expect("valid JSON above Serde's implicit ceiling, at the bound");
     assert_eq!(
-        ProjectDocument::parse(
-            source,
-            ProjectLimits {
-                max_json_depth: DEPTH - 1,
-                ..ProjectLimits::default()
-            },
-        )
-        .expect_err("one over caller depth")
-        .kind,
+        ProjectDocument::parse(nested(PROJECT_MAX_JSON_DEPTH + 1))
+            .expect_err("one over the stack-safety bound")
+            .kind,
         ProjectErrorKind::ResourceLimit
     );
 }
 
 #[test]
-fn netclass_assignment_and_reference_limits_are_independent() {
-    let source = r#"{"net_settings":{"netclass_assignments":{"A":["One","Two"],"B":[]}}}"#;
-    let exact = ProjectLimits {
-        max_netclass_assignments: 2,
-        max_netclass_assignment_references: 2,
-        ..ProjectLimits::default()
-    };
+fn netclass_assignments_keep_references_and_drop_empty_names() {
+    let source = r#"{"net_settings":{"netclass_assignments":{"A":["One","","Two"],"B":[]}}}"#;
+    let assignments = ProjectDocument::parse(source.to_owned())
+        .expect("source")
+        .view()
+        .net_settings()
+        .expect("settings")
+        .assignments;
     assert_eq!(
-        ProjectDocument::parse(source.to_owned(), exact)
-            .expect("exact")
-            .view()
-            .net_settings()
-            .expect("settings")
-            .assignments
-            .len(),
-        2
+        assignments,
+        [
+            ("A".to_owned(), vec!["One".to_owned(), "Two".to_owned()]),
+            ("B".to_owned(), Vec::new()),
+        ]
     );
-    for limits in [
-        ProjectLimits {
-            max_netclass_assignments: 1,
-            max_netclass_assignment_references: 2,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_netclass_assignments: 2,
-            max_netclass_assignment_references: 1,
-            ..ProjectLimits::default()
-        },
-    ] {
-        assert_eq!(
-            ProjectDocument::parse(source.to_owned(), limits)
-                .expect("source")
-                .view()
-                .net_settings()
-                .expect_err("one over")
-                .kind,
-            ProjectErrorKind::ResourceLimit
-        );
-    }
 }
 
 #[test]
 fn text_variable_variant_and_path_mutations_reparse_and_stabilize() {
-    let mut document =
-        ProjectDocument::parse(PROJECT.to_owned(), ProjectLimits::default()).expect("project");
+    let mut document = ProjectDocument::parse(PROJECT.to_owned()).expect("project");
     mutate_variables(&mut document);
     mutate_variants(&mut document);
     assert!(document.set_path("meta.marker", json!(42)).expect("path"));
@@ -498,7 +370,7 @@ fn text_variable_variant_and_path_mutations_reparse_and_stabilize() {
     let stable = document.canonical_text().expect("canonical");
     assert_eq!(stable, document.source());
     assert_eq!(
-        ProjectDocument::parse(stable.clone(), ProjectLimits::default())
+        ProjectDocument::parse(stable.clone())
             .expect("reparse")
             .canonical_text()
             .expect("second"),
@@ -533,8 +405,7 @@ fn mutate_variants(document: &mut ProjectDocument) {
 
 #[test]
 fn mutations_reject_conflicts_and_leave_source_unchanged() {
-    let mut document =
-        ProjectDocument::parse(PROJECT.to_owned(), ProjectLimits::default()).expect("project");
+    let mut document = ProjectDocument::parse(PROJECT.to_owned()).expect("project");
     for error in [
         document.add_variant("", None).expect_err("empty").kind,
         document
@@ -560,121 +431,89 @@ fn mutations_reject_conflicts_and_leave_source_unchanged() {
 }
 
 #[test]
-fn source_output_and_typed_collection_limits_fail_closed() {
-    assert_eq!(
-        ProjectDocument::from_reader(
-            Cursor::new(PROJECT.as_bytes()),
-            ProjectLimits {
-                max_source_bytes: PROJECT.len() - 1,
-                ..ProjectLimits::default()
-            },
-        )
-        .expect_err("source")
-        .kind,
-        ProjectErrorKind::ResourceLimit
-    );
+fn reader_writer_and_mutations_have_no_size_ceilings() {
+    let mut document =
+        ProjectDocument::from_reader(Cursor::new(PROJECT.as_bytes())).expect("reader");
     let mut output = Vec::new();
-    let mut limited = ProjectDocument::parse(
-        PROJECT.to_owned(),
-        ProjectLimits {
-            max_output_bytes: PROJECT.len() - 1,
-            ..ProjectLimits::default()
-        },
-    )
-    .expect("read");
-    assert_eq!(
-        limited.write_to(&mut output).expect_err("output").kind,
-        ProjectErrorKind::ResourceLimit
+    document.write_to(&mut output).expect("write");
+    assert_eq!(output, PROJECT.as_bytes());
+    let long = "x".repeat(1024 * 1024);
+    assert!(
+        document
+            .set_text_variable("X", &long)
+            .expect("long text variable")
     );
-    assert!(output.is_empty());
     assert_eq!(
-        limited
-            .set_text_variable("X", "Y")
-            .expect_err("mutation output")
-            .kind,
-        ProjectErrorKind::ResourceLimit
+        document
+            .view()
+            .text_variables()
+            .expect("variables")
+            .iter()
+            .find(|(name, _)| name == "X")
+            .map(|(_, value)| value.len()),
+        Some(long.len())
     );
-    assert_eq!(limited.source(), PROJECT);
-
-    let limits = [
-        ProjectLimits {
-            max_text_variables: 1,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_variants: 1,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_net_classes: 0,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_netclass_assignments: 0,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_netclass_assignment_references: 0,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_netclass_patterns: 0,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_net_colors: 0,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_diff_pair_dimensions: 0,
-            ..ProjectLimits::default()
-        },
-        ProjectLimits {
-            max_typed_string_bytes: 1,
-            ..ProjectLimits::default()
-        },
-    ];
-    for (index, limits) in limits.into_iter().enumerate() {
-        let document = ProjectDocument::parse(PROJECT.to_owned(), limits).expect("source");
-        let result = match index {
-            0 => document.view().text_variables().map(|_| ()),
-            1 | 8 => document.view().variants().map(|_| ()),
-            2..=6 => document.view().net_settings().map(|_| ()),
-            _ => document.view().board_design_settings().map(|_| ()),
-        };
-        assert_eq!(
-            result.expect_err("typed limit").kind,
-            ProjectErrorKind::ResourceLimit
-        );
-    }
 }
 
 #[test]
 fn invalid_input_and_io_failures_are_structured() {
     assert_eq!(
-        ProjectDocument::from_reader(Cursor::new([0xff]), ProjectLimits::default())
+        ProjectDocument::from_reader(Cursor::new([0xff]))
             .expect_err("UTF-8")
             .kind,
         ProjectErrorKind::InvalidUtf8
     );
     assert_eq!(
-        ProjectDocument::parse("{".to_owned(), ProjectLimits::default())
+        ProjectDocument::parse("{".to_owned())
             .expect_err("JSON")
             .kind,
         ProjectErrorKind::InvalidJson
     );
     assert_eq!(
-        ProjectDocument::parse("[]".to_owned(), ProjectLimits::default())
+        ProjectDocument::parse("[]".to_owned())
             .expect_err("root")
             .kind,
         ProjectErrorKind::RootNotObject
     );
-    let document =
-        ProjectDocument::parse(PROJECT.to_owned(), ProjectLimits::default()).expect("project");
+    let document = ProjectDocument::parse(PROJECT.to_owned()).expect("project");
     assert_eq!(
         document.write_to(FailingWriter).expect_err("I/O").kind,
         ProjectErrorKind::Io
     );
+}
+
+/// Twin of Python's `test_root_sheet_name_follows_kicad_10_0_8`: the root
+/// sheet's name as KiCad 10.0.8 loads it (common/project/project_file.cpp:
+/// 692-755, eeschema/eeschema_helpers.cpp:140-196).
+#[test]
+fn root_sheet_name_follows_kicad_10_0_8() {
+    let name = |sheets: serde_json::Value, root: &str, files: &[&str]| {
+        let source = json!({"schematic": {"top_level_sheets": sheets}}).to_string();
+        let document = ProjectDocument::parse(source).expect("project");
+        document
+            .view()
+            .root_sheet_name("demo", root, |file| files.contains(&file))
+    };
+    let present = ["demo.kicad_sch", "other.kicad_sch"];
+    // No entries: KiCad adds one named for the project.
+    assert_eq!(name(json!([]), "demo.kicad_sch", &present), "demo");
+    assert_eq!(name(json!([]), "other.kicad_sch", &present), "Root");
+    // The entry for the loaded file names it; an empty name is "Root".
+    let named = json!([{"filename": "./demo.kicad_sch", "name": "Main", "uuid": "u"}]);
+    assert_eq!(name(named, "demo.kicad_sch", &present), "Main");
+    let unnamed = json!([{"filename": "demo.kicad_sch", "name": ""}]);
+    assert_eq!(name(unnamed, "demo.kicad_sch", &present), "Root");
+    // An entry for a missing file is pointed at the project's own file.
+    let stale = json!([{"filename": "template.kicad_sch", "name": "Template"}]);
+    assert_eq!(name(stale, "demo.kicad_sch", &present), "demo");
+    // Several top-level sheets keep their names, empty or not.
+    let several = json!([
+        {"filename": "demo.kicad_sch", "name": ""},
+        {"filename": "other.kicad_sch", "name": "Other"}
+    ]);
+    assert_eq!(name(several.clone(), "demo.kicad_sch", &present), "");
+    assert_eq!(name(several, "other.kicad_sch", &present), "Other");
+    assert_eq!(kicad_monkey_core::project::ROOT_SHEET_DEFAULT_NAME, "Root");
 }
 
 struct FailingWriter;

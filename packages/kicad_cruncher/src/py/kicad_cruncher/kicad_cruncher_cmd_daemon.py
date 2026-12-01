@@ -54,9 +54,11 @@ def run_daemon(
 ) -> int:
     """Start the local daemon after validating startup policy."""
     if not daemon_host_allowed(host, allow_remote=allow_remote_host):
-        print(
-            "Refusing remote daemon host. Use --allow-remote-host for an explicit remote bind.",
-            file=sys.stderr,
+        from kicad_cruncher._cruncher_console import CruncherUI
+
+        CruncherUI().step_err(
+            "Refusing remote daemon host.",
+            "Use --allow-remote-host for an explicit remote bind.",
         )
         return 2
 

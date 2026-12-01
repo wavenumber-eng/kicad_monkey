@@ -75,16 +75,4 @@ fn title_block_limits_fail_before_unbounded_collection_growth() {
     .title_block()
     .expect_err("comment limit");
     assert_eq!(error.kind, ErrorKind::ResourceLimit);
-
-    let error = PcbView::parse(
-        METADATA,
-        PcbLimits {
-            max_title_block_children: 1,
-            ..PcbLimits::default()
-        },
-    )
-    .expect("board")
-    .title_block()
-    .expect_err("child limit");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
 }

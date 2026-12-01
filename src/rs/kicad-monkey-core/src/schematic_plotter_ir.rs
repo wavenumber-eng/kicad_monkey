@@ -7,10 +7,12 @@
 
 mod annotation_render;
 mod graphic_render;
-mod image_decode;
+pub(crate) mod image_decode;
+pub(crate) mod owned;
 mod sheet_render;
 mod symbol_render;
 mod table_render;
+mod text_metrics;
 mod worksheet_render;
 
 use crate::plotter_ir::{ensure_javascript_safe_integer, mm_to_nm};
@@ -19,8 +21,9 @@ use crate::plotter_types::{
     PlotterCircle, PlotterFill, PlotterImage, PlotterLineStyle, PlotterOperation, PlotterPoly,
     PlotterText, ThickSegment,
 };
-use crate::sexpr::{Error, ErrorKind, ErrorPhase, Limits, Position, Sexp, parse_with_limits};
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::schematic_diagnostics::{KiCadDiagnostic, KiCadDiagnosticCode};
+use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, Sexp, parse};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -34,7 +37,7 @@ use worksheet_render::drawing_sheet_operations;
 const DEFAULT_VERSION: i64 = 20_260_306;
 const DEFAULT_GENERATOR: &str = "eeschema";
 const DEFAULT_GENERATOR_VERSION: &str = "10.0";
-pub(super) const DEFAULT_KICAD_VERSION_TEXT: &str = "KiCad E.D.A. 10.0.0-912-gf11d3da677-dirty";
+pub(super) const DEFAULT_KICAD_VERSION_TEXT: &str = "KiCad E.D.A. 10.0.8";
 const MIN_PLOT_PEN_WIDTH_NM: i64 = 84_700;
 const DEFAULT_WIRE_WIDTH_MM: f64 = 0.1524;
 const DEFAULT_BUS_WIDTH_MM: f64 = 0.3048;
@@ -44,78 +47,6 @@ const WIRE_COLOR: &str = "#009600FF";
 const BUS_COLOR: &str = "#000084FF";
 const JUNCTION_COLOR: &str = "#009600FF";
 const NO_CONNECT_COLOR: &str = "#000084FF";
-
-/// Independent input and retained-output ceilings for one schematic page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SchematicPlotLimits {
-    pub max_source_bytes: usize,
-    pub max_depth: usize,
-    pub max_selected_forms: usize,
-    pub max_parse_nodes: usize,
-    pub max_records: usize,
-    pub max_wires: usize,
-    pub max_buses: usize,
-    pub max_bus_entries: usize,
-    pub max_junctions: usize,
-    pub max_no_connects: usize,
-    pub max_labels: usize,
-    pub max_global_labels: usize,
-    pub max_hierarchical_labels: usize,
-    pub max_netclass_flags: usize,
-    pub max_netclass_flag_properties: usize,
-    pub max_texts: usize,
-    pub max_text_boxes: usize,
-    /// Aggregate retained text-box lines. Temporary font-engine linebreak
-    /// output is independently bounded by `PlotterTextCacheLimits::linebreak`.
-    pub max_text_box_lines: usize,
-    pub max_polylines: usize,
-    pub max_arcs: usize,
-    pub max_circles: usize,
-    pub max_rectangles: usize,
-    pub max_beziers: usize,
-    pub max_rule_areas: usize,
-    pub max_images: usize,
-    pub max_tables: usize,
-    pub max_table_cells: usize,
-    pub max_table_cell_lines: usize,
-    pub max_symbols: usize,
-    pub max_symbol_overplots: usize,
-    pub max_symbol_properties: usize,
-    pub max_symbol_pins: usize,
-    pub max_library_symbols: usize,
-    pub max_library_subsymbols: usize,
-    pub max_library_pins: usize,
-    pub max_symbol_overlap_checks: usize,
-    pub max_sheets: usize,
-    pub max_sheet_properties: usize,
-    pub max_sheet_pins: usize,
-    pub max_image_data_parts: usize,
-    pub max_image_encoded_bytes: usize,
-    pub max_image_decoded_bytes: usize,
-    pub max_image_width_px: usize,
-    pub max_image_height_px: usize,
-    pub max_image_pixels: usize,
-    pub max_image_decode_work: usize,
-    pub max_operations: usize,
-    pub max_points: usize,
-    pub max_input_points: usize,
-    pub max_text_bytes: usize,
-    pub max_metadata_bytes: usize,
-    pub max_project_variables: usize,
-    pub max_project_variable_bytes: usize,
-    pub max_worksheet_bytes: usize,
-    pub max_worksheet_items: usize,
-    pub max_worksheet_repeats: usize,
-    pub max_worksheet_point_sets: usize,
-    pub max_worksheet_points: usize,
-    pub max_worksheet_bitmap_data_parts: usize,
-    pub max_worksheet_bitmap_encoded_bytes: usize,
-    pub max_worksheet_bitmap_decoded_bytes: usize,
-    pub max_worksheet_bitmap_width_px: usize,
-    pub max_worksheet_bitmap_height_px: usize,
-    pub max_worksheet_bitmap_pixels: usize,
-    pub max_worksheet_bitmap_decode_work: usize,
-}
 
 /// Opt-in successful-build timings for the bounded schematic Plotter-IR path.
 /// Normal builders do not read a clock.
@@ -132,78 +63,6 @@ pub struct SchematicPlotBuildProfile {
     pub tables_ns: u64,
     pub symbols_ns: u64,
     pub sheets_ns: u64,
-}
-
-impl Default for SchematicPlotLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_selected_forms: 1_000_000,
-            max_parse_nodes: 1_000_000,
-            max_records: 100_000,
-            max_wires: 100_000,
-            max_buses: 100_000,
-            max_bus_entries: 100_000,
-            max_junctions: 100_000,
-            max_no_connects: 100_000,
-            max_labels: 100_000,
-            max_global_labels: 100_000,
-            max_hierarchical_labels: 100_000,
-            max_netclass_flags: 100_000,
-            max_netclass_flag_properties: 1_000_000,
-            max_texts: 100_000,
-            max_text_boxes: 100_000,
-            max_text_box_lines: 1_000_000,
-            max_polylines: 100_000,
-            max_arcs: 100_000,
-            max_circles: 100_000,
-            max_rectangles: 100_000,
-            max_beziers: 100_000,
-            max_rule_areas: 100_000,
-            max_images: 100_000,
-            max_tables: 100_000,
-            max_table_cells: 1_000_000,
-            max_table_cell_lines: 1_000_000,
-            max_symbols: 100_000,
-            max_symbol_overplots: 100_000,
-            max_symbol_properties: 1_000_000,
-            max_symbol_pins: 1_000_000,
-            max_library_symbols: 100_000,
-            max_library_subsymbols: 1_000_000,
-            max_library_pins: 1_000_000,
-            max_symbol_overlap_checks: 10_000_000,
-            max_sheets: 100_000,
-            max_sheet_properties: 1_000_000,
-            max_sheet_pins: 1_000_000,
-            max_image_data_parts: 100_000,
-            max_image_encoded_bytes: 64 * 1024 * 1024,
-            max_image_decoded_bytes: 64 * 1024 * 1024,
-            max_image_width_px: 1_000_000,
-            max_image_height_px: 1_000_000,
-            max_image_pixels: 100_000_000,
-            max_image_decode_work: 256 * 1024 * 1024,
-            max_operations: 100_000,
-            max_points: 1_000_000,
-            max_input_points: 1_000_000,
-            max_text_bytes: 16 * 1024 * 1024,
-            max_metadata_bytes: 16 * 1024 * 1024,
-            max_project_variables: 100_000,
-            max_project_variable_bytes: 16 * 1024 * 1024,
-            max_worksheet_bytes: 64 * 1024 * 1024,
-            max_worksheet_items: 100_000,
-            max_worksheet_repeats: 100_000,
-            max_worksheet_point_sets: 100_000,
-            max_worksheet_points: 1_000_000,
-            max_worksheet_bitmap_data_parts: 100_000,
-            max_worksheet_bitmap_encoded_bytes: 64 * 1024 * 1024,
-            max_worksheet_bitmap_decoded_bytes: 64 * 1024 * 1024,
-            max_worksheet_bitmap_width_px: 1_000_000,
-            max_worksheet_bitmap_height_px: 1_000_000,
-            max_worksheet_bitmap_pixels: 100_000_000,
-            max_worksheet_bitmap_decode_work: 256 * 1024 * 1024,
-        }
-    }
 }
 
 /// Effective project drawing settings supplied by the caller. The transport
@@ -246,12 +105,6 @@ impl SchematicPlotVariables {
 
     pub fn get(&self, name: &str) -> Option<&str> {
         self.values.get(name).map(String::as_str)
-    }
-
-    fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.values
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 }
 
@@ -647,7 +500,6 @@ struct CarrierSpans {
 
 struct SchematicBuildContext<'a, 'font> {
     source: &'a str,
-    limits: SchematicPlotLimits,
     plot: &'a SchematicPlotContext,
     scope: SchematicPlotScope,
     drawing: Option<SchematicDrawingSettings>,
@@ -708,90 +560,80 @@ enum SchematicPlotScope {
 }
 
 pub(crate) struct PlotBudget {
-    limits: SchematicPlotLimits,
+    owned: Option<owned::OwnedPlotCapture>,
+    source_path: String,
+    pub(crate) diagnostics: Vec<KiCadDiagnostic>,
+    /// First object failure, returned by the strict document functions.
+    first_error: Option<Error>,
+}
+
+/// Output lengths before one object is drawn, so a failure can be undone.
+#[derive(Clone, Copy)]
+pub(crate) struct ObjectMark {
     records: usize,
-    operations: usize,
-    points: usize,
-    input_points: usize,
-    text_bytes: usize,
-    metadata_bytes: usize,
+    bindings: usize,
 }
 
 impl PlotBudget {
-    fn new(limits: SchematicPlotLimits) -> Self {
+    fn new() -> Self {
         Self {
-            limits,
-            records: 0,
-            operations: 0,
-            points: 0,
-            input_points: 0,
-            text_bytes: 0,
-            metadata_bytes: 0,
+            owned: None,
+            source_path: String::new(),
+            diagnostics: Vec::new(),
+            first_error: None,
         }
     }
 
-    pub(crate) fn charge(
+    pub(crate) fn mark(&self, records: &[SchematicPlotRecord]) -> ObjectMark {
+        ObjectMark {
+            records: records.len(),
+            bindings: self
+                .owned
+                .as_ref()
+                .map_or(0, |capture| capture.bindings.len()),
+        }
+    }
+
+    /// Finish one object. A failure removes whatever the object emitted and
+    /// leaves it out with an error diagnostic; the page continues.
+    pub(crate) fn settle(
         &mut self,
-        records: usize,
-        operations: usize,
-        points: usize,
-    ) -> Result<(), Error> {
-        self.records = checked_limit(self.records, records, self.limits.max_records)?;
-        self.operations = checked_limit(self.operations, operations, self.limits.max_operations)?;
-        self.points = checked_limit(self.points, points, self.limits.max_points)?;
-        Ok(())
-    }
-
-    pub(crate) fn charge_text(&mut self, bytes: usize) -> Result<(), Error> {
-        self.text_bytes = checked_limit(self.text_bytes, bytes, self.limits.max_text_bytes)?;
-        Ok(())
-    }
-
-    pub(crate) fn charge_input_points(&mut self, points: usize) -> Result<(), Error> {
-        self.input_points = checked_limit(self.input_points, points, self.limits.max_input_points)?;
-        Ok(())
-    }
-
-    pub(crate) fn charge_metadata(&mut self, bytes: usize) -> Result<(), Error> {
-        self.metadata_bytes =
-            checked_limit(self.metadata_bytes, bytes, self.limits.max_metadata_bytes)?;
-        Ok(())
-    }
-
-    pub(crate) fn remaining_operations(&self) -> usize {
-        self.limits.max_operations.saturating_sub(self.operations)
-    }
-
-    pub(crate) fn remaining_points(&self) -> usize {
-        self.limits.max_points.saturating_sub(self.points)
-    }
-
-    pub(crate) fn remaining_input_points(&self) -> usize {
-        self.limits
-            .max_input_points
-            .saturating_sub(self.input_points)
-    }
-
-    pub(crate) fn remaining_text_bytes(&self) -> usize {
-        self.limits.max_text_bytes.saturating_sub(self.text_bytes)
-    }
-
-    pub(crate) fn remaining_metadata_bytes(&self) -> usize {
-        self.limits
-            .max_metadata_bytes
-            .saturating_sub(self.metadata_bytes)
+        mark: ObjectMark,
+        records: &mut Vec<SchematicPlotRecord>,
+        result: Result<(), Error>,
+        object: (&str, &FormSpan),
+    ) {
+        let Err(error) = result else {
+            return;
+        };
+        records.truncate(mark.records);
+        if let Some(capture) = self.owned.as_mut() {
+            capture.bindings.truncate(mark.bindings);
+        }
+        let (source, span) = object;
+        let kind = span.head.clone().unwrap_or_else(|| "object".to_owned());
+        let message = format!("{kind} could not be drawn ({error}); it is left out");
+        self.first_error.get_or_insert(error);
+        let uuid = source
+            .get(span.range.clone())
+            .and_then(crate::schematic_diagnostics::direct_uuid);
+        self.diagnostics.push(KiCadDiagnostic::new(
+            KiCadDiagnosticCode::ObjectNotDrawn,
+            self.source_path.clone(),
+            kind.clone(),
+            uuid,
+            message,
+        ));
     }
 }
 
 /// Produce the P5_060 page header and connectivity families from raw source.
 pub fn schematic_plot_document(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
 ) -> Result<SchematicPlotDocument, Error> {
     schematic_plot_document_impl(
         source,
-        limits,
         context,
         SchematicPlotScope::Foundation,
         None,
@@ -805,7 +647,6 @@ pub fn schematic_plot_document(
 /// project or discovers a platform font.
 pub fn schematic_plot_document_with_annotations(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
     drawing_settings: SchematicDrawingSettings,
     text_resources: Option<&PlotterTextCacheResources<'_>>,
@@ -813,7 +654,6 @@ pub fn schematic_plot_document_with_annotations(
     validate_drawing_settings(drawing_settings)?;
     schematic_plot_document_impl(
         source,
-        limits,
         context,
         SchematicPlotScope::Annotations,
         Some(drawing_settings),
@@ -827,7 +667,6 @@ pub fn schematic_plot_document_with_annotations(
 /// explicit sidecars; core performs no path or platform-font discovery.
 pub fn schematic_plot_document_with_graphics(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
     drawing_settings: SchematicDrawingSettings,
     text_resources: Option<&PlotterTextCacheResources<'_>>,
@@ -835,7 +674,6 @@ pub fn schematic_plot_document_with_graphics(
     validate_drawing_settings(drawing_settings)?;
     schematic_plot_document_impl(
         source,
-        limits,
         context,
         SchematicPlotScope::Graphics,
         Some(drawing_settings),
@@ -849,7 +687,6 @@ pub fn schematic_plot_document_with_graphics(
 /// project variables, and font bytes are all explicit source or sidecars.
 pub fn schematic_plot_document_with_symbols(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
     drawing_settings: SchematicDrawingSettings,
     text_resources: Option<&PlotterTextCacheResources<'_>>,
@@ -857,7 +694,6 @@ pub fn schematic_plot_document_with_symbols(
     validate_drawing_settings(drawing_settings)?;
     schematic_plot_document_impl(
         source,
-        limits,
         context,
         SchematicPlotScope::Symbols,
         Some(drawing_settings),
@@ -871,7 +707,6 @@ pub fn schematic_plot_document_with_symbols(
 /// explicit inputs; core performs no project, path, or platform discovery.
 pub fn schematic_plot_document_with_sheets(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
     drawing_settings: SchematicDrawingSettings,
     text_resources: Option<&PlotterTextCacheResources<'_>>,
@@ -879,7 +714,6 @@ pub fn schematic_plot_document_with_sheets(
     validate_drawing_settings(drawing_settings)?;
     schematic_plot_document_impl(
         source,
-        limits,
         context,
         SchematicPlotScope::Sheets,
         Some(drawing_settings),
@@ -891,7 +725,6 @@ pub fn schematic_plot_document_with_sheets(
 /// Produce a complete schematic page and successful-build phase timings.
 pub fn schematic_plot_document_with_sheets_profiled(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
     drawing_settings: SchematicDrawingSettings,
     text_resources: Option<&PlotterTextCacheResources<'_>>,
@@ -900,7 +733,6 @@ pub fn schematic_plot_document_with_sheets_profiled(
     let mut profile = SchematicPlotBuildProfile::default();
     let document = schematic_plot_document_impl(
         source,
-        limits,
         context,
         SchematicPlotScope::Sheets,
         Some(drawing_settings),
@@ -912,28 +744,47 @@ pub fn schematic_plot_document_with_sheets_profiled(
 
 fn schematic_plot_document_impl(
     source: &str,
-    limits: SchematicPlotLimits,
     context: &SchematicPlotContext,
     scope: SchematicPlotScope,
     drawing_settings: Option<SchematicDrawingSettings>,
     text_resources: Option<&PlotterTextCacheResources<'_>>,
-    mut profile: Option<&mut SchematicPlotBuildProfile>,
+    profile: Option<&mut SchematicPlotBuildProfile>,
 ) -> Result<SchematicPlotDocument, Error> {
     let build = SchematicBuildContext {
         source,
-        limits,
         plot: context,
         scope,
         drawing: drawing_settings,
         text_resources,
     };
+    // Strict output is the reporting path with nothing left out: the first
+    // object failure is returned instead of a document missing that object.
+    build_document(&build, profile, None)
+        .and_then(|(document, _, _, first_error)| first_error.map_or(Ok(document), Err))
+}
+
+/// A built page: its document, captured source bindings, the diagnostics for
+/// objects left out, and the first such failure for the strict functions.
+type DocumentBuild = (
+    SchematicPlotDocument,
+    Vec<owned::NativePlotBinding>,
+    Vec<KiCadDiagnostic>,
+    Option<Error>,
+);
+
+fn build_document(
+    build: &SchematicBuildContext<'_, '_>,
+    mut profile: Option<&mut SchematicPlotBuildProfile>,
+    owned: Option<owned::OwnedPlotInput>,
+) -> Result<DocumentBuild, Error> {
+    let context = build.plot;
     let validate_started = profile.is_some().then(Instant::now);
-    validate_schematic_source(&build)?;
+    validate_schematic_source(build)?;
     if let Some(profile) = profile.as_deref_mut() {
         profile.validate_source_parse_ns = elapsed_ns(validate_started);
     }
     let collect_started = profile.is_some().then(Instant::now);
-    let inputs = collect_schematic_inputs(&build)?;
+    let inputs = collect_schematic_inputs(build)?;
     if let Some(profile) = profile.as_deref_mut() {
         profile.select_and_collect_inputs_ns = elapsed_ns(collect_started);
     }
@@ -948,7 +799,7 @@ fn schematic_plot_document_impl(
     } = inputs;
     let header_started = profile.is_some().then(Instant::now);
     let header = build_schematic_header(
-        &build,
+        build,
         version,
         generator,
         generator_version,
@@ -960,16 +811,30 @@ fn schematic_plot_document_impl(
         profile.worksheet_header_ns = elapsed_ns(header_started);
     }
     let mut budget = header.budget;
-    let records = render_schematic_records(&build, carriers, header.header, &mut budget, profile)?;
-    Ok(SchematicPlotDocument {
-        source_path: context.source_path.clone(),
-        document_id: header.document_id,
-        canvas: SchematicCanvas {
-            width_nm: header.width_nm,
-            height_nm: header.height_nm,
+    budget.owned = owned.map(|input| owned::OwnedPlotCapture {
+        input,
+        bindings: Vec::new(),
+    });
+    let records = render_schematic_records(build, carriers, header.header, &mut budget, profile)?;
+    let diagnostics = std::mem::take(&mut budget.diagnostics);
+    let first_error = budget.first_error.take();
+    let bindings = budget
+        .owned
+        .map_or_else(Vec::new, |capture| capture.bindings);
+    Ok((
+        SchematicPlotDocument {
+            source_path: context.source_path.clone(),
+            document_id: header.document_id,
+            canvas: SchematicCanvas {
+                width_nm: header.width_nm,
+                height_nm: header.height_nm,
+            },
+            records,
         },
-        records,
-    })
+        bindings,
+        diagnostics,
+        first_error,
+    ))
 }
 
 fn elapsed_ns(started: Option<Instant>) -> u64 {
@@ -979,26 +844,17 @@ fn elapsed_ns(started: Option<Instant>) -> u64 {
 }
 
 fn validate_schematic_source(build: &SchematicBuildContext<'_, '_>) -> Result<(), Error> {
-    validate_context(build.plot, build.limits)?;
-    // The projection below avoids retaining the entire syntax tree, while
-    // this one-shot bounded parse makes max_parse_nodes an aggregate source
-    // ceiling rather than a per-selected-form ceiling.
-    parse_with_limits(
-        build.source,
-        Limits {
-            max_source_bytes: build.limits.max_source_bytes,
-            max_depth: build.limits.max_depth,
-            max_nodes: build.limits.max_parse_nodes,
-            max_decoded_string_bytes: build.limits.max_source_bytes,
-        },
-    )?;
+    validate_context(build.plot)?;
+    // The page must be one well-formed S-expression before its forms are
+    // projected, as KiCad's loader requires.
+    parse(build.source)?;
     Ok(())
 }
 
 fn collect_schematic_inputs(
     build: &SchematicBuildContext<'_, '_>,
 ) -> Result<SchematicSourceInputs, Error> {
-    let spans = selected_spans(build.source, build.limits, build.scope)?;
+    let spans = selected_spans(build.source, build.scope)?;
     let roots = spans
         .iter()
         .filter(|span| span.depth == 0)
@@ -1015,23 +871,17 @@ fn collect_schematic_inputs(
     let mut carriers = CarrierSpans::default();
     for span in spans.into_iter().filter(|span| span.depth == 1) {
         match span.head.as_deref() {
-            Some("version") if version.is_none() => {
-                version = Some(form_i64(build.source, &span, build.limits)?)
-            }
+            Some("version") if version.is_none() => version = Some(form_i64(build.source, &span)?),
             Some("generator") if generator.is_none() => {
-                generator = Some(form_string(build.source, &span, build.limits)?)
+                generator = Some(form_string(build.source, &span)?)
             }
             Some("generator_version") if generator_version.is_none() => {
-                generator_version = Some(form_string(build.source, &span, build.limits)?)
+                generator_version = Some(form_string(build.source, &span)?)
             }
-            Some("uuid") if uuid.is_none() => {
-                uuid = Some(form_string(build.source, &span, build.limits)?)
-            }
-            Some("paper") if paper.is_none() => {
-                paper = Some(parse_paper(build.source, &span, build.limits)?)
-            }
+            Some("uuid") if uuid.is_none() => uuid = Some(form_string(build.source, &span)?),
+            Some("paper") if paper.is_none() => paper = Some(parse_paper(build.source, &span)?),
             Some("title_block") if title_block.is_none() => {
-                title_block = Some(parse_title_block(build.source, &span, build.limits)?)
+                title_block = Some(parse_title_block(build.source, &span)?)
             }
             Some("wire") => carriers.wires.push(span),
             Some("bus") => carriers.buses.push(span),
@@ -1060,7 +910,6 @@ fn collect_schematic_inputs(
             _ => {}
         }
     }
-    validate_carrier_counts(&carriers, build.limits)?;
     let version = version.unwrap_or(DEFAULT_VERSION);
     ensure_javascript_safe_integer(version)?;
     Ok(SchematicSourceInputs {
@@ -1073,37 +922,6 @@ fn collect_schematic_inputs(
         title_block,
         carriers,
     })
-}
-
-fn validate_carrier_counts(
-    carriers: &CarrierSpans,
-    limits: SchematicPlotLimits,
-) -> Result<(), Error> {
-    ensure_family_limit(carriers.wires.len(), limits.max_wires)?;
-    ensure_family_limit(carriers.buses.len(), limits.max_buses)?;
-    ensure_family_limit(carriers.bus_entries.len(), limits.max_bus_entries)?;
-    ensure_family_limit(carriers.junctions.len(), limits.max_junctions)?;
-    ensure_family_limit(carriers.no_connects.len(), limits.max_no_connects)?;
-    ensure_family_limit(carriers.labels.len(), limits.max_labels)?;
-    ensure_family_limit(carriers.global_labels.len(), limits.max_global_labels)?;
-    ensure_family_limit(
-        carriers.hierarchical_labels.len(),
-        limits.max_hierarchical_labels,
-    )?;
-    ensure_family_limit(carriers.netclass_flags.len(), limits.max_netclass_flags)?;
-    ensure_family_limit(carriers.texts.len(), limits.max_texts)?;
-    ensure_family_limit(carriers.text_boxes.len(), limits.max_text_boxes)?;
-    ensure_family_limit(carriers.polylines.len(), limits.max_polylines)?;
-    ensure_family_limit(carriers.arcs.len(), limits.max_arcs)?;
-    ensure_family_limit(carriers.circles.len(), limits.max_circles)?;
-    ensure_family_limit(carriers.rectangles.len(), limits.max_rectangles)?;
-    ensure_family_limit(carriers.beziers.len(), limits.max_beziers)?;
-    ensure_family_limit(carriers.rule_areas.len(), limits.max_rule_areas)?;
-    ensure_family_limit(carriers.images.len(), limits.max_images)?;
-    ensure_family_limit(carriers.tables.len(), limits.max_tables)?;
-    ensure_family_limit(carriers.symbols.len(), limits.max_symbols)?;
-    ensure_family_limit(carriers.sheets.len(), limits.max_sheets)?;
-    Ok(())
 }
 
 fn build_schematic_header(
@@ -1122,26 +940,15 @@ fn build_schematic_header(
         .or_else(|| (!uuid.is_empty()).then(|| uuid.clone()))
         .unwrap_or_default();
     let (sheet_width_nm, sheet_height_nm) = paper_dimensions(&paper)?;
-    let mut budget = PlotBudget::new(build.limits);
-    budget.charge_metadata(
-        uuid.len()
-            .saturating_add(generator.len())
-            .saturating_add(generator_version.len())
-            .saturating_add(paper.size.len())
-            .saturating_add(title_block.as_ref().map_or(0, title_block_bytes))
-            .saturating_add(build.plot.source_path.as_deref().map_or(0, str::len))
-            .saturating_add(document_id.len()),
-    )?;
+    let mut budget = PlotBudget::new();
+    budget.source_path = build.plot.source_path.clone().unwrap_or_default();
     let header_operations = drawing_sheet_operations(
         &paper,
         title_block.as_ref(),
         sheet_width_nm,
         sheet_height_nm,
         build.plot,
-        build.limits,
-        &mut budget,
     )?;
-    budget.charge(1, 0, 0)?;
     Ok(SchematicHeaderBuild {
         header: SchematicSheetHeaderRecord {
             uuid,
@@ -1195,7 +1002,6 @@ fn append_connectivity_records(
             default_width_mm: DEFAULT_WIRE_WIDTH_MM,
             default_color: WIRE_COLOR,
         },
-        build.limits,
         budget,
         records,
     )?;
@@ -1207,21 +1013,18 @@ fn append_connectivity_records(
             default_width_mm: DEFAULT_BUS_WIDTH_MM,
             default_color: BUS_COLOR,
         },
-        build.limits,
         budget,
         records,
     )?;
     append_bus_entry_records(
         build.source,
         std::mem::take(&mut carriers.bus_entries),
-        build.limits,
         budget,
         records,
     )?;
     append_junction_records(
         build.source,
         std::mem::take(&mut carriers.junctions),
-        build.limits,
         budget,
         records,
     )?;
@@ -1229,7 +1032,6 @@ fn append_connectivity_records(
         build.source,
         std::mem::take(&mut carriers.no_connects),
         build.drawing.map(|settings| settings.default_line_width_nm),
-        build.limits,
         budget,
         records,
     )
@@ -1274,7 +1076,7 @@ fn append_scoped_records(
         _ => None,
     });
     let variables = if build.scope >= SchematicPlotScope::Annotations {
-        Some(annotation_variables(build.plot, title_block, build.limits)?)
+        Some(annotation_variables(build.plot, title_block)?)
     } else {
         None
     };
@@ -1316,7 +1118,6 @@ fn append_annotation_scope(
             drawing,
             variables.expect("annotation scope has variables"),
             session,
-            build.limits,
             (budget, records),
         )?;
     }
@@ -1325,13 +1126,13 @@ fn append_annotation_scope(
     }
     if build.scope >= SchematicPlotScope::Graphics {
         let graphics_started = profile.is_some().then(Instant::now);
-        append_graphic_records(build.source, graphic_spans, build.limits, budget, records)?;
-        append_rule_area_records(build.source, graphic_spans, build.limits, budget, records)?;
+        append_graphic_records(build.source, graphic_spans, budget, records)?;
+        append_rule_area_records(build.source, graphic_spans, budget, records)?;
         if let Some(profile) = profile.as_deref_mut() {
             profile.graphics_and_rule_areas_ns = elapsed_ns(graphics_started);
         }
         let images_started = profile.is_some().then(Instant::now);
-        append_image_records(build.source, graphic_spans, build.limits, budget, records)?;
+        append_image_records(build.source, graphic_spans, budget, records)?;
         if let Some(profile) = profile.as_deref_mut() {
             profile.images_ns = elapsed_ns(images_started);
         }
@@ -1341,7 +1142,6 @@ fn append_annotation_scope(
             graphic_spans,
             variables.expect("graphics scope has variables"),
             session,
-            build.limits,
             budget,
             records,
         )?;
@@ -1359,7 +1159,6 @@ fn append_annotation_scope(
             build.drawing.expect("symbol scope has drawing settings"),
             variables.expect("symbol scope has variables"),
             session,
-            build.limits,
             budget,
             records,
         )?;
@@ -1374,7 +1173,6 @@ fn append_annotation_scope(
             &carriers.sheets,
             build.drawing.expect("sheet scope has drawing settings"),
             session,
-            build.limits,
             budget,
             records,
         )?;
@@ -1404,11 +1202,7 @@ impl Default for Paper {
     }
 }
 
-fn selected_spans(
-    source: &str,
-    limits: SchematicPlotLimits,
-    scope: SchematicPlotScope,
-) -> Result<Vec<FormSpan>, Error> {
+fn selected_spans(source: &str, scope: SchematicPlotScope) -> Result<Vec<FormSpan>, Error> {
     let mut heads = vec![
         "version",
         "generator",
@@ -1456,7 +1250,7 @@ fn selected_spans(
             .into_iter()
             .map(|head| vec!["kicad_sch".to_owned(), head.to_owned()]),
     );
-    scan_form_spans_with_limits(
+    scan_form_spans(
         source,
         &Selector {
             paths: Some(paths),
@@ -1464,67 +1258,61 @@ fn selected_spans(
             max_depth: Some(1),
             ..Selector::default()
         },
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms: limits.max_selected_forms,
-            ..ProjectionLimits::default()
-        },
     )
 }
 
-fn parse_span(source: &str, span: &FormSpan, limits: SchematicPlotLimits) -> Result<Sexp, Error> {
+fn parse_span(source: &str, span: &FormSpan) -> Result<Sexp, Error> {
     let text = span.text(source)?;
-    parse_with_limits(
-        text,
-        Limits {
-            max_source_bytes: text.len(),
-            max_depth: limits.max_depth,
-            max_nodes: limits.max_parse_nodes,
-            max_decoded_string_bytes: limits.max_source_bytes,
-        },
-    )
+    parse(text)
 }
 
 fn append_polyline_records(
     source: &str,
     spans: Vec<FormSpan>,
     style: ConnectivityPolylineStyle,
-    limits: SchematicPlotLimits,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
-    for span in spans {
-        let form = parse_span(source, &span, limits)?;
-        let points = child(&form, "pts").map_or(Ok(Vec::new()), parse_points)?;
-        budget.charge_input_points(points.len())?;
-        if points.is_empty() {
-            continue;
-        }
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let stroke = resolve_stroke(&form, style.default_width_mm, style.default_color)?;
-        budget.charge_metadata(uuid.len())?;
-        budget.charge(1, 1, points.len())?;
-        records.push(SchematicPlotRecord::Connectivity(
-            SchematicConnectivityRecord {
-                uuid,
-                kind: style.kind,
-                junction_color_authored: false,
-                junction_color: None,
-                operations: vec![
-                    PlotterOperation::PlotPoly(PlotterPoly {
-                        points,
-                        fill: PlotterFill::NoFill,
-                        width_nm: stroke.width_nm,
-                        layer: None,
-                        stroke_color: Some(stroke.color),
-                        fill_color: None,
-                        line_style: Some(stroke.style),
-                    })
-                    .into(),
-                ],
-            },
-        ));
+    for (source_index, span) in spans.into_iter().enumerate() {
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, &span)?;
+            let points = child(&form, "pts").map_or(Ok(Vec::new()), parse_points)?;
+            if points.is_empty() {
+                return Ok(());
+            }
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let stroke = resolve_stroke(&form, style.default_width_mm, style.default_color)?;
+            if style.kind == SchematicConnectivityRecordKind::Wire {
+                budget.capture_source(
+                    records.len(),
+                    None,
+                    owned::NativePlotSource::Wire(source_index),
+                );
+            }
+            records.push(SchematicPlotRecord::Connectivity(
+                SchematicConnectivityRecord {
+                    uuid,
+                    kind: style.kind,
+                    junction_color_authored: false,
+                    junction_color: None,
+                    operations: vec![
+                        PlotterOperation::PlotPoly(PlotterPoly {
+                            points,
+                            fill: PlotterFill::NoFill,
+                            width_nm: stroke.width_nm,
+                            layer: None,
+                            stroke_color: Some(stroke.color),
+                            fill_color: None,
+                            line_style: Some(stroke.style),
+                        })
+                        .into(),
+                    ],
+                },
+            ));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, &span));
     }
     Ok(())
 }
@@ -1532,44 +1320,45 @@ fn append_polyline_records(
 fn append_bus_entry_records(
     source: &str,
     spans: Vec<FormSpan>,
-    limits: SchematicPlotLimits,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
     for span in spans {
-        let form = parse_span(source, &span, limits)?;
-        let [x, y] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
-        let [dx, dy] = child(&form, "size")
-            .map_or_else(|| Ok([mm_to_nm(2.54)?, mm_to_nm(2.54)?]), parse_point)?;
-        budget.charge_input_points(2)?;
-        let end_x = x.checked_add(dx).ok_or_else(limit_error)?;
-        let end_y = y.checked_add(dy).ok_or_else(limit_error)?;
-        ensure_javascript_safe_integer(end_x)?;
-        ensure_javascript_safe_integer(end_y)?;
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let stroke = resolve_stroke(&form, DEFAULT_WIRE_WIDTH_MM, WIRE_COLOR)?;
-        budget.charge_metadata(uuid.len())?;
-        budget.charge(1, 1, 2)?;
-        records.push(SchematicPlotRecord::Connectivity(
-            SchematicConnectivityRecord {
-                uuid,
-                kind: SchematicConnectivityRecordKind::BusEntry,
-                junction_color_authored: false,
-                junction_color: None,
-                operations: vec![
-                    PlotterOperation::PlotPoly(PlotterPoly {
-                        points: vec![[x, y], [end_x, end_y]],
-                        fill: PlotterFill::NoFill,
-                        width_nm: stroke.width_nm,
-                        layer: None,
-                        stroke_color: Some(stroke.color),
-                        fill_color: None,
-                        line_style: Some(stroke.style),
-                    })
-                    .into(),
-                ],
-            },
-        ));
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, &span)?;
+            let [x, y] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
+            let [dx, dy] = child(&form, "size")
+                .map_or_else(|| Ok([mm_to_nm(2.54)?, mm_to_nm(2.54)?]), parse_point)?;
+            let end_x = x.checked_add(dx).ok_or_else(limit_error)?;
+            let end_y = y.checked_add(dy).ok_or_else(limit_error)?;
+            ensure_javascript_safe_integer(end_x)?;
+            ensure_javascript_safe_integer(end_y)?;
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let stroke = resolve_stroke(&form, DEFAULT_WIRE_WIDTH_MM, WIRE_COLOR)?;
+            records.push(SchematicPlotRecord::Connectivity(
+                SchematicConnectivityRecord {
+                    uuid,
+                    kind: SchematicConnectivityRecordKind::BusEntry,
+                    junction_color_authored: false,
+                    junction_color: None,
+                    operations: vec![
+                        PlotterOperation::PlotPoly(PlotterPoly {
+                            points: vec![[x, y], [end_x, end_y]],
+                            fill: PlotterFill::NoFill,
+                            width_nm: stroke.width_nm,
+                            layer: None,
+                            stroke_color: Some(stroke.color),
+                            fill_color: None,
+                            line_style: Some(stroke.style),
+                        })
+                        .into(),
+                    ],
+                },
+            ));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, &span));
     }
     Ok(())
 }
@@ -1577,64 +1366,62 @@ fn append_bus_entry_records(
 fn append_junction_records(
     source: &str,
     spans: Vec<FormSpan>,
-    limits: SchematicPlotLimits,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
     for span in spans {
-        let form = parse_span(source, &span, limits)?;
-        let [cx, cy] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
-        budget.charge_input_points(1)?;
-        let diameter =
-            child(&form, "diameter").map_or(Ok(DEFAULT_JUNCTION_DIAMETER_MM), |value| {
-                let value = number_at(value, 1)?;
-                Ok(if value > 0.0 {
-                    value
-                } else {
-                    DEFAULT_JUNCTION_DIAMETER_MM
-                })
-            })?;
-        let authored = child(&form, "color").is_some();
-        let authored_color = child(&form, "color")
-            .map(parse_color)
-            .transpose()?
-            .flatten();
-        let color = authored_color
-            .clone()
-            .unwrap_or_else(|| JUNCTION_COLOR.to_owned());
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        budget.charge_metadata(
-            uuid.len()
-                .saturating_add(authored_color.as_deref().map_or(0, str::len)),
-        )?;
-        budget.charge(1, 1, 0)?;
-        records.push(SchematicPlotRecord::Connectivity(
-            SchematicConnectivityRecord {
-                uuid,
-                kind: SchematicConnectivityRecordKind::Junction,
-                junction_color_authored: authored,
-                junction_color: authored_color,
-                operations: vec![
-                    PlotterOperation::Circle(PlotterCircle {
-                        cx,
-                        cy,
-                        diameter_nm: mm_to_nm(diameter)?,
-                        fill: PlotterFill::FilledShape,
-                        width_nm: 0,
-                        layer: None,
-                        role: None,
-                        layers: Vec::new(),
-                        mask_margin_nm: None,
-                        pad_size_x_nm: None,
-                        pad_size_y_nm: None,
-                        stroke_color: Some(color.clone()),
-                        fill_color: Some(color),
-                        line_style: None,
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, &span)?;
+            let [cx, cy] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
+            let diameter =
+                child(&form, "diameter").map_or(Ok(DEFAULT_JUNCTION_DIAMETER_MM), |value| {
+                    let value = number_at(value, 1)?;
+                    Ok(if value > 0.0 {
+                        value
+                    } else {
+                        DEFAULT_JUNCTION_DIAMETER_MM
                     })
-                    .into(),
-                ],
-            },
-        ));
+                })?;
+            let authored = child(&form, "color").is_some();
+            let authored_color = child(&form, "color")
+                .map(parse_color)
+                .transpose()?
+                .flatten();
+            let color = authored_color
+                .clone()
+                .unwrap_or_else(|| JUNCTION_COLOR.to_owned());
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            records.push(SchematicPlotRecord::Connectivity(
+                SchematicConnectivityRecord {
+                    uuid,
+                    kind: SchematicConnectivityRecordKind::Junction,
+                    junction_color_authored: authored,
+                    junction_color: authored_color,
+                    operations: vec![
+                        PlotterOperation::Circle(PlotterCircle {
+                            cx,
+                            cy,
+                            diameter_nm: mm_to_nm(diameter)?,
+                            fill: PlotterFill::FilledShape,
+                            width_nm: 0,
+                            layer: None,
+                            role: None,
+                            layers: Vec::new(),
+                            mask_margin_nm: None,
+                            pad_size_x_nm: None,
+                            pad_size_y_nm: None,
+                            stroke_color: Some(color.clone()),
+                            fill_color: Some(color),
+                            line_style: None,
+                        })
+                        .into(),
+                    ],
+                },
+            ));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, &span));
     }
     Ok(())
 }
@@ -1643,7 +1430,6 @@ fn append_no_connect_records(
     source: &str,
     spans: Vec<FormSpan>,
     default_line_width_nm: Option<i64>,
-    limits: SchematicPlotLimits,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
@@ -1653,48 +1439,50 @@ fn append_no_connect_records(
         None => mm_to_nm(6.0 * 0.0254)?.max(MIN_PLOT_PEN_WIDTH_NM),
     };
     for span in spans {
-        let form = parse_span(source, &span, limits)?;
-        let [cx, cy] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
-        budget.charge_input_points(1)?;
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let coords = [
-            cx.checked_sub(half),
-            cy.checked_sub(half),
-            cx.checked_add(half),
-            cy.checked_add(half),
-        ];
-        if coords.iter().any(Option::is_none) {
-            return Err(limit_error());
-        }
-        let [x0, y0, x1, y1] = coords.map(Option::unwrap);
-        for value in [x0, y0, x1, y1] {
-            ensure_javascript_safe_integer(value)?;
-        }
-        budget.charge_metadata(uuid.len())?;
-        budget.charge(1, 2, 4)?;
-        let poly = |points| {
-            SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(PlotterPoly {
-                points,
-                fill: PlotterFill::NoFill,
-                width_nm,
-                layer: None,
-                stroke_color: Some(NO_CONNECT_COLOR.to_owned()),
-                fill_color: None,
-                line_style: None,
-            }))
-        };
-        records.push(SchematicPlotRecord::Connectivity(
-            SchematicConnectivityRecord {
-                uuid,
-                kind: SchematicConnectivityRecordKind::NoConnect,
-                junction_color_authored: false,
-                junction_color: None,
-                operations: vec![
-                    poly(vec![[x0, y0], [x1, y1]]),
-                    poly(vec![[x0, y1], [x1, y0]]),
-                ],
-            },
-        ));
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, &span)?;
+            let [cx, cy] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let coords = [
+                cx.checked_sub(half),
+                cy.checked_sub(half),
+                cx.checked_add(half),
+                cy.checked_add(half),
+            ];
+            if coords.iter().any(Option::is_none) {
+                return Err(limit_error());
+            }
+            let [x0, y0, x1, y1] = coords.map(Option::unwrap);
+            for value in [x0, y0, x1, y1] {
+                ensure_javascript_safe_integer(value)?;
+            }
+            let poly = |points| {
+                SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(PlotterPoly {
+                    points,
+                    fill: PlotterFill::NoFill,
+                    width_nm,
+                    layer: None,
+                    stroke_color: Some(NO_CONNECT_COLOR.to_owned()),
+                    fill_color: None,
+                    line_style: None,
+                }))
+            };
+            records.push(SchematicPlotRecord::Connectivity(
+                SchematicConnectivityRecord {
+                    uuid,
+                    kind: SchematicConnectivityRecordKind::NoConnect,
+                    junction_color_authored: false,
+                    junction_color: None,
+                    operations: vec![
+                        poly(vec![[x0, y0], [x1, y1]]),
+                        poly(vec![[x0, y1], [x1, y0]]),
+                    ],
+                },
+            ));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, &span));
     }
     Ok(())
 }
@@ -1748,8 +1536,8 @@ fn resolve_stroke(
     })
 }
 
-fn parse_paper(source: &str, span: &FormSpan, limits: SchematicPlotLimits) -> Result<Paper, Error> {
-    let form = parse_span(source, span, limits)?;
+fn parse_paper(source: &str, span: &FormSpan) -> Result<Paper, Error> {
+    let form = parse_span(source, span)?;
     let values = list(&form).ok_or_else(|| model_error("Malformed paper form"))?;
     let size = values.get(1).and_then(text).unwrap_or("A4").to_owned();
     let width = positional_number(values.get(2))?;
@@ -1765,12 +1553,8 @@ fn parse_paper(source: &str, span: &FormSpan, limits: SchematicPlotLimits) -> Re
     })
 }
 
-fn parse_title_block(
-    source: &str,
-    span: &FormSpan,
-    limits: SchematicPlotLimits,
-) -> Result<SchematicTitleBlock, Error> {
-    let form = parse_span(source, span, limits)?;
+fn parse_title_block(source: &str, span: &FormSpan) -> Result<SchematicTitleBlock, Error> {
+    let form = parse_span(source, span)?;
     let mut result = SchematicTitleBlock::default();
     let (mut saw_title, mut saw_date, mut saw_revision, mut saw_company) =
         (false, false, false, false);
@@ -1842,34 +1626,11 @@ fn paper_dimensions(paper: &Paper) -> Result<(i64, i64), Error> {
     Ok((mm_to_nm(width)?, mm_to_nm(height)?))
 }
 
-fn validate_context(
-    context: &SchematicPlotContext,
-    limits: SchematicPlotLimits,
-) -> Result<(), Error> {
+fn validate_context(context: &SchematicPlotContext) -> Result<(), Error> {
     // KiCad page numbers are positive labels, not dense indexes. A project can
     // contain six concrete sheets numbered 1, 2, 5, 6, 7, and 8.
     if context.sheet_index == 0 || context.sheet_count == 0 {
         return Err(model_error("Invalid schematic page context"));
-    }
-    if context.project_variables.iter().len() > limits.max_project_variables {
-        return Err(limit_error());
-    }
-    let variable_bytes = context
-        .project_variables
-        .iter()
-        .try_fold(0usize, |total, (name, value)| {
-            total.checked_add(name.len())?.checked_add(value.len())
-        })
-        .ok_or_else(limit_error)?;
-    if variable_bytes > limits.max_project_variable_bytes {
-        return Err(limit_error());
-    }
-    if context
-        .worksheet_source
-        .as_ref()
-        .is_some_and(|source| source.len() > limits.max_worksheet_bytes)
-    {
-        return Err(limit_error());
     }
     Ok(())
 }
@@ -1888,37 +1649,11 @@ fn validate_drawing_settings(settings: SchematicDrawingSettings) -> Result<(), E
     ensure_javascript_safe_integer(settings.default_line_width_nm).map(|_| ())
 }
 
-fn ensure_family_limit(count: usize, maximum: usize) -> Result<(), Error> {
-    if count > maximum {
-        Err(limit_error())
-    } else {
-        Ok(())
-    }
+fn form_string(source: &str, span: &FormSpan) -> Result<String, Error> {
+    Ok(value_at(&parse_span(source, span)?, 1).unwrap_or_default())
 }
-
-fn title_block_bytes(title: &SchematicTitleBlock) -> usize {
-    title
-        .title
-        .len()
-        .saturating_add(title.date.len())
-        .saturating_add(title.revision.len())
-        .saturating_add(title.company.len())
-        .saturating_add(title.comments.iter().fold(0usize, |total, (key, value)| {
-            total
-                .saturating_add(key.to_string().len())
-                .saturating_add(value.len())
-        }))
-}
-
-fn form_string(
-    source: &str,
-    span: &FormSpan,
-    limits: SchematicPlotLimits,
-) -> Result<String, Error> {
-    Ok(value_at(&parse_span(source, span, limits)?, 1).unwrap_or_default())
-}
-fn form_i64(source: &str, span: &FormSpan, limits: SchematicPlotLimits) -> Result<i64, Error> {
-    integer_at(&parse_span(source, span, limits)?, 1)
+fn form_i64(source: &str, span: &FormSpan) -> Result<i64, Error> {
+    integer_at(&parse_span(source, span)?, 1)
         .ok_or_else(|| model_error("Expected schematic integer"))
 }
 fn parse_points(form: &Sexp) -> Result<Vec<[i64; 2]>, Error> {
@@ -2034,12 +1769,6 @@ fn parse_color(form: &Sexp) -> Result<Option<String>, Error> {
         integer_at(form, 3).unwrap_or(0),
         number_at(form, 4)?,
     ))
-}
-fn checked_limit(current: usize, additional: usize, maximum: usize) -> Result<usize, Error> {
-    current
-        .checked_add(additional)
-        .filter(|value| *value <= maximum)
-        .ok_or_else(limit_error)
 }
 pub(crate) fn model_error(message: &'static str) -> Error {
     Error::at(

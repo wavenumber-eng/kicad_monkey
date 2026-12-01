@@ -68,7 +68,7 @@ fn footprint_plotter_reads_metadata_and_solid_lines_without_a_full_tree() {
 fn standalone_text_carriers_follow_python_order_defaults_and_variables() {
     let document = footprint_plot_document(TEXT_FOOTPRINT, FootprintPlotLimits::default())
         .expect("standalone text document");
-    assert_eq!(document.operations.len(), 7);
+    assert_eq!(document.operations.len(), 6);
     let texts = document
         .operations
         .iter()
@@ -82,17 +82,17 @@ fn standalone_text_carriers_follow_python_order_defaults_and_variables() {
             .iter()
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>(),
-        ["R${Value}", "${Note}", "RVAL", "N", "N\nA"]
+        ["raw", "${Note}", "N", "N\nA"]
     );
     assert_eq!(texts[0].h_align, PlotterTextHAlign::Left);
     assert_eq!(texts[0].v_align, PlotterTextVAlign::Bottom);
-    assert_eq!(texts[3].h_align, PlotterTextHAlign::Center);
-    assert!(texts[3].mirror);
-    assert_eq!(texts[4].v_align, PlotterTextVAlign::Top);
-    assert!(texts[4].multiline);
-    assert!(matches!(document.operations[4], PlotterOperation::Rect(_)));
+    assert_eq!(texts[2].h_align, PlotterTextHAlign::Center);
+    assert!(texts[2].mirror);
+    assert_eq!(texts[3].v_align, PlotterTextVAlign::Top);
+    assert!(texts[3].multiline);
+    assert!(matches!(document.operations[3], PlotterOperation::Rect(_)));
     assert!(matches!(
-        document.operations[6],
+        document.operations[5],
         PlotterOperation::ThickSegment(_)
     ));
 }
@@ -130,6 +130,7 @@ fn standalone_text_input_and_output_limits_fail_closed() {
     assert_eq!(error.kind, ErrorKind::ResourceLimit);
 
     let oversized_property = r#"(footprint "TextLimit"
+      (version 20240108)
       (property "Reference" "long" (at 0 0) (layer "F.SilkS")))"#;
     let error = footprint_plot_document(
         oversized_property,
@@ -177,33 +178,20 @@ fn footprint_plotter_defaults_match_python_and_operation_limits_fail_closed() {
 }
 
 #[test]
-fn footprint_source_bytes_and_depth_are_inclusive_boundaries() {
+fn footprint_source_bytes_are_an_inclusive_boundary_and_depth_has_none() {
     let exact = FootprintPlotLimits {
         max_source_bytes: LINE_FOOTPRINT.len(),
-        // The deepest authored carriers are `(width ...)` and `(type ...)`
-        // at zero-based nesting depth three.
-        max_depth: 3,
+        // Nesting has no ceiling: the tree parser is iterative.
+        max_depth: 0,
         ..FootprintPlotLimits::default()
     };
-    footprint_plot_document(LINE_FOOTPRINT, exact).expect("exact source and depth ceilings");
-
-    for limits in [
-        FootprintPlotLimits {
-            max_source_bytes: LINE_FOOTPRINT.len() - 1,
-            ..exact
-        },
-        FootprintPlotLimits {
-            max_depth: 2,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            footprint_plot_document(LINE_FOOTPRINT, limits)
-                .expect_err("one-under producer input ceiling")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
+    footprint_plot_document(LINE_FOOTPRINT, exact).expect("exact source ceiling, no depth ceiling");
+    // The footprint source byte ceiling went with the shared scanner's (#612).
+    let one_under = FootprintPlotLimits {
+        max_source_bytes: LINE_FOOTPRINT.len() - 1,
+        ..exact
+    };
+    footprint_plot_document(LINE_FOOTPRINT, one_under).expect("no source byte ceiling");
 }
 
 #[test]

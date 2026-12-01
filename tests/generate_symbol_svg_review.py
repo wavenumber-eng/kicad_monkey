@@ -377,7 +377,7 @@ def main() -> int:
         "--kicad-root",
         type=Path,
         default=None,
-        help="KiCad corpus root. Defaults to the resolved KM_CORPUS archive.",
+        help="KiCad corpus root. Defaults to WN_TEST_CORPUS/kicad.",
     )
     parser.add_argument(
         "--output",

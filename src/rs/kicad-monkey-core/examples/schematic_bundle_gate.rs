@@ -3,10 +3,9 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    KiCadNetlist, ProjectDocument, ProjectLimits, SchematicBundleIndex, SchematicBundleLimits,
-    SchematicBusSubgraph, SchematicDefinition, SchematicDesignNet, SchematicLabelScope,
-    SchematicLocalNet, SchematicOccurrenceConnectivityLimits, SchematicPlacedSymbol,
-    SchematicPoint, SchematicSheet, SchematicWireSubgraph, SourceBundle, SourceBundleLimits,
+    KiCadNetlist, ProjectDocument, SchematicBundleIndex, SchematicBusSubgraph, SchematicDefinition,
+    SchematicDesignNet, SchematicLabelScope, SchematicLocalNet, SchematicPlacedSymbol,
+    SchematicPoint, SchematicSheet, SchematicWireSubgraph, SourceBundle,
     build_compiled_schematic_graph, build_kicad_netlist, build_schematic_bus_subgraphs,
     build_schematic_occurrence_nets, build_schematic_occurrence_subgraphs,
     build_schematic_scalar_design_nets, emit_kicad_netlist,
@@ -357,44 +356,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         let request: Request = serde_json::from_str(&line)?;
         let loaded = load_request(request)?;
-        let bundle = SourceBundle::from_manifest(
-            loaded.manifest,
-            loaded.buffers,
-            SourceBundleLimits::default(),
-        )?;
-        let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())?;
+        let bundle = SourceBundle::from_manifest(loaded.manifest, loaded.buffers)?;
+        let index = SchematicBundleIndex::build(&bundle)?;
         let project_document = bundle
             .project()
-            .map(|source| {
-                ProjectDocument::from_reader(
-                    source.bytes(),
-                    ProjectLimits {
-                        max_source_bytes: source.bytes().len(),
-                        max_output_bytes: source.bytes().len(),
-                        ..ProjectLimits::default()
-                    },
-                )
-            })
+            .map(|source| ProjectDocument::from_reader(source.bytes()))
             .transpose()?;
         let effective_symbols = effective_summaries(&index)?;
         let symbol_terminals = terminal_summaries(&index)?;
         let wire_subgraphs = wire_summaries(&index)?;
         let local_nets = local_net_summaries(&index)?;
         let scalar_design = scalar_design_summary(&index)?;
-        let compiled_graph = build_compiled_schematic_graph(&index, Default::default())?;
-        let netlist_limits = Default::default();
-        let netlist = build_kicad_netlist(
-            &index,
-            project_document.as_ref().map(ProjectDocument::view),
-            netlist_limits,
-        )?;
-        let netlist_sexpr = emit_kicad_netlist(
-            &netlist,
-            "",
-            "",
-            "kicad_monkey",
-            netlist_limits.max_output_bytes,
-        )?;
+        let compiled_graph = build_compiled_schematic_graph(&index)?;
+        let netlist =
+            build_kicad_netlist(&index, project_document.as_ref().map(ProjectDocument::view))?;
+        let netlist_sexpr = emit_kicad_netlist(&netlist, "", "", "kicad_monkey")?;
         println!(
             "{}",
             serde_json::to_string(&ResultSummary {
@@ -440,7 +416,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn scalar_design_summary(
     index: &SchematicBundleIndex,
 ) -> Result<ScalarDesignSummary, kicad_monkey_core::SourceBundleError> {
-    let design = build_schematic_scalar_design_nets(index, 1, Default::default())?;
+    let design = build_schematic_scalar_design_nets(index, 1)?;
     Ok(ScalarDesignSummary {
         nets: design.nets.iter().map(design_net_summary).collect(),
         hierarchy_bindings: design
@@ -498,15 +474,10 @@ fn local_net_summaries(
         .map(|occurrence| {
             Ok(LocalNetOccurrenceSummary {
                 occurrence_index: occurrence.index,
-                nets: build_schematic_occurrence_nets(
-                    index,
-                    occurrence.index,
-                    1,
-                    Default::default(),
-                )?
-                .iter()
-                .map(local_net_summary)
-                .collect(),
+                nets: build_schematic_occurrence_nets(index, occurrence.index, 1)?
+                    .iter()
+                    .map(local_net_summary)
+                    .collect(),
             })
         })
         .collect()
@@ -609,14 +580,10 @@ fn wire_summaries(
         .map(|occurrence| {
             Ok(WireOccurrenceSummary {
                 occurrence_index: occurrence.index,
-                subgraphs: build_schematic_occurrence_subgraphs(
-                    index,
-                    occurrence.index,
-                    SchematicOccurrenceConnectivityLimits::default(),
-                )?
-                .iter()
-                .map(wire_subgraph_summary)
-                .collect(),
+                subgraphs: build_schematic_occurrence_subgraphs(index, occurrence.index)?
+                    .iter()
+                    .map(wire_subgraph_summary)
+                    .collect(),
             })
         })
         .collect()
@@ -669,7 +636,7 @@ fn wire_subgraph_summary(subgraph: &SchematicWireSubgraph) -> WireSubgraphSummar
 }
 
 fn definition_summary(definition: &SchematicDefinition) -> DefinitionSummary {
-    let mut bus_subgraphs = build_schematic_bus_subgraphs(definition, Default::default())
+    let mut bus_subgraphs = build_schematic_bus_subgraphs(definition)
         .expect("indexed schematic definition has valid bus connectivity")
         .iter()
         .map(bus_subgraph_summary)

@@ -2,11 +2,11 @@
 
 use super::annotation_render::{apply_center_defaults, schematic_text, text_style};
 use super::{
-    PlotBudget, SchematicDrawingSettings, SchematicPlotContext, SchematicPlotLimits,
-    SchematicPlotOperation, SchematicPlotRecord, SchematicStyledThickSegment,
-    SchematicSymbolInstanceRecord, SchematicSymbolOverplotRecord, SchematicSymbolPinAttrs,
-    SchematicSymbolPinBlock, SchematicTextOperation, child, child_string, limit_error, list,
-    mm_to_nm, model_error, number_at, parse_span, scalar_at, text, value_at,
+    PlotBudget, SchematicDrawingSettings, SchematicPlotContext, SchematicPlotOperation,
+    SchematicPlotRecord, SchematicStyledThickSegment, SchematicSymbolInstanceRecord,
+    SchematicSymbolOverplotRecord, SchematicSymbolPinAttrs, SchematicSymbolPinBlock,
+    SchematicTextOperation, child, child_string, list, mm_to_nm, model_error, number_at,
+    parse_span, scalar_at, text, value_at,
 };
 use crate::plotter_text_cache::{PlotterTextCacheSession, PlotterTextLayout};
 use crate::plotter_types::{
@@ -18,10 +18,10 @@ use crate::symbol_pin::pin_operations;
 use crate::symbol_plotter_ir::{convert_shape, split_filled_outline, subsymbol_identity};
 use crate::symbol_text::{
     SymbolTextBudget, SymbolTextSettings, SymbolTextVariables, body_text_operation,
-    pin_text_operations,
+    placed_pin_text_operations,
 };
-use crate::{SymbolPlotLimits, TextHorizontalAlignment, TextVerticalAlignment};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::{TextHorizontalAlignment, TextVerticalAlignment};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 const REFERENCE_COLOR: &str = "#006464FF";
 const VALUE_COLOR: &str = "#006464FF";
@@ -49,12 +49,15 @@ struct PlacedSymbol {
     uuid: String,
     properties: Vec<Sexp>,
     placed_pins: BTreeMap<String, PlacedPin>,
+    /// Saved `(number, uuid)` pin entries in file order.
+    saved_pins: Vec<(String, String)>,
     references: Vec<(String, String)>,
+    effective_reference: Option<String>,
+    effective_suffix: Option<String>,
 }
 
 #[derive(Clone)]
 struct PlacedPin {
-    uuid: String,
     alternate: Option<String>,
 }
 
@@ -68,12 +71,28 @@ struct Transform {
 }
 
 struct PrimaryEntry {
+    source_index: usize,
     symbol: PlacedSymbol,
     library_index: Option<usize>,
     dnp_markers: Vec<SchematicPlotOperation>,
     record: SchematicSymbolInstanceRecord,
     overlap_bbox: Option<Bbox>,
     unit_count: u32,
+    pin_blocks: Vec<PinSourceBlock>,
+    property_sources: Vec<PropertySource>,
+}
+
+struct PropertySource {
+    operation_index: usize,
+    name: String,
+    whole_value: bool,
+}
+
+struct PinSourceBlock {
+    start: usize,
+    end: usize,
+    number: String,
+    source_pin_uuid: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,158 +116,156 @@ pub(super) fn append_symbol_records(
     drawing: SchematicDrawingSettings,
     variables: &BTreeMap<String, String>,
     metrics: Option<&PlotterTextCacheSession<'_>>,
-    limits: SchematicPlotLimits,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
     let library = library_span
-        .map(|span| parse_span(source, span, limits))
+        .map(|span| parse_span(source, span))
         .transpose()?;
     let libraries = library.as_ref().map_or(Vec::new(), direct_symbols);
-    if libraries.len() > limits.max_library_symbols {
-        return Err(limit_error());
-    }
     let mut entries = Vec::with_capacity(symbol_spans.len());
-    let mut total_properties = 0usize;
-    let mut total_placed_pins = 0usize;
-    let mut total_subsymbols = 0usize;
-    let mut total_library_pins = 0usize;
-    for span in symbol_spans {
-        let form = parse_span(source, span, limits)?;
-        let symbol = parse_placed_symbol(&form)?;
-        total_properties = checked_count(
-            total_properties,
-            symbol.properties.len(),
-            limits.max_symbol_properties,
-        )?;
-        total_placed_pins = checked_count(
-            total_placed_pins,
-            symbol.placed_pins.len(),
-            limits.max_symbol_pins,
-        )?;
-        let library_index = resolve_library(&libraries, &symbol.lib_name, &symbol.lib_id);
-        let mut body_ops = Vec::new();
-        let mut pin_ops = Vec::new();
-        let mut pin_root_bboxes = Vec::new();
-        let mut unit_count = 1u32;
-        if let Some(index) = library_index {
-            let header = libraries[index];
-            let geometry = resolve_geometry(&libraries, index);
-            let subsymbols = direct_symbols(geometry);
-            total_subsymbols = checked_count(
-                total_subsymbols,
-                subsymbols.len(),
-                limits.max_library_subsymbols,
-            )?;
-            unit_count = subsymbols
-                .iter()
-                .map(|sub| subsymbol_identity(value_at(sub, 1).unwrap_or_default().as_str()).0)
-                .max()
-                .unwrap_or(1)
-                .max(1);
-            let selected = subsymbols
-                .into_iter()
-                .filter(|sub| {
-                    let (unit, style) =
-                        subsymbol_identity(value_at(sub, 1).unwrap_or_default().as_str());
-                    selected_subsymbol(unit, style, symbol.unit, symbol.convert)
-                })
-                .collect::<Vec<_>>();
-            total_library_pins = checked_count(
-                total_library_pins,
-                selected
+    for (source_index, span) in symbol_spans.iter().enumerate() {
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, span)?;
+            let mut symbol = parse_placed_symbol(&form)?;
+            apply_owned_symbol(&mut symbol, source_index, budget)?;
+            let library_index = if let Some(capture) = &budget.owned {
+                capture.input.symbols[source_index].library_index
+            } else {
+                resolve_library(&libraries, &symbol.lib_name, &symbol.lib_id)
+            };
+            let mut body_ops = Vec::new();
+            let mut pin_ops = Vec::new();
+            let mut pin_root_bboxes = Vec::new();
+            let mut unit_count = 1u32;
+            let mut pin_blocks = Vec::new();
+            if let Some(index) = library_index {
+                let header = libraries
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| model_error("owned library index is absent"))?;
+                let geometry = if let Some(capture) = &budget.owned {
+                    let pin_index = capture.input.symbols[source_index]
+                        .pin_library_index
+                        .ok_or_else(|| model_error("owned pin library is absent"))?;
+                    libraries
+                        .get(pin_index)
+                        .copied()
+                        .ok_or_else(|| model_error("owned pin library index is absent"))?
+                } else {
+                    resolve_geometry(&libraries, index)
+                };
+                let subsymbols = direct_symbols(geometry);
+                unit_count = subsymbols
                     .iter()
-                    .map(|sub| children(sub, "pin").count())
-                    .sum(),
-                limits.max_library_pins,
-            )?;
-            budget.charge_input_points(symbol_input_points(&symbol, &selected)?)?;
-            let transform = placement_transform(&symbol);
-            pin_root_bboxes = placed_pin_root_bboxes(&selected, transform)?;
-            body_ops = body_operations(&selected, variables, transform, limits, budget)?;
-            pin_ops = placed_pin_operations(
+                    .map(|sub| subsymbol_identity(value_at(sub, 1).unwrap_or_default().as_str()).0)
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                let pin_uuids = placed_pin_uuids(&symbol, &subsymbols);
+                let selected = subsymbols
+                    .into_iter()
+                    .filter(|sub| {
+                        let (unit, style) =
+                            subsymbol_identity(value_at(sub, 1).unwrap_or_default().as_str());
+                        selected_subsymbol(unit, style, symbol.unit, symbol.convert)
+                    })
+                    .collect::<Vec<_>>();
+                let transform = placement_transform(&symbol);
+                pin_root_bboxes = placed_pin_root_bboxes(&selected, transform)?;
+                body_ops = body_operations(&selected, variables, transform)?;
+                (pin_ops, pin_blocks) = placed_pin_operations(
+                    &symbol, header, &selected, &pin_uuids, transform, drawing, budget, "",
+                )?;
+            }
+            for block in &mut pin_blocks {
+                block.start += body_ops.len();
+                block.end += body_ops.len();
+            }
+            let dnp_markers = if symbol.dnp {
+                dnp_marker_operations(&body_ops, &pin_ops, &pin_root_bboxes, metrics)?
+            } else {
+                Vec::new()
+            };
+            let estimated_operations = body_ops
+                .len()
+                .checked_add(pin_ops.len())
+                .and_then(|value| value.checked_add(dnp_markers.len()))
+                .unwrap_or_default();
+            let mut operations = Vec::with_capacity(estimated_operations);
+            operations.append(&mut body_ops);
+            operations.append(&mut pin_ops);
+            let property_sources = append_properties(
                 &symbol,
-                header,
-                &selected,
-                transform,
+                unit_count,
+                context,
                 drawing.default_line_width_nm,
-                limits,
+                metrics,
                 budget,
-                "",
+                &mut operations,
             )?;
-        }
-        let dnp_markers = if symbol.dnp {
-            dnp_marker_operations(&body_ops, &pin_ops, &pin_root_bboxes, metrics)?
-        } else {
-            Vec::new()
-        };
-        let estimated_operations = body_ops
-            .len()
-            .checked_add(pin_ops.len())
-            .and_then(|value| value.checked_add(dnp_markers.len()))
-            .filter(|value| *value <= budget.remaining_operations())
-            .ok_or_else(limit_error)?;
-        let mut operations = Vec::with_capacity(estimated_operations);
-        operations.append(&mut body_ops);
-        operations.append(&mut pin_ops);
-        append_properties(
-            &symbol,
-            unit_count,
-            context,
-            drawing.default_line_width_nm,
-            metrics,
-            budget,
-            &mut operations,
-            dnp_markers.len(),
-        )?;
-        if symbol.dnp {
-            dim_operations(&mut operations);
-            operations.extend(dnp_markers.iter().cloned());
-        }
-        charge_operations(budget, &operations)?;
-        let reference = instance_reference(&symbol, &context.sheet_instance_path);
-        let metadata = symbol_metadata_bytes(&symbol, &reference)?;
-        budget.charge_metadata(metadata)?;
-        let record = SchematicSymbolInstanceRecord {
-            uuid: symbol.uuid.clone(),
-            lib_id: symbol.lib_id.clone(),
-            lib_name: symbol.lib_name.clone(),
-            reference,
-            at_x_nm: symbol.at_x_nm,
-            at_y_nm: symbol.at_y_nm,
-            at_angle_deg: symbol.angle,
-            mirror: symbol.mirror.clone(),
-            unit: symbol.unit,
-            convert: symbol.convert,
-            in_bom: symbol.in_bom,
-            on_board: symbol.on_board,
-            dnp: symbol.dnp,
-            exclude_from_sim: symbol.exclude_from_sim,
-            in_pos_files: symbol.in_pos_files,
-            operations,
-        };
-        let overlap_bbox = symbol_overlap_bbox(&record.operations, metrics)?;
-        entries.push(PrimaryEntry {
-            symbol,
-            library_index,
-            dnp_markers,
-            record,
-            overlap_bbox,
-            unit_count,
-        });
+            if symbol.dnp {
+                dim_operations(&mut operations);
+                operations.extend(dnp_markers.iter().cloned());
+            }
+            let reference = instance_reference(&symbol, &context.sheet_instance_path);
+            let record = SchematicSymbolInstanceRecord {
+                uuid: symbol.uuid.clone(),
+                lib_id: symbol.lib_id.clone(),
+                lib_name: symbol.lib_name.clone(),
+                reference,
+                at_x_nm: symbol.at_x_nm,
+                at_y_nm: symbol.at_y_nm,
+                at_angle_deg: symbol.angle,
+                mirror: symbol.mirror.clone(),
+                unit: symbol.unit,
+                convert: symbol.convert,
+                in_bom: symbol.in_bom,
+                on_board: symbol.on_board,
+                dnp: symbol.dnp,
+                exclude_from_sim: symbol.exclude_from_sim,
+                in_pos_files: symbol.in_pos_files,
+                operations,
+            };
+            let overlap_bbox = symbol_overlap_bbox(&record.operations, metrics)?;
+            entries.push(PrimaryEntry {
+                source_index,
+                symbol,
+                library_index,
+                dnp_markers,
+                record,
+                overlap_bbox,
+                unit_count,
+                pin_blocks,
+                property_sources,
+            });
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, span));
     }
-    let overlapping = overlapping_indices(&entries, limits.max_symbol_overlap_checks)?;
+    let overlapping = overlapping_indices(&entries);
     let mut overplot_records = Vec::new();
-    let mut overplot_count = 0usize;
     for index in overlapping {
         let entry = &entries[index];
         let Some(library_index) = entry.library_index else {
             continue;
         };
-        overplot_count = checked_count(overplot_count, 1, limits.max_symbol_overplots)?;
         let header = libraries[library_index];
-        let geometry = resolve_geometry(&libraries, library_index);
-        let selected = direct_symbols(geometry)
+        let geometry = if let Some(capture) = &budget.owned {
+            let pin_index = capture.input.symbols[entry.source_index]
+                .pin_library_index
+                .ok_or_else(|| model_error("owned overplot pin library is absent"))?;
+            libraries
+                .get(pin_index)
+                .copied()
+                .ok_or_else(|| model_error("owned overplot library index is absent"))?
+        } else {
+            resolve_geometry(&libraries, library_index)
+        };
+        let subsymbols = direct_symbols(geometry);
+        let pin_uuids = placed_pin_uuids(&entry.symbol, &subsymbols);
+        let selected = subsymbols
             .into_iter()
             .filter(|sub| {
                 let (unit, style) =
@@ -257,7 +274,7 @@ pub(super) fn append_symbol_records(
             })
             .collect::<Vec<_>>();
         let mut operations = Vec::new();
-        append_properties(
+        let property_sources = append_properties(
             &entry.symbol,
             entry.unit_count,
             context,
@@ -265,23 +282,21 @@ pub(super) fn append_symbol_records(
             metrics,
             budget,
             &mut operations,
-            entry.dnp_markers.len(),
         )?;
-        let mut overplot_pins = placed_pin_operations(
+        let (mut overplot_pins, mut pin_blocks) = placed_pin_operations(
             &entry.symbol,
             header,
             &selected,
+            &pin_uuids,
             placement_transform(&entry.symbol),
-            drawing.default_line_width_nm,
-            limits,
+            drawing,
             budget,
             "__overplot",
         )?;
-        ensure_operation_room(
-            operations.len(),
-            overplot_pins.len().saturating_add(entry.dnp_markers.len()),
-            budget,
-        )?;
+        for block in &mut pin_blocks {
+            block.start += operations.len();
+            block.end += operations.len();
+        }
         operations.append(&mut overplot_pins);
         if entry.symbol.dnp {
             dim_operations(&mut operations);
@@ -290,28 +305,32 @@ pub(super) fn append_symbol_records(
         if operations.is_empty() {
             continue;
         }
-        charge_operations(budget, &operations)?;
         let uuid = format!("{}:overplot", entry.symbol.uuid);
-        budget.charge_metadata(
-            uuid.len()
-                .saturating_add(entry.symbol.uuid.len())
-                .saturating_add(entry.symbol.lib_id.len()),
-        )?;
-        overplot_records.push(SchematicPlotRecord::SymbolOverplot(
-            SchematicSymbolOverplotRecord {
+        overplot_records.push((
+            SchematicPlotRecord::SymbolOverplot(SchematicSymbolOverplotRecord {
                 uuid,
                 source_symbol_uuid: entry.symbol.uuid.clone(),
                 lib_id: entry.symbol.lib_id.clone(),
                 operations,
-            },
+            }),
+            entry.source_index,
+            pin_blocks,
+            property_sources,
         ));
     }
-    records.extend(
-        entries
-            .into_iter()
-            .map(|entry| SchematicPlotRecord::SymbolInstance(entry.record)),
-    );
-    records.extend(overplot_records);
+    for entry in entries {
+        append_owned_record(
+            SchematicPlotRecord::SymbolInstance(entry.record),
+            entry.source_index,
+            entry.pin_blocks,
+            entry.property_sources,
+            budget,
+            records,
+        )?;
+    }
+    for (record, source_index, blocks, properties) in overplot_records {
+        append_owned_record(record, source_index, blocks, properties, budget, records)?;
+    }
     Ok(())
 }
 
@@ -359,6 +378,42 @@ fn resolve_geometry<'a>(libraries: &[&'a Sexp], start: usize) -> &'a Sexp {
     }
 }
 
+/// Each library pin form's own saved placed-pin UUID.
+///
+/// KiCad gives every library pin its own placed pin. `SCH_SYMBOL::updatePins`
+/// (eeschema/sch_symbol.cpp:1201-1286) hands the saved `(pin "N" (uuid ..))`
+/// entries of one number, in saved order, to the library pins of that number,
+/// over every unit of the placed body style. Pins that share a number keep
+/// separate UUIDs; a pin left without a saved entry gets none.
+fn placed_pin_uuids<'a>(
+    symbol: &'a PlacedSymbol,
+    subsymbols: &[&Sexp],
+) -> HashMap<*const Sexp, &'a str> {
+    let mut saved = HashMap::<&str, VecDeque<&str>>::new();
+    for (number, uuid) in &symbol.saved_pins {
+        saved
+            .entry(number.as_str())
+            .or_default()
+            .push_back(uuid.as_str());
+    }
+    let mut found = HashMap::new();
+    for subsymbol in subsymbols {
+        let (_, style) = subsymbol_identity(value_at(subsymbol, 1).unwrap_or_default().as_str());
+        if symbol.convert != 0 && style != 0 && style != symbol.convert {
+            continue;
+        }
+        for pin in children(subsymbol, "pin") {
+            let number = child(pin, "number")
+                .and_then(|value| value_at(value, 1))
+                .unwrap_or_default();
+            if let Some(uuid) = saved.get_mut(number.as_str()).and_then(VecDeque::pop_front) {
+                found.insert(std::ptr::from_ref(pin), uuid);
+            }
+        }
+    }
+    found
+}
+
 fn selected_subsymbol(unit: u32, style: u32, requested_unit: u32, requested_style: u32) -> bool {
     let unit_matches = unit == 0 || unit == requested_unit;
     let style_matches =
@@ -375,12 +430,16 @@ fn parse_placed_symbol(form: &Sexp) -> Result<PlacedSymbol, Error> {
         .map_or(Ok(0.0), |at| number_at(at, 3))?;
     let properties = children(form, "property").cloned().collect::<Vec<_>>();
     let mut placed_pins = BTreeMap::new();
+    let mut saved_pins = Vec::new();
     for pin in children(form, "pin") {
         let number = value_at(pin, 1).unwrap_or_default();
+        saved_pins.push((
+            number.clone(),
+            child_string(pin, "uuid").unwrap_or_default(),
+        ));
         placed_pins.insert(
             number,
             PlacedPin {
-                uuid: child_string(pin, "uuid").unwrap_or_default(),
                 alternate: child_string(pin, "alternate"),
             },
         );
@@ -421,7 +480,10 @@ fn parse_placed_symbol(form: &Sexp) -> Result<PlacedSymbol, Error> {
         uuid: child_string(form, "uuid").unwrap_or_default(),
         properties,
         placed_pins,
+        saved_pins,
         references,
+        effective_reference: None,
+        effective_suffix: None,
     };
     Ok(symbol)
 }
@@ -445,50 +507,25 @@ fn body_operations(
     subsymbols: &[&Sexp],
     variables: &BTreeMap<String, String>,
     transform: Transform,
-    limits: SchematicPlotLimits,
-    budget: &mut PlotBudget,
 ) -> Result<Vec<SchematicPlotOperation>, Error> {
     let symbol_variables = SymbolTextVariables::from_entries(
         variables
             .iter()
             .map(|(name, value)| (name.clone(), value.clone())),
     );
-    let max_text_carriers = limits
-        .max_library_subsymbols
-        .checked_add(limits.max_library_pins.saturating_mul(2))
-        .ok_or_else(limit_error)?;
-    let mut text_budget = SymbolTextBudget::new(SymbolPlotLimits {
-        max_source_bytes: limits.max_source_bytes,
-        max_depth: limits.max_depth,
-        max_symbols: limits.max_library_symbols,
-        max_subsymbols: limits.max_library_subsymbols,
-        max_operations: budget.remaining_operations(),
-        max_points: budget.remaining_points(),
-        max_text_carriers,
-        max_text_bytes: budget.remaining_text_bytes(),
-    });
+    let mut text_budget = SymbolTextBudget::new();
     let mut point_count = 0usize;
     let mut operations = Vec::new();
     let mut outlines = Vec::new();
     for subsymbol in subsymbols {
         for head in ["rectangle", "circle", "arc", "polyline", "bezier"] {
             for shape in children(subsymbol, head) {
-                let Some(operation) = convert_shape(
-                    shape,
-                    head,
-                    budget.remaining_points(),
-                    &mut point_count,
-                    Position::START,
-                )?
+                let Some(operation) =
+                    convert_shape(shape, head, usize::MAX, &mut point_count, Position::START)?
                 else {
                     continue;
                 };
                 let (fill, outline) = split_filled_outline(operation);
-                ensure_operation_room(
-                    operations.len().saturating_add(outlines.len()),
-                    1 + usize::from(outline.is_some()),
-                    budget,
-                )?;
                 operations.push(transform_operation(fill, transform)?);
                 if let Some(outline) = outline {
                     outlines.push(transform_operation(outline, transform)?);
@@ -502,15 +539,11 @@ fn body_operations(
                 &mut text_budget,
                 Position::START,
             )? {
-                ensure_operation_room(operations.len().saturating_add(outlines.len()), 1, budget)?;
                 operations.push(transform_operation(operation, transform)?);
             }
         }
     }
     operations.extend(outlines);
-    for operation in &operations {
-        charge_operation_payload(budget, operation)?;
-    }
     Ok(operations)
 }
 
@@ -522,26 +555,20 @@ fn placed_pin_operations(
     symbol: &PlacedSymbol,
     header: &Sexp,
     subsymbols: &[&Sexp],
+    pin_uuids: &HashMap<*const Sexp, &str>,
     transform: Transform,
-    default_line_width_nm: i64,
-    limits: SchematicPlotLimits,
+    drawing: SchematicDrawingSettings,
     budget: &mut PlotBudget,
     suffix: &str,
-) -> Result<Vec<SchematicPlotOperation>, Error> {
-    let settings = SymbolTextSettings::from_header(header, Position::START)?;
-    let mut text_budget = SymbolTextBudget::new(SymbolPlotLimits {
-        max_source_bytes: limits.max_source_bytes,
-        max_depth: limits.max_depth,
-        max_symbols: limits.max_library_symbols,
-        max_subsymbols: limits.max_library_subsymbols,
-        max_operations: budget.remaining_operations(),
-        max_points: budget.remaining_points(),
-        max_text_carriers: limits.max_library_pins.saturating_mul(2),
-        max_text_bytes: budget.remaining_text_bytes(),
-    });
+) -> Result<(Vec<SchematicPlotOperation>, Vec<PinSourceBlock>), Error> {
+    let default_line_width_nm = drawing.default_line_width_nm;
+    let settings = SymbolTextSettings::from_header(header, Position::START)?
+        .with_pin_text_offset_nm(pin_text_offset_nm(drawing.text_offset_ratio)?);
+    let mut text_budget = SymbolTextBudget::new();
     let mut point_count = 0usize;
     let mut result = Vec::new();
     let mut seen = BTreeMap::<String, usize>::new();
+    let mut blocks = Vec::new();
     for subsymbol in subsymbols {
         for pin in children(subsymbol, "pin") {
             if hidden(pin) {
@@ -550,31 +577,29 @@ fn placed_pin_operations(
             let number = child(pin, "number")
                 .and_then(|value| value_at(value, 1))
                 .unwrap_or_default();
+            let source_uuid = pin_uuids
+                .get(&std::ptr::from_ref(pin))
+                .copied()
+                .unwrap_or_default();
             let placed = symbol.placed_pins.get(&number);
             let pin = selected_alternate_pin(pin, placed.and_then(|pin| pin.alternate.as_deref()));
             let mut inner = Vec::new();
-            for operation in pin_operations(
-                &pin,
-                budget.remaining_points(),
-                &mut point_count,
-                Position::START,
-            )? {
+            for operation in pin_operations(&pin, usize::MAX, &mut point_count, Position::START)? {
                 inner.push(transform_operation(operation, transform)?);
             }
-            for operation in pin_text_operations(
+            for operation in placed_pin_text_operations(
                 &pin,
                 settings,
                 Some(default_line_width_nm),
                 &mut text_budget,
                 Position::START,
+                |point| transform_point(point, transform),
             )? {
-                inner.push(transform_pin_text(operation, transform)?);
+                inner.push(placed_pin_text(operation)?);
             }
             if inner.is_empty() {
                 continue;
             }
-            ensure_operation_room(result.len(), inner.len().saturating_add(2), budget)?;
-            let source_uuid = placed.map_or("", |pin| pin.uuid.as_str());
             let base = pin_group_id(&symbol.uuid, &number, source_uuid);
             if base.is_empty() {
                 result.extend(inner);
@@ -606,16 +631,131 @@ fn placed_pin_operations(
                     lib_pin_uuid,
                 },
             };
-            budget.charge_metadata(block_metadata_bytes(&block))?;
+            let start = result.len();
             result.push(SchematicPlotOperation::StartSymbolPinBlock(block));
             result.extend(inner);
             result.push(SchematicPlotOperation::EndBlock);
+            capture_pin_block(&result, start, source_uuid, budget, &mut blocks)?;
         }
     }
-    for operation in &result {
-        charge_operation_payload(budget, operation)?;
+    Ok((result, blocks))
+}
+
+fn capture_pin_block(
+    operations: &[SchematicPlotOperation],
+    start: usize,
+    source_uuid: &str,
+    budget: &mut PlotBudget,
+    blocks: &mut Vec<PinSourceBlock>,
+) -> Result<(), Error> {
+    if budget.owned.is_none() {
+        return Ok(());
     }
-    Ok(result)
+    let Some(SchematicPlotOperation::StartSymbolPinBlock(block)) = operations.get(start) else {
+        return Err(model_error(
+            "native pin capture does not address its emitted block",
+        ));
+    };
+    blocks.push(PinSourceBlock {
+        start,
+        end: operations.len() - 1,
+        number: block.extra_attrs.pin.clone(),
+        source_pin_uuid: (!source_uuid.is_empty()).then(|| source_uuid.to_owned()),
+    });
+    Ok(())
+}
+
+fn append_owned_record(
+    record: SchematicPlotRecord,
+    source_index: usize,
+    blocks: Vec<PinSourceBlock>,
+    properties: Vec<PropertySource>,
+    budget: &mut PlotBudget,
+    records: &mut Vec<SchematicPlotRecord>,
+) -> Result<(), Error> {
+    budget.capture_source(
+        records.len(),
+        None,
+        super::owned::NativePlotSource::Symbol(source_index),
+    );
+    for property in properties {
+        budget.capture_source(
+            records.len(),
+            None,
+            super::owned::NativePlotSource::Property {
+                symbol_index: source_index,
+                operation_index: property.operation_index,
+                name: property.name,
+                whole_value: property.whole_value,
+            },
+        );
+    }
+    for block in blocks {
+        budget.capture_source(
+            records.len(),
+            Some((block.start, block.end)),
+            super::owned::NativePlotSource::Pin {
+                symbol_index: source_index,
+                number: block.number,
+                source_pin_uuid: block.source_pin_uuid,
+            },
+        );
+    }
+    records.push(record);
+    Ok(())
+}
+
+fn apply_owned_symbol(
+    symbol: &mut PlacedSymbol,
+    source_index: usize,
+    budget: &PlotBudget,
+) -> Result<(), Error> {
+    let Some(capture) = &budget.owned else {
+        return Ok(());
+    };
+    let source = capture
+        .input
+        .symbols
+        .get(source_index)
+        .ok_or_else(|| model_error("owned symbol source is absent"))?;
+    let effective = &source.effective;
+    if effective.symbol_index != source_index
+        || effective.uuid != symbol.uuid
+        || effective.lib_id != symbol.lib_id
+    {
+        return Err(model_error(
+            "owned symbol source contradicts renderer placement",
+        ));
+    }
+    symbol.unit = u32::try_from(effective.unit)
+        .map_err(|_| model_error("effective symbol unit is outside renderer range"))?;
+    symbol.convert = u32::try_from(effective.convert)
+        .map_err(|_| model_error("effective symbol convert is outside renderer range"))?;
+    symbol.in_bom = effective.in_bom;
+    symbol.on_board = effective.on_board;
+    symbol.dnp = effective.dnp;
+    symbol.exclude_from_sim = effective.exclude_from_sim;
+    symbol.in_pos_files = effective.in_pos_files;
+    symbol.effective_reference = Some(effective.reference.clone());
+    symbol.effective_suffix = Some(
+        crate::schematic_connectivity::subpart_reference(effective.unit, capture.input.subparts)
+            .map_err(model_error)?,
+    );
+    for property in &mut symbol.properties {
+        let key = value_at(property, 1).unwrap_or_default();
+        let value = if key == "Reference" {
+            Some(&effective.reference)
+        } else {
+            effective.fields.get(&key)
+        };
+        if let Some(value) = value
+            && let Sexp::List(parts) = property
+            && parts.len() > 2
+        {
+            parts[2] = Sexp::Quoted(value.clone());
+        }
+    }
+    Ok(())
 }
 
 fn placed_pin_root_bboxes(subsymbols: &[&Sexp], transform: Transform) -> Result<Vec<Bbox>, Error> {
@@ -811,18 +951,11 @@ fn transform_operation(
     Ok(SchematicPlotOperation::Plotter(transformed))
 }
 
-fn transform_pin_text(
-    operation: PlotterOperation,
-    transform: Transform,
-) -> Result<SchematicPlotOperation, Error> {
-    let PlotterOperation::Text(mut text) = operation else {
-        return transform_operation(operation, transform);
+/// Pin text is laid out on the page already (`placed_pin_text_operations`).
+fn placed_pin_text(operation: PlotterOperation) -> Result<SchematicPlotOperation, Error> {
+    let PlotterOperation::Text(text) = operation else {
+        return Err(model_error("pin text emitted a non-text operation"));
     };
-    [text.x, text.y] = transform_point([text.x, text.y], transform)?;
-    text.orient_deg = transform_orient(text.orient_deg, transform)?;
-    if transform.mirror_x ^ transform.mirror_y {
-        text.h_align = flip_h(text.h_align);
-    }
     Ok(SchematicPlotOperation::Text(SchematicTextOperation {
         text,
         hyperlink_href: None,
@@ -910,10 +1043,21 @@ fn append_properties(
     metrics: Option<&PlotterTextCacheSession<'_>>,
     budget: &mut PlotBudget,
     operations: &mut Vec<SchematicPlotOperation>,
-    reserved_operations: usize,
-) -> Result<(), Error> {
+) -> Result<Vec<PropertySource>, Error> {
+    let mut property_sources = Vec::new();
+    let mut property_counts = BTreeMap::new();
+    if budget.owned.is_some() {
+        for property in &symbol.properties {
+            *property_counts
+                .entry(value_at(property, 1).unwrap_or_default())
+                .or_insert(0usize) += 1;
+        }
+    }
     let suffix = if unit_count > 1 {
-        unit_suffix(symbol.unit)
+        symbol
+            .effective_suffix
+            .clone()
+            .unwrap_or_else(|| unit_suffix(symbol.unit))
     } else {
         String::new()
     };
@@ -925,7 +1069,10 @@ fn append_properties(
         let mut value = resolved_property_value(property, symbol);
         if key == "Reference" {
             value = instance_reference(symbol, &context.sheet_instance_path);
-            if !value.is_empty() && !suffix.is_empty() && !value.ends_with(&suffix) {
+            if !value.is_empty()
+                && !suffix.is_empty()
+                && (symbol.effective_suffix.is_some() || !value.ends_with(&suffix))
+            {
                 value.push_str(&suffix);
             }
         }
@@ -938,11 +1085,6 @@ fn append_properties(
         if value.is_empty() {
             continue;
         }
-        ensure_operation_room(
-            operations.len(),
-            reserved_operations.saturating_add(1),
-            budget,
-        )?;
         let color = match key.as_str() {
             "Reference" => REFERENCE_COLOR,
             "Value" => VALUE_COLOR,
@@ -963,16 +1105,21 @@ fn append_properties(
             at.angle
         };
         let (x, y) = property_center(property, symbol, &value, &style, metrics)?;
-        budget.charge_text(value.len())?;
-        budget.charge_metadata(
-            key.len()
-                .saturating_add(style.color.len())
-                .saturating_add(style.font_face.len())
-                .saturating_add(style.hyperlink_href.as_deref().map_or(0, str::len)),
-        )?;
+        if budget.owned.is_some() {
+            let raw = value_at(property, 2).unwrap_or_default();
+            property_sources.push(PropertySource {
+                operation_index: operations.len(),
+                name: key.clone(),
+                whole_value: key != "Reference"
+                    && !child_yes(property, "show_name", false)
+                    && !raw.contains("${")
+                    && !raw.contains(['\r', '\n'])
+                    && property_counts.get(&key) == Some(&1),
+            });
+        }
         operations.push(schematic_text(x, y, value, orient, style, false));
     }
-    Ok(())
+    Ok(property_sources)
 }
 
 fn resolved_property_value(property: &Sexp, symbol: &PlacedSymbol) -> String {
@@ -1012,19 +1159,23 @@ fn property_center(
     }
     let mut local_y = 0i64;
     let line_height_iu = measured.1 / 100;
-    let center_offset = checked_add(
-        (line_height_iu / 2)
-            .checked_sub(ki_round(line_height_iu as f64 * 0.17)?)
-            .and_then(|value| value.checked_mul(100))
-            .ok_or_else(|| model_error("Schematic symbol field offset overflowed"))?,
-        if value.contains("~{") {
-            ((line_height_iu as f64 * (1.0 / 6.0)) as i64 / 2)
-                .checked_mul(100)
-                .ok_or_else(|| model_error("Schematic symbol overbar offset overflowed"))?
-        } else {
-            0
-        },
-    )?;
+    let center_offset = if metrics.is_none() {
+        style.size_y_nm / 2
+    } else {
+        checked_add(
+            (line_height_iu / 2)
+                .checked_sub(ki_round(line_height_iu as f64 * 0.17)?)
+                .and_then(|value| value.checked_mul(100))
+                .ok_or_else(|| model_error("Schematic symbol field offset overflowed"))?,
+            if value.contains("~{") {
+                ((line_height_iu as f64 * (1.0 / 6.0)) as i64 / 2)
+                    .checked_mul(100)
+                    .ok_or_else(|| model_error("Schematic symbol overbar offset overflowed"))?
+            } else {
+                0
+            },
+        )?
+    };
     if v == PlotterTextVAlign::Top {
         local_y = center_offset;
     } else if v == PlotterTextVAlign::Bottom {
@@ -1059,8 +1210,12 @@ fn measure_text(
     text: &str,
     style: &super::annotation_render::TextStyle,
 ) -> Result<(i64, i64), Error> {
-    let metrics = metrics
-        .ok_or_else(|| model_error("Placed symbol metrics require explicit font resources"))?;
+    let Some(metrics) = metrics else {
+        return Ok((
+            super::text_metrics::width_nm(text, style.size_x_nm)?,
+            style.size_y_nm,
+        ));
+    };
     let measured = metrics.measure(PlotterTextLayout {
         text,
         face: &style.font_face,
@@ -1084,6 +1239,9 @@ fn measure_text(
 }
 
 fn instance_reference(symbol: &PlacedSymbol, path: &str) -> String {
+    if let Some(reference) = &symbol.effective_reference {
+        return reference.clone();
+    }
     let target = path.trim_end_matches('/');
     symbol
         .references
@@ -1468,18 +1626,13 @@ pub(super) fn union_bbox(left: Option<Bbox>, right: Option<Bbox>) -> Option<Bbox
     }
 }
 
-fn overlapping_indices(
-    entries: &[PrimaryEntry],
-    maximum_checks: usize,
-) -> Result<Vec<usize>, Error> {
-    let mut checks = 0usize;
+fn overlapping_indices(entries: &[PrimaryEntry]) -> Vec<usize> {
     let mut overlapping = BTreeSet::new();
     for left in 0..entries.len() {
         let Some(a) = entries[left].overlap_bbox else {
             continue;
         };
         for (right, entry) in entries.iter().enumerate().skip(left + 1) {
-            checks = checked_count(checks, 1, maximum_checks)?;
             let Some(b) = entry.overlap_bbox else {
                 continue;
             };
@@ -1489,152 +1642,7 @@ fn overlapping_indices(
             }
         }
     }
-    Ok(overlapping.into_iter().collect())
-}
-
-fn charge_operations(
-    budget: &mut PlotBudget,
-    operations: &[SchematicPlotOperation],
-) -> Result<(), Error> {
-    let points = operations.iter().map(operation_points).sum();
-    budget.charge(1, operations.len(), points)
-}
-
-fn operation_points(operation: &SchematicPlotOperation) -> usize {
-    match operation {
-        SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(value)) => value.points.len(),
-        SchematicPlotOperation::Plotter(PlotterOperation::ArcThreePoint(_)) => 3,
-        SchematicPlotOperation::Plotter(PlotterOperation::BezierCurve(_)) => 4,
-        SchematicPlotOperation::Plotter(PlotterOperation::Rect(_))
-        | SchematicPlotOperation::Plotter(PlotterOperation::ThickSegment(_))
-        | SchematicPlotOperation::StyledThickSegment(_) => 2,
-        SchematicPlotOperation::Plotter(PlotterOperation::Circle(_))
-        | SchematicPlotOperation::Text(_) => 1,
-        _ => 0,
-    }
-}
-
-fn charge_operation_payload(
-    budget: &mut PlotBudget,
-    operation: &SchematicPlotOperation,
-) -> Result<(), Error> {
-    match operation {
-        SchematicPlotOperation::Text(value) => {
-            budget.charge_text(value.text.text.len())?;
-            budget.charge_metadata(
-                value
-                    .text
-                    .color
-                    .len()
-                    .saturating_add(value.text.font_face.len())
-                    .saturating_add(value.hyperlink_href.as_deref().map_or(0, str::len)),
-            )?;
-        }
-        SchematicPlotOperation::Plotter(operation) => {
-            budget.charge_metadata(plotter_metadata_bytes(operation))?;
-        }
-        SchematicPlotOperation::StyledThickSegment(value) => {
-            budget.charge_metadata(value.stroke_color.len())?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn plotter_metadata_bytes(operation: &PlotterOperation) -> usize {
-    match operation {
-        PlotterOperation::ArcThreePoint(value) => {
-            optional_colors(&value.stroke_color, &value.fill_color)
-        }
-        PlotterOperation::Circle(value) => optional_colors(&value.stroke_color, &value.fill_color),
-        PlotterOperation::Rect(value) => optional_colors(&value.stroke_color, &value.fill_color),
-        PlotterOperation::PlotPoly(value) => {
-            optional_colors(&value.stroke_color, &value.fill_color)
-        }
-        PlotterOperation::BezierCurve(value) => value.stroke_color.as_deref().map_or(0, str::len),
-        PlotterOperation::Text(value) => {
-            value.text.len() + value.color.len() + value.font_face.len()
-        }
-        _ => 0,
-    }
-}
-
-fn optional_colors(left: &Option<String>, right: &Option<String>) -> usize {
-    left.as_deref().map_or(0, str::len) + right.as_deref().map_or(0, str::len)
-}
-
-fn symbol_metadata_bytes(symbol: &PlacedSymbol, reference: &str) -> Result<usize, Error> {
-    [
-        symbol.uuid.len(),
-        symbol.lib_id.len(),
-        symbol.lib_name.len(),
-        reference.len(),
-        symbol.mirror.as_deref().map_or(0, str::len),
-    ]
-    .into_iter()
-    .try_fold(0usize, |sum, value| {
-        sum.checked_add(value).ok_or_else(limit_error)
-    })
-}
-
-fn block_metadata_bytes(block: &SchematicSymbolPinBlock) -> usize {
-    let attrs = &block.extra_attrs;
-    block.label.len()
-        + block.data_uuid.len()
-        + block.object_id.len()
-        + attrs.primitive.len()
-        + attrs.object_type.len()
-        + attrs.pin.len()
-        + attrs.symbol_uuid.len()
-        + attrs.designator.len()
-        + attrs.lib_pin_uuid.len()
-        + "symbol_pin".len()
-}
-
-fn checked_count(current: usize, additional: usize, maximum: usize) -> Result<usize, Error> {
-    current
-        .checked_add(additional)
-        .filter(|value| *value <= maximum)
-        .ok_or_else(limit_error)
-}
-
-fn ensure_operation_room(
-    current: usize,
-    additional: usize,
-    budget: &PlotBudget,
-) -> Result<(), Error> {
-    current
-        .checked_add(additional)
-        .filter(|value| *value <= budget.remaining_operations())
-        .map(|_| ())
-        .ok_or_else(limit_error)
-}
-
-fn symbol_input_points(symbol: &PlacedSymbol, subsymbols: &[&Sexp]) -> Result<usize, Error> {
-    let mut points = symbol.properties.len();
-    for subsymbol in subsymbols {
-        points = points
-            .checked_add(children(subsymbol, "text").count())
-            .and_then(|value| value.checked_add(children(subsymbol, "pin").count()))
-            .ok_or_else(limit_error)?;
-        for (head, default) in [
-            ("rectangle", 2usize),
-            ("circle", 1),
-            ("arc", 3),
-            ("polyline", 0),
-            ("bezier", 0),
-        ] {
-            for shape in children(subsymbol, head) {
-                let count = if default == 0 {
-                    child(shape, "pts").map_or(0, |pts| children(pts, "xy").count())
-                } else {
-                    default
-                };
-                points = points.checked_add(count).ok_or_else(limit_error)?;
-            }
-        }
-    }
-    Ok(points)
+    overlapping.into_iter().collect()
 }
 
 fn checked_add(left: i64, right: i64) -> Result<i64, Error> {
@@ -1677,6 +1685,17 @@ fn round_to_100(value: f64) -> Result<i64, Error> {
         .checked_mul(100)
         .and_then(|value| checked_add(value, 0).ok())
         .ok_or_else(|| model_error("Schematic symbol metric is unsafe"))
+}
+
+/// KiCad 10.0.8 `SCH_PIN::PlotPinTexts` (eeschema/sch_pin.cpp:910-914, KiCad
+/// 9773c27e0f, issue 24796) adds the painter's pin-text clearance,
+/// `KiROUND(24 * text_offset_ratio)` mils, to the plotted pin-number and
+/// outside pin-name offsets: 4 mil at the default ratio 0.15, 7 mil at 0.3.
+fn pin_text_offset_nm(text_offset_ratio: f64) -> Result<i64, Error> {
+    const NM_PER_MIL: i64 = 25_400;
+    ki_round(24.0 * text_offset_ratio)?
+        .checked_mul(NM_PER_MIL)
+        .ok_or_else(|| model_error("Schematic pin text offset is unsafe"))
 }
 
 fn ki_round(value: f64) -> Result<i64, Error> {

@@ -39,3 +39,13 @@ as the generated config. For pcb-layer-step, color and body policy lives
 under `features.*`, pad highlighting lives under
 `features.component_pads.highlight_rules`, and STEP body ids use
 `step_body_name`.
+
+## Amendment 2026-11-25: one commented default for pcb-svg
+
+pcb-svg's defaults and the config it writes come from one commented JSONC
+file, `resources/pcb.svg.default.jsonc`, instead of a JSON payload plus
+comment tables. Python and Rust both read their defaults from it, and a
+written config is that file with its `"components": {}` line replaced by the
+assembly part rules' generated entries, written with LF line ends. The file's
+comments follow the rules above; a field added to the contract gets its comment
+there.

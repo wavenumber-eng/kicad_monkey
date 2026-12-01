@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from typing import Any, List, Optional
 
 from .kicad_base import find_element, get_value
 from .kicad_sexpr import SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
 
 
 class WksCorner(Enum):
@@ -87,22 +88,23 @@ class WksSetup:
     top_margin: float = 10.0
     bottom_margin: float = 10.0
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'WksSetup':
         """Parse from (setup ...) element."""
-        # textsize is (textsize X Y)
-        textsize_elem = find_element(sexp, 'textsize')
+        reader = SexpReader(sexp, start_index=1)
+        textsize_elem = reader.take_last('textsize')
         text_size_x = float(textsize_elem[1]) if textsize_elem and len(textsize_elem) > 1 else 1.5
         text_size_y = float(textsize_elem[2]) if textsize_elem and len(textsize_elem) > 2 else text_size_x
 
-        linewidth = float(get_value(sexp, 'linewidth', 0.15))
-        textlinewidth = float(get_value(sexp, 'textlinewidth', 0.15))
-        left_margin = float(get_value(sexp, 'left_margin', 10.0))
-        right_margin = float(get_value(sexp, 'right_margin', 10.0))
-        top_margin = float(get_value(sexp, 'top_margin', 10.0))
-        bottom_margin = float(get_value(sexp, 'bottom_margin', 10.0))
+        linewidth = float(reader.take_value('linewidth', 0.15))
+        textlinewidth = float(reader.take_value('textlinewidth', 0.15))
+        left_margin = float(reader.take_value('left_margin', 10.0))
+        right_margin = float(reader.take_value('right_margin', 10.0))
+        top_margin = float(reader.take_value('top_margin', 10.0))
+        bottom_margin = float(reader.take_value('bottom_margin', 10.0))
 
         return cls(
             text_size_x=text_size_x,
@@ -113,6 +115,7 @@ class WksSetup:
             right_margin=right_margin,
             top_margin=top_margin,
             bottom_margin=bottom_margin,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -124,13 +127,12 @@ class WksSetup:
         result.append(['linewidth', self.linewidth])
         result.append(['textlinewidth', self.textlinewidth])
 
-        # KiCad always emits all four margins (ds_data_model_io.cpp:226-229),
-        # even when they match the page-layout defaults.
         result.append(['left_margin', self.left_margin])
         result.append(['right_margin', self.right_margin])
         result.append(['top_margin', self.top_margin])
         result.append(['bottom_margin', self.bottom_margin])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 

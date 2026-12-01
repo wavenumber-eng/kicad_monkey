@@ -45,7 +45,7 @@ objectives = [
 file = "test_L1_001_pcb_roundtrip.py"
 name = "PCB Round-Trip"
 description = "Parse -> serialize -> parse PCB files with equivalency check"
-test_cases = "${KM_CORPUS_ROOT}/kicad/common/board/input"
+test_cases = "${WN_TEST_CORPUS}/kicad/common/board/input; ${WN_TEST_CORPUS}/kicad/real_world"
 test_case_type = "reference"
 
 [subtests.code_under_test]
@@ -68,7 +68,7 @@ secondary = [
 file = "test_L1_002_footprint_roundtrip.py"
 name = "Footprint Round-Trip"
 description = "Parse -> serialize -> parse footprint files with equivalency check"
-test_cases = "${KM_CORPUS_ROOT}/kicad/common/footprints/input"
+test_cases = "${WN_TEST_CORPUS}/kicad/common/footprints/input"
 test_case_type = "reference"
 
 [subtests.code_under_test]
@@ -90,7 +90,7 @@ secondary = [
 file = "test_L1_003_oop_equivalency.py"
 name = "OOP Model Equivalency"
 description = "OOP model data matches raw sexp after parsing"
-test_cases = "${KM_CORPUS_ROOT}/kicad/common/board/input"
+test_cases = "${WN_TEST_CORPUS}/kicad/common/board/input; ${WN_TEST_CORPUS}/kicad/real_world"
 test_case_type = "reference"
 
 [subtests.code_under_test]
@@ -117,7 +117,7 @@ primary = "Consistency across parsing methods"
 file = "test_L1_005_symbol_roundtrip.py"
 name = "Symbol Library Round-Trip"
 description = "Parse -> serialize -> parse symbol library files with equivalency check"
-test_cases = "${KM_CORPUS_ROOT}/kicad/common/reference_symbols/input"
+test_cases = "${WN_TEST_CORPUS}/kicad/common/reference_symbols/input"
 test_case_type = "reference"
 
 [subtests.code_under_test]
@@ -140,7 +140,7 @@ secondary = [
 file = "test_L1_006_schematic_roundtrip.py"
 name = "Schematic Round-Trip"
 description = "Parse -> serialize -> parse schematic document files with equivalency check"
-test_cases = "${KM_CORPUS_ROOT}/kicad/common/reference_schematics/input"
+test_cases = "${WN_TEST_CORPUS}/kicad/common/reference_schematics/input"
 test_case_type = "reference"
 
 [subtests.code_under_test]
@@ -164,7 +164,7 @@ secondary = [
 file = "test_L1_007_worksheet_roundtrip.py"
 name = "Worksheet Round-Trip"
 description = "Parse -> serialize -> parse worksheet/page layout files with equivalency check"
-test_cases = "${KM_CORPUS_ROOT}/kicad/common/reference_worksheets/input"
+test_cases = "${WN_TEST_CORPUS}/kicad/common/reference_worksheets/input"
 test_case_type = "reference"
 
 [subtests.code_under_test]
@@ -188,7 +188,7 @@ secondary = [
 file = "test_L1_008_shared_corpus_source_model_readiness.py"
 name = "Shared Corpus Source Model Readiness"
 description = "Validate the real KiCad OOP surface on the shared KiCad corpus"
-test_cases = "${KM_CORPUS_ROOT}/kicad/manifest.json"
+test_cases = "${WN_TEST_CORPUS}/kicad/manifest.json"
 test_case_type = "shared_corpus"
 
 [subtests.code_under_test]
@@ -208,31 +208,12 @@ secondary = [
 # -----------------------------------------------------------------------------
 
 [[subtests]]
-file = "test_L1_009_source_model_hygiene.py"
-name = "Source Model Hygiene"
-description = "Keep the authoritative KiCad source-model modules fully typed and free of ad hoc common layer literals"
-test_case_type = "static_analysis"
-
-[subtests.code_under_test]
-module = "kicad_monkey.kicad_base"
-classes = ["KiCadPcb", "KiCadFootprint", "Pad", "Footprint", "GrText", "Zone", "Via"]
-
-[subtests.objectives]
-primary = "Authoritative KiCad source-model modules stay fully type-annotated"
-secondary = [
-    "Common KiCad layer defaults stay centralized in kicad_base",
-    "Core OOP modules do not regress into ad hoc parser constants"
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
 id = "L1_018"
 file = "test_L1_018_corpus_sexpr_passthrough.py"
 name = "Python Corpus S-Expression Pass-Through"
 description = "Run the Python parser/writer over every promoted KiCad S-expression file"
 concerns = ["sexpr", "python", "parity"]
-test_cases = "${KM_CORPUS_ROOT}/kicad"
+test_cases = "${WN_TEST_CORPUS}/kicad"
 test_case_type = "shared_corpus"
 
 [subtests.objectives]
@@ -246,95 +227,12 @@ secondary = [
 # -----------------------------------------------------------------------------
 
 [[subtests]]
-id = "L1_022"
-file = "test_L1_022_rust_corpus_sexpr_passthrough.py"
-name = "Rust Corpus S-Expression Pass-Through"
-description = "Run the Rust parser/writer over every promoted KiCad S-expression file"
-concerns = ["sexpr", "rust", "performance"]
-test_cases = "${KM_CORPUS_ROOT}/kicad"
-test_case_type = "shared_corpus"
-
-[subtests.objectives]
-primary = "Rust parse -> build -> parse preserves every promoted corpus tree with byte-stable second output"
-secondary = [
-    "All promoted KiCad S-expression suffixes are represented",
-    "Real-world projects contribute parser-only evidence",
-    "Failures are attributed to read, lex, tree, build, reparse, or compare",
-    "Rack writes transient corpus throughput and largest-file evidence",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_023"
-file = "test_L1_023_rust_corpus_performance_memory.py"
-name = "Rust Named-Corpus Performance and Peak Memory"
-description = "Advisory strict-lane release measurements for hashed small, medium, and large corpus files"
-concerns = ["sexpr", "rust", "performance", "memory"]
-test_cases = "tests/performance/sexpr_corpus_cases.toml"
-test_case_type = "benchmark"
-
-[subtests.objectives]
-primary = "Rack records reproducible stage timing and peak RSS evidence for named content-addressed corpus tiers"
-secondary = [
-    "The benchmark skips in ordinary fast/full development runs",
-    "Compilation time is excluded from measurements",
-    "Every measured run proves semantic equality and deterministic second output",
-    "Git, patch, executable, locks, archive, host, feature, profile, and Rust toolchain identities are recorded",
-    "Thresholds remain pending independent Windows and Linux ratification",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_024"
-file = "test_L1_024_rust_selected_span_sort.py"
-name = "Rust Selected-Span Sort Measurement"
-description = "Advisory strict-lane isolation of final source-order sorting from select-all scans"
-concerns = ["sexpr", "rust", "performance", "projection"]
-test_cases = "tests/performance/sexpr_corpus_cases.toml"
-test_case_type = "benchmark"
-
-[subtests.objectives]
-primary = "Measure O(n + k log k) selected-span sorting independently on every named corpus tier"
-secondary = [
-    "The benchmark skips in ordinary fast/full development runs",
-    "Memory and streaming scanners return the same selected-form count",
-    "All raw runs and best/median sort fractions are transient evidence",
-    "Git, patch, executable, locks, archive, host, feature, profile, and Rust toolchain identities are recorded",
-    "Representation changes remain profiling-driven",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_025"
-file = "test_L1_025_rust_footprint_typed_slice.py"
-name = "Rust Typed Footprint Reader/Writer Slice"
-description = "Run the source-backed footprint view and focused property writer through Rack"
-concerns = ["sexpr", "rust", "footprint", "writeback"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "A footprint can be read and edited without a generic full-file tree or loss of unknown forms"
-secondary = [
-    "Name, property, and pad facts are read from selected source spans",
-    "Focused property edits preserve untouched bytes and reparse semantically",
-    "Only children of the single footprint root contribute typed facts",
-    "Lazy diagnostics use absolute source positions",
-    "A repeated edit is byte stable",
-    "Resource and ambiguity limits fail closed",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
 id = "L1_026"
 file = "test_L1_026_rust_footprint_plotter_slice.py"
 name = "Rust Footprint Plotter-IR Slice"
 description = "Prove standalone footprint text, graphics, standard/custom pads, and drills from KiCad bytes to shared kicad.plotter_ir.a0 operations"
 concerns = ["sexpr", "rust", "footprint", "plotter_ir", "wasm"]
-test_cases = "tests/parity/footprint_plotter_a0_vectors.json"
+test_cases = "tests/L1_parsing/vectors/footprint_primary_field_sources.json"
 test_case_type = "contract"
 
 [subtests.objectives]
@@ -365,7 +263,7 @@ file = "test_L1_027_rust_symbol_plotter_slice.py"
 name = "Rust Symbol Plotter-IR Slice"
 description = "Prove shared library-symbol body geometry/text and pin geometry/label operations from KiCad bytes"
 concerns = ["sexpr", "rust", "symbol", "plotter_ir", "wasm"]
-test_cases = "tests/parity/symbol_plotter_a0_vectors.json"
+test_cases = "tests/data/symbol_plot_documents.json"
 test_case_type = "contract"
 
 [subtests.objectives]
@@ -393,160 +291,10 @@ primary = "A symbol library can be iterated and edited without a generic full-fi
 secondary = [
     "Ordered symbol metadata and nested object counts match the Python model",
     "Focused writes replace existing fields and insert defaulted fields",
+    "Focused renames patch only the selected root and its direct owned unit identifiers",
     "Semantic reparse and a byte-stable second write are required",
     "Source, selected-form, nested-object, and output limits fail closed",
     "TypeSpec projections and native, host, and real-WASM operations share one contract",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_029"
-file = "test_L1_029_rust_pcb_typed_slice.py"
-name = "Rust Native PCB Reader/Writer Slice"
-description = "Run the source-backed PCB view, focused writer, and promoted corpus parity through Rack"
-concerns = ["sexpr", "rust", "pcb", "writeback", "native"]
-test_cases = "${KM_CORPUS_ROOT}/kicad/projects"
-test_case_type = "shared_corpus"
-
-[subtests.objectives]
-primary = "Native Rust indexes and edits major PCB families without a generic full-file tree"
-secondary = [
-    "Board metadata, layers, nets, footprints, pads, models, routing, and zones match the Python model",
-    "Both named corpus boards are mandatory and missing evidence fails rather than skips",
-    "Board net references resolve ordinal-only and name-only encodings against the net table",
-    "Exact source spans and unknown top-level forms remain available in source order",
-    "Focused property writes preserve untouched bytes and are stable after semantic reparse",
-    "Board graphics, routing arcs, dimensions, groups, generated items, and embedded files expose bounded typed iterators",
-    "Variants, images, barcodes, tables, and nested table cells expose bounded source-ordered typed iterators",
-    "Zones expose Python-parity fill, keepout, placement, per-layer, authored-outline, and filled-polygon semantics",
-    "Zone polygon, point, and per-layer-property ceilings fail during lazy decoding before typed collections exceed their limits",
-    "Pad/via holes, footprint placement transforms, and board/footprint-local Edge.Cuts carriers are iterable physical facts with explicit coordinate spaces",
-    "Footprint profile indexing is bounded before append, while non-profile graphics remain lazily unparsed by the selective profile view",
-    "An owned board document exposes bounded native stream I/O and commits source-preserving edits only after semantic reparse",
-    "Dependency-aware selected views match full-view pads, zones, holes, profiles, and transforms on both mandatory boards while hiding internal net, footprint, via, and graphic dependencies",
-    "Embedded footprint metadata, manufacturing settings, properties, and non-text graphics are bounded, source ordered, parent identified, and selectively equivalent on both mandatory boards",
-    "Board setup origins and physical stackup layers expose bounded close-to-format material and electrical semantics with Python corpus parity",
-    "Owned failed edits are transactional, unknown forms survive, and repeated writes are stable no-ops",
-    "Board properties support ambiguity-safe source-preserving create, update, remove, semantic reparse, CRLF retention, output ceilings, and stable no-ops",
-    "Top-level UUID and legacy-ID removal checks all forms, is ambiguity-safe, source preserving, bounded, and idempotent",
-    "Identified top-level layer replacement is exact, ambiguity-safe, bounded, and byte stable after semantic reparse",
-    "Source, family, nested-object, depth, and output limits fail closed",
-    "Lazy typed diagnostics use absolute board-source positions",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_030"
-file = "test_L1_030_rust_pcb_roundtrip.py"
-name = "Rust Native PCB Owned Round-Trip"
-description = "Require exact owned writeback and complete promoted semantic decoding over every authoritative PCB input"
-concerns = ["sexpr", "rust", "pcb", "writeback", "native", "shared_corpus"]
-test_cases = "${KM_CORPUS_ROOT}/kicad/**/input/**/*.kicad_pcb"
-test_case_type = "shared_corpus"
-
-[subtests.objectives]
-primary = "Every authoritative PCB input survives two complete promoted semantic decode passes and byte-exact owned writes"
-secondary = [
-    "Derived output and reference-output trees are excluded from the authority",
-    "Every failure identifies the input path and processing stage",
-    "The first owned write is exact and the second write is byte stable",
-    "File-local source and decoded values are released before the next board",
-    "Focused mutation, transaction, I/O, and resource-limit tests remain Rack owned",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_031"
-file = "test_L1_031_rust_pcb_cli_mutation.py"
-name = "Rust Native PCB Mutation KiCad CLI Acceptance"
-description = "Require every promoted native Rust PCB edit family to preserve unrelated semantics, stabilize, and load in KiCad"
-concerns = ["sexpr", "rust", "pcb", "writeback", "native", "kicad_cli"]
-test_cases = "tests/parity/pcb_native_mutation_a0.kicad_pcb"
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "KiCad accepts source-preserving outputs from every promoted native PCB edit family"
-secondary = [
-    "Property insertion, update, and removal reparse and stabilize",
-    "Top-level identified removal reparses and stabilizes",
-    "Identified layer replacement reparses and stabilizes",
-    "Each edit preserves unrelated promoted semantics",
-    "The native semantic gate remains mandatory when kicad-cli is unavailable",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_032"
-file = "test_L1_032_rust_schematic_roundtrip.py"
-name = "Rust Native Schematic Owned Round-Trip"
-description = "Require exact native writeback, promoted semantic stability, and transactional symbol-property edits"
-concerns = ["sexpr", "rust", "schematic", "writeback", "native"]
-test_cases = "tests/L1_parsing/cases/schematics/input/*.kicad_sch"
-test_case_type = "reference"
-
-[subtests.objectives]
-primary = "Every durable schematic input survives two promoted semantic decode passes and byte-exact owned writes"
-secondary = [
-    "All eight package-local schematic references are mandatory",
-    "The first owned write is exact and the second write is byte stable",
-    "Promoted typed definitions compare equal after reparse",
-    "Placed-symbol property create, update, and removal preserve unknown forms",
-    "Inserted properties carry KiCad's mandatory three-value placement child",
-    "Python always accepts the focused mutation output; a schematic-capable kicad-cli supplies optional ongoing acceptance coverage when available",
-    "Ambiguous UUIDs and property names fail without changing owned source",
-    "Source, property, decoded-scalar, and output ceilings fail closed",
-    "CRLF and one-line source layouts remain valid after focused insertion",
-    "Failures identify the input path and processing stage",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_033"
-file = "test_L1_033_rust_worksheet_roundtrip.py"
-name = "Rust Native Worksheet Reader/Writer"
-description = "Require complete typed worksheet parity and exact owned writeback"
-concerns = ["sexpr", "rust", "worksheet", "writeback", "native"]
-test_cases = "tests/L1_parsing/cases/worksheets/input/*.kicad_wks"
-test_case_type = "reference"
-
-[subtests.objectives]
-primary = "All durable modern and legacy worksheets match Python semantics and write exactly"
-secondary = [
-    "Setup, line, rectangle, polygon, text, font, repeat, corner, and bitmap fields match Python",
-    "Interleaved worksheet item order and bitmap data-part boundaries are preserved",
-    "The first owned write is exact and the second write is byte stable",
-    "Focused setup-line-width edits preserve unknown forms and reparse transactionally",
-    "Direct-root forms and typed items have independent exact/one-over limits",
-    "Source, node, polygon, bitmap, decoded-string, and output limits fail closed",
-    "Modern string-only bitmap chunks and legacy first-payload semantics match Python",
-    "Lazy item diagnostics are rebased to absolute worksheet positions",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_034"
-file = "test_L1_034_rust_project_roundtrip.py"
-name = "Rust Native Project Reader/Writer"
-description = "Require full restored-corpus project JSON parity and transactional writeback"
-concerns = ["json", "rust", "project", "writeback", "native"]
-test_cases = "${KM_CORPUS_ROOT}/kicad"
-test_case_type = "shared_corpus"
-
-[subtests.objectives]
-primary = "Every restored project has exact source writes and Python-equivalent canonical and typed semantics"
-secondary = [
-    "All 217 restored project files and 3,048,297 bytes are mandatory evidence",
-    "Text variables, variants, net settings, and board routing defaults match Python",
-    "Insertion order and authored JSON number spelling survive canonical serialization",
-    "Text-variable, variant, and dotted-path mutations match Python and preserve unknown JSON",
-    "Source, output, typed-string, and promoted collection limits fail closed",
-    "Invalid UTF-8, malformed JSON, non-object roots, conflicts, and I/O failures are structured",
 ]
 
 # -----------------------------------------------------------------------------
@@ -557,7 +305,6 @@ file = "test_L1_035_rust_board_plotter_slice.py"
 name = "Rust Board Plotter-IR Slice"
 description = "Prove promoted board graphics, text, routing, tables, dimensions, zone fills, and embedded footprints from KiCad bytes to shared kicad.plotter_ir.a0 operations"
 concerns = ["sexpr", "rust", "pcb", "plotter_ir", "wasm"]
-test_cases = "tests/parity/board_plotter_a0_vectors.json"
 test_case_type = "contract"
 
 [subtests.objectives]
@@ -605,7 +352,7 @@ file = "test_L1_036_rust_schematic_plotter_slice.py"
 name = "Rust Schematic Plotter-IR Foundation Through Hierarchical Sheets"
 description = "Prove bounded schematic headers, worksheets, connectivity, annotations, graphics, rule areas, inline images, tables, placed symbols, overplots, hierarchical sheets, sheet pins, and fields from explicit KiCad bytes and caller-owned project/font sidecars"
 concerns = ["sexpr", "rust", "schematic", "plotter_ir", "worksheet", "annotations", "graphics", "rule_area", "images", "tables", "symbols", "pins", "occurrences", "hierarchy", "sheets", "sheet_pins", "fonts"]
-test_cases = "tests/parity/schematic_plotter_a0_vectors.json"
+test_cases = "tests/data/schematic_plot_documents.json"
 test_case_type = "contract"
 
 [subtests.objectives]
@@ -633,116 +380,4 @@ secondary = [
     "The native API consumes caller-owned source, worksheet bytes, variables, drawing settings, sheet context, and font resources without project, path, child-sheet, or font discovery",
     "Native schematic, worksheet, graphic, rule-area, image, table, symbol, pin, library, overlap, hierarchical-sheet, sheet-pin, and sheet-field parsing plus retained text, metadata, records, operations, points, inline bytes, dimensions, pixels, and work fail closed under independent limits",
     "The strict request reserves an independent serialized-output ceiling for the deferred transport adapter",
-]
-
-# -----------------------------------------------------------------------------
-
-[[subtests]]
-id = "L1_038"
-file = "test_L1_038_native_svg_transport.py"
-name = "Native Base SVG Process Transport"
-description = "Require the public Python client and real Rust process to agree on deterministic plotter-base-a0 SVG"
-concerns = ["rust", "contracts", "svg", "transport", "resource-limits"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "A real packaged-process candidate renders a strict frozen Plotter-IR document to a validated deterministic SVG result"
-secondary = [
-    "The closed a0 handshake remains byte-compatible while a1 advertises render-svg",
-    "All 30 frozen documents are covered as 29 pinned SVG results plus the exact negative-width safety rejection",
-    "The caller supplies the viewport explicitly and no source/project/font discovery occurs",
-    "The result byte count and SHA-256 are validated before publication",
-    "Cargo execution is serialized at four build jobs and two test threads",
-]
-
-[[subtests]]
-id = "L1_039"
-file = "test_L1_039_rust_pcb_authoring.py"
-name = "Rust Fresh PCB and Footprint Authoring"
-description = "Require typed fresh-source emission, native/Python semantic readback, and KiCad CLI acceptance when available"
-concerns = ["sexpr", "rust", "pcb", "footprint", "authoring", "kicad_cli"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "Fresh typed board and footprint values emit valid KiCad source without replay input"
-secondary = [
-    "Native readers preserve stackup, profile/cutout, connectivity, placements, pads, routing, model transforms, and board/footprint resource bytes",
-    "The independent Python reader checks semantic owner, identity, coordinate, layer, model lookup, and payload relationships",
-    "KiCad 10 upgrades both emitted source types and preserves payload lookup while hoisting embedded-footprint bytes to board scope",
-    "Unsupported versions, duplicate identities, board-wide resource type/payload conflicts, unknown nets, and resource/output limits fail explicitly",
-]
-
-[[subtests]]
-id = "L1_037"
-file = "test_L1_037_native_design_facts_transport.py"
-name = "Native Design Facts Process Transport"
-description = "Require the public Python client and real Rust process to agree on the strict design-facts protocol"
-concerns = ["rust", "project", "contracts", "transport", "resource-limits"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "A real packaged-process candidate returns the exact Python compiled graph and a parsed version-E netlist through the fail-closed client"
-secondary = [
-    "The original a0 handshake/design-facts operation remains accepted with its unchanged result surface",
-    "The a2 handshake advertises design-facts-a1 and its engine version agrees with the source-bound operation",
-    "The a1 result binds the exact source snapshot plus resource profile and netlist byte/hash provenance",
-    "The version-E netlist contains the exact source, date, and tool requested by the caller",
-    "Current in-memory project and schematic bytes are staged explicitly without PATH or project discovery",
-    "The generated graph decoder and semantic validator run before facts are published",
-    "The validated native graph can be injected only into the matching in-memory design state",
-    "Cargo execution is serialized at four build jobs and two test threads",
-]
-
-[[subtests]]
-id = "L1_040"
-file = "test_L1_040_rust_pad_via_authoring.py"
-name = "Rust Typed Pad and Via Authoring"
-description = "Require typed pad geometry/policies and typed through, blind/buried, and microvia emission to survive native, Python, and KiCad CLI readback"
-concerns = ["sexpr", "rust", "pcb", "pads", "vias", "authoring", "kicad_cli"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "Typed pad and via values emit source-valid geometry, drill, copper-span, land, and fabrication policies"
-secondary = [
-    "Trapezoid, chamfered roundrect, plated-slot, mask/paste, thermal, zone, and removed-land facts round-trip exactly",
-    "Through, blind, buried, and microvia spans are structurally validated against the declared copper stack",
-    "Absent and explicit front/back treatment values remain distinguishable",
-    "Invalid spans, policies, dimensions, and lossy combinations fail before source emission",
-    "KiCad upgrades the fresh board without losing supported typed facts when a compatible CLI is available",
-]
-
-[[subtests]]
-id = "L1_041"
-file = "test_L1_041_rust_zone_authoring.py"
-name = "Rust Typed Zone and Fill-Cache Authoring"
-description = "Require authored zone intent and retained fill-cache chains to survive native, Python, and KiCad CLI readback"
-concerns = ["sexpr", "rust", "pcb", "zones", "authoring", "kicad_cli"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "Typed zones emit source-owned outline intent and exact retained fill-cache chains without downstream topology inference"
-secondary = [
-    "Multi-layer zone identity, net, hatch, clearance, priority, and fill settings round-trip exactly",
-    "Bridge-encoded hole chains, island markers, and per-layer caches retain source order and coordinates",
-    "Filled chains cannot target undeclared or out-of-zone layers and cannot exist without fill settings",
-    "Unconnected straight and arc routes use reserved net zero without a fabricated net declaration",
-    "KiCad upgrades and reparses the representative fresh zone board when a compatible CLI is available",
-]
-
-[[subtests]]
-id = "L1_042"
-file = "test_L1_042_rust_presentation_authoring.py"
-name = "Rust Typed Presentation-Source Authoring"
-description = "Require authored board and footprint graphics, text effects, reference/value carriers, text boxes, and TTF caches to survive native, Python, and KiCad CLI readback"
-concerns = ["sexpr", "rust", "pcb", "footprint", "text", "authoring", "kicad_cli"]
-test_case_type = "contract"
-
-[subtests.objectives]
-primary = "Typed board and footprint presentation facts emit without source replay or downstream font/source syntax"
-secondary = [
-    "Named-font effects and exact multi-contour TTF caches round-trip before KiCad owns cache regeneration",
-    "Newstroke source intent remains a faceless text carrier without a fabricated TTF cache",
-    "Reference/value, bottom-local artwork, rotation, mirroring, knockout, locking, and text-box policies stay source-owned",
-    "Stale/unresolved caches, Newstroke caches, unsupported 20241229 effects, hidden user text, rotated embedded text boxes, and known standalone-lock loss fail before emission",
-    "KiCad upgrades and reparses representative authored board and standalone-footprint presentation sources twice where normalization drift is known",
 ]

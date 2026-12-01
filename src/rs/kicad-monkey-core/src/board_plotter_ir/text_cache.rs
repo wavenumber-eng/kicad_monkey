@@ -29,6 +29,24 @@ pub(super) struct AuthoredRenderCache {
 }
 
 impl AuthoredRenderCache {
+    pub(super) fn from_typed(cache: TextRenderCache) -> Self {
+        Self {
+            text: Some(cache.text),
+            angle: cache.angle_degrees,
+            polygons: cache
+                .polygons
+                .into_iter()
+                .map(|polygon| {
+                    polygon
+                        .contours
+                        .into_iter()
+                        .map(|contour| contour.points.into_iter().map(|p| [p.x, p.y]).collect())
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+
     pub(super) fn text(&self) -> Option<&str> {
         self.text.as_deref()
     }
@@ -336,10 +354,19 @@ pub(super) fn attach_native_cache_mapped(
     Ok(())
 }
 
+/// The text frame KiCad builds a knockout box in, in the cache's coordinate
+/// space: the text's `GetDrawPos` (nm) and `GetDrawRotation` (degrees).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KnockoutFrame {
+    pub(crate) origin: [i64; 2],
+    pub(crate) angle_deg: f64,
+}
+
 /// Python `_apply_knockout_to_text_op`: coalesce every glyph contour under
-/// one polygon whose first contour is the margin-inflated background rect.
+/// one polygon whose first contour is KiCad's knockout box.
 pub(super) fn apply_knockout(
     operation: &mut BoardTextOperation,
+    frame: KnockoutFrame,
     margin_nm: i64,
     max_points: usize,
     max_contours: usize,
@@ -347,51 +374,147 @@ pub(super) fn apply_knockout(
     let Some(cache) = operation.render_cache.as_mut() else {
         return Ok(());
     };
-    if cache.polygons.is_empty() {
+    let Some(polygons) =
+        knockout_polygons(&cache.polygons, frame, margin_nm, max_points, max_contours)?
+    else {
         return Ok(());
+    };
+    let background = polygons[0][0].clone();
+    cache.polygons = polygons;
+    cache.knockout = true;
+    operation.knockout = true;
+    operation.render_cache_polygons = vec![background];
+    Ok(())
+}
+
+fn knockout_overflow() -> Error {
+    model_error("Board text knockout coordinate overflow", Position::START)
+}
+
+/// KiCad 10.0.8's integer `RotatePoint` about a centre
+/// (libs/kimath/src/trigo.cpp:229-278): the angle normalized to [0, 360)
+/// (`EDA_ANGLE::Normalize`, libs/kimath/include/geometry/eda_angle.h:229-238),
+/// quarter turns exact, 45-degree sines and cosines exact (`:178-213`), and
+/// each coordinate rounded half away from zero (`KiROUND`). The angle tests
+/// are KiCad's own exact comparisons.
+fn kicad_rotate_point(
+    point: [i64; 2],
+    origin: [i64; 2],
+    angle_deg: f64,
+) -> Result<[i64; 2], Error> {
+    if !angle_deg.is_finite() {
+        return Err(model_error(
+            "Board text knockout angle is not finite",
+            Position::START,
+        ));
     }
+    let x = point[0]
+        .checked_sub(origin[0])
+        .ok_or_else(knockout_overflow)?;
+    let y = point[1]
+        .checked_sub(origin[1])
+        .ok_or_else(knockout_overflow)?;
+    let mut angle = angle_deg.rem_euclid(360.0);
+    if angle >= 360.0 {
+        angle -= 360.0;
+    }
+    let negate = |value: i64| value.checked_neg().ok_or_else(knockout_overflow);
+    let [x, y] = if angle == 0.0 {
+        [x, y]
+    } else if angle == 90.0 {
+        [y, negate(x)?]
+    } else if angle == 180.0 {
+        [negate(x)?, negate(y)?]
+    } else if angle == 270.0 {
+        [negate(y)?, x]
+    } else {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let (sin, cos) = if angle == 45.0 {
+            (half, half)
+        } else if angle == 135.0 {
+            (half, -half)
+        } else if angle == 225.0 {
+            (-half, -half)
+        } else if angle == 315.0 {
+            (-half, half)
+        } else {
+            angle.to_radians().sin_cos()
+        };
+        let (x, y) = (x as f64, y as f64);
+        [
+            (y * sin + x * cos).round() as i64,
+            (y * cos - x * sin).round() as i64,
+        ]
+    };
+    Ok([
+        ensure_javascript_safe_integer(x.checked_add(origin[0]).ok_or_else(knockout_overflow)?)?,
+        ensure_javascript_safe_integer(y.checked_add(origin[1]).ok_or_else(knockout_overflow)?)?,
+    ])
+}
+
+/// KiCad 10.0.8's knockout box (`PCB_TEXT::buildBoundingHull`,
+/// pcbnew/pcb_text.cpp:602-627, used by `TransformTextToPolySet`, `:669-678`):
+/// the glyph points turned upright about the draw position, their bounding
+/// box grown by the margin in the text's own frame, and its four corners
+/// turned back by the draw rotation. At 0 degrees it is the board-axis box.
+/// `None` without points.
+pub(crate) fn knockout_hull(
+    points: impl IntoIterator<Item = [i64; 2]>,
+    frame: KnockoutFrame,
+    margin_nm: i64,
+) -> Result<Option<Vec<[i64; 2]>>, Error> {
     let mut bounds: Option<[i64; 4]> = None;
-    let mut glyph_contour_count = 0usize;
-    let mut glyph_point_count = 0usize;
-    for polygon in &cache.polygons {
-        for contour in polygon {
-            if contour.len() < 3 {
-                continue;
+    for point in points {
+        let [x, y] = kicad_rotate_point(point, frame.origin, -frame.angle_deg)?;
+        bounds = Some(match bounds {
+            None => [x, y, x, y],
+            Some([min_x, min_y, max_x, max_y]) => {
+                [min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y)]
             }
-            for point in contour {
-                bounds = Some(match bounds {
-                    None => [point[0], point[1], point[0], point[1]],
-                    Some([min_x, min_y, max_x, max_y]) => [
-                        min_x.min(point[0]),
-                        min_y.min(point[1]),
-                        max_x.max(point[0]),
-                        max_y.max(point[1]),
-                    ],
-                });
-            }
-            glyph_contour_count = glyph_contour_count.saturating_add(1);
-            glyph_point_count = glyph_point_count.saturating_add(contour.len());
-        }
+        });
     }
     let Some([min_x, min_y, max_x, max_y]) = bounds else {
-        return Ok(());
+        return Ok(None);
     };
-    let sub = |value: i64| {
-        value
-            .checked_sub(margin_nm)
-            .ok_or_else(|| model_error("Board text knockout coordinate overflow", Position::START))
-            .and_then(ensure_javascript_safe_integer)
+    let sub = |value: i64| value.checked_sub(margin_nm).ok_or_else(knockout_overflow);
+    let add = |value: i64| value.checked_add(margin_nm).ok_or_else(knockout_overflow);
+    let (left, top, right, bottom) = (sub(min_x)?, sub(min_y)?, add(max_x)?, add(max_y)?);
+    [[left, top], [right, top], [right, bottom], [left, bottom]]
+        .into_iter()
+        .map(|corner| kicad_rotate_point(corner, frame.origin, frame.angle_deg))
+        .collect::<Result<Vec<_>, Error>>()
+        .map(Some)
+}
+
+pub(crate) type KnockoutPolygonContours = Vec<Vec<Vec<[i64; 2]>>>;
+
+/// Existing Source knockout geometry, shared with exact inverse verification.
+pub(crate) fn knockout_polygons(
+    polygons: &[Vec<Vec<[i64; 2]>>],
+    frame: KnockoutFrame,
+    margin_nm: i64,
+    max_points: usize,
+    max_contours: usize,
+) -> Result<Option<KnockoutPolygonContours>, Error> {
+    if polygons.is_empty() {
+        return Ok(None);
+    }
+    let glyphs = || {
+        polygons
+            .iter()
+            .flatten()
+            .filter(|contour| contour.len() >= 3)
     };
-    let add = |value: i64| {
-        value
-            .checked_add(margin_nm)
-            .ok_or_else(|| model_error("Board text knockout coordinate overflow", Position::START))
-            .and_then(ensure_javascript_safe_integer)
+    let (glyph_contour_count, glyph_point_count) =
+        glyphs().fold((0usize, 0usize), |(contours, points), contour| {
+            (
+                contours.saturating_add(1),
+                points.saturating_add(contour.len()),
+            )
+        });
+    let Some(background) = knockout_hull(glyphs().flatten().copied(), frame, margin_nm)? else {
+        return Ok(None);
     };
-    let left = sub(min_x)?;
-    let top = sub(min_y)?;
-    let right = add(max_x)?;
-    let bottom = add(max_y)?;
     if glyph_contour_count.saturating_add(1) > max_contours {
         return Err(resource_limit_error(
             "Board text knockout exceeds max_cache_contours",
@@ -400,15 +523,8 @@ pub(super) fn apply_knockout(
     if glyph_point_count.saturating_add(8) > max_points {
         return Err(point_limit_error());
     }
-    let background = vec![[left, top], [right, top], [right, bottom], [left, bottom]];
     let mut contours = Vec::with_capacity(glyph_contour_count + 1);
-    contours.push(background.clone());
-    for polygon in std::mem::take(&mut cache.polygons) {
-        contours.extend(polygon.into_iter().filter(|contour| contour.len() >= 3));
-    }
-    cache.polygons = vec![contours];
-    cache.knockout = true;
-    operation.knockout = true;
-    operation.render_cache_polygons = vec![background];
-    Ok(())
+    contours.push(background);
+    contours.extend(glyphs().cloned());
+    Ok(Some(vec![contours]))
 }

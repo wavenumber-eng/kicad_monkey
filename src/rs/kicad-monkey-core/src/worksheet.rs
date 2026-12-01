@@ -1,48 +1,48 @@
 //! Source-backed KiCad worksheet/page-layout model and exact owned writer.
 
 use crate::sexpr::{
-    Error, ErrorKind, ErrorPhase, Lexer, Limits, Patch, Position, Sexp, TokenKind,
-    apply_patches_with_limit, build_with_limit, parse_with_limits, utf8_text,
+    Error, ErrorKind, ErrorPhase, Lexer, Patch, Position, Sexp, TokenKind, apply_patches, build,
+    parse, utf8_text,
 };
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
-use crate::worksheet_preflight::preflight_item;
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use std::io::{Read, Write};
 
-/// Resource ceilings for one worksheet read or exact write.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorksheetLimits {
-    pub max_source_bytes: usize,
-    pub max_output_bytes: usize,
-    pub max_depth: usize,
-    pub max_top_level_forms: usize,
-    pub max_items: usize,
-    pub max_nodes_per_item: usize,
-    pub max_decoded_string_bytes: usize,
-    pub max_point_sets_per_polygon: usize,
-    pub max_points_per_polygon: usize,
-    pub max_justify_tokens: usize,
-    pub max_bitmap_data_parts: usize,
-    pub max_bitmap_data_bytes: usize,
-}
-
-impl Default for WorksheetLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_output_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_top_level_forms: 1_000_000,
-            max_items: 1_000_000,
-            max_nodes_per_item: 4_000_000,
-            max_decoded_string_bytes: 64 * 1024 * 1024,
-            max_point_sets_per_polygon: 1_000_000,
-            max_points_per_polygon: 4_000_000,
-            max_justify_tokens: 16,
-            max_bitmap_data_parts: 1_000_000,
-            max_bitmap_data_bytes: 64 * 1024 * 1024,
-        }
-    }
-}
+/// KiCad's built-in drawing sheet source, shared by source consumers and plotting.
+pub const DEFAULT_WORKSHEET_SOURCE: &str = concat!(
+    "(kicad_wks (version 20210606) (generator pl_editor)\n",
+    "(setup (textsize 1.5 1.5)(linewidth 0.15)(textlinewidth 0.15)\n",
+    "(left_margin 10)(right_margin 10)(top_margin 10)(bottom_margin 10))\n",
+    "(rect (name \"\") (start 110 34) (end 2 2) (comment \"rect around the title block\"))\n",
+    "(rect (name \"\") (start 0 0 ltcorner) (end 0 0) (repeat 2) (incrx 2) (incry 2))\n",
+    "(line (name \"\") (start 50 2 ltcorner) (end 50 0 ltcorner) (repeat 30) (incrx 50))\n",
+    "(tbtext \"1\" (name \"\") (pos 25 1 ltcorner) (font (size 1.3 1.3)) (repeat 100) (incrx 50))\n",
+    "(line (name \"\") (start 50 2 lbcorner) (end 50 0 lbcorner) (repeat 30) (incrx 50))\n",
+    "(tbtext \"1\" (name \"\") (pos 25 1 lbcorner) (font (size 1.3 1.3)) (repeat 100) (incrx 50))\n",
+    "(line (name \"\") (start 0 50 ltcorner) (end 2 50 ltcorner) (repeat 30) (incry 50))\n",
+    "(tbtext \"A\" (name \"\") (pos 1 25 ltcorner) (font (size 1.3 1.3)) (justify center) (repeat 100) (incry 50))\n",
+    "(line (name \"\") (start 0 50 rtcorner) (end 2 50 rtcorner) (repeat 30) (incry 50))\n",
+    "(tbtext \"A\" (name \"\") (pos 1 25 rtcorner) (font (size 1.3 1.3)) (justify center) (repeat 100) (incry 50))\n",
+    "(tbtext \"Date: ${ISSUE_DATE}\" (name \"\") (pos 87 6.9))\n",
+    "(line (name \"\") (start 110 5.5) (end 2 5.5))\n",
+    "(tbtext \"${KICAD_VERSION}\" (name \"\") (pos 109 4.1) (comment \"Kicad version\"))\n",
+    "(line (name \"\") (start 110 8.5) (end 2 8.5))\n",
+    "(tbtext \"Rev: ${REVISION}\" (name \"\") (pos 24 6.9) (font bold))\n",
+    "(tbtext \"Size: ${PAPER}\" (name \"\") (pos 109 6.9) (comment \"Paper format name\"))\n",
+    "(tbtext \"Id: ${#}/${##}\" (name \"\") (pos 24 4.1) (comment \"Sheet id\"))\n",
+    "(line (name \"\") (start 110 12.5) (end 2 12.5))\n",
+    "(tbtext \"Title: ${TITLE}\" (name \"\") (pos 109 10.7) (font (size 2 2) bold italic))\n",
+    "(tbtext \"File: ${FILENAME}\" (name \"\") (pos 109 14.3))\n",
+    "(line (name \"\") (start 110 18.5) (end 2 18.5))\n",
+    "(tbtext \"Sheet: ${SHEETPATH}\" (name \"\") (pos 109 17))\n",
+    "(tbtext \"${COMPANY}\" (name \"\") (pos 109 20) (font bold) (comment \"Company name\"))\n",
+    "(tbtext \"${COMMENT1}\" (name \"\") (pos 109 23) (comment \"Comment 0\"))\n",
+    "(tbtext \"${COMMENT2}\" (name \"\") (pos 109 26) (comment \"Comment 1\"))\n",
+    "(tbtext \"${COMMENT3}\" (name \"\") (pos 109 29) (comment \"Comment 2\"))\n",
+    "(tbtext \"${COMMENT4}\" (name \"\") (pos 109 32) (comment \"Comment 3\"))\n",
+    "(line (name \"\") (start 90 8.5) (end 90 5.5))\n",
+    "(line (name \"\") (start 26 8.5) (end 26 2))\n",
+    ")\n",
+);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorksheetFormat {
@@ -152,6 +152,7 @@ pub struct WorksheetPolygon {
     pub rotate: f64,
     pub line_width: Option<f64>,
     pub repeat: WorksheetRepeat,
+    /// Independent filled contours, in source order. Additional sets are not holes.
     pub point_sets: Vec<Vec<(f64, f64)>>,
 }
 
@@ -200,6 +201,31 @@ pub struct WorksheetBitmap {
     pub data_parts: Vec<String>,
 }
 
+/// Checked PNG source bytes and the worksheet's scale/DPI-derived drawn extent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorksheetBitmapData {
+    pub bytes: Vec<u8>,
+    pub width_nm: i64,
+    pub height_nm: i64,
+}
+
+impl WorksheetBitmap {
+    /// Decode this bitmap only. This reads source facts, not projected drawing output.
+    pub fn image_data(&self) -> Result<WorksheetBitmapData, Error> {
+        use crate::schematic_plotter_ir::image_decode;
+        let bytes = image_decode::decode_base64(&self.data_parts.concat())?;
+        let metadata = image_decode::image_metadata(&bytes)?;
+        if metadata.format != image_decode::ImageFormat::Png {
+            return Err(source_error("worksheet bitmap is not PNG", Position::START));
+        }
+        Ok(WorksheetBitmapData {
+            width_nm: image_decode::extent_nm(metadata.width, self.scale, metadata.ppi_x)?,
+            height_nm: image_decode::extent_nm(metadata.height, self.scale, metadata.ppi_y)?,
+            bytes,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorksheetItem {
     Line(WorksheetLine),
@@ -215,27 +241,16 @@ pub struct WorksheetView<'a> {
     source: &'a str,
     root: FormSpan,
     top_level: Vec<FormSpan>,
-    limits: WorksheetLimits,
 }
 
 impl<'a> WorksheetView<'a> {
-    pub fn parse(source: &'a str, limits: WorksheetLimits) -> Result<Self, Error> {
-        let selected_limit = limits
-            .max_top_level_forms
-            .checked_add(1)
-            .ok_or_else(limit_error)?;
-        let spans = scan_form_spans_with_limits(
+    pub fn parse(source: &'a str) -> Result<Self, Error> {
+        let spans = scan_form_spans(
             source,
             &Selector {
                 min_depth: Some(0),
                 max_depth: Some(1),
                 ..Selector::default()
-            },
-            ProjectionLimits {
-                max_source_bytes: limits.max_source_bytes,
-                max_depth: limits.max_depth,
-                max_selected_forms: selected_limit,
-                ..ProjectionLimits::default()
             },
         )?;
         let roots = spans
@@ -259,18 +274,10 @@ impl<'a> WorksheetView<'a> {
             .into_iter()
             .filter(|span| span.depth == 1)
             .collect::<Vec<_>>();
-        let item_count = top_level
-            .iter()
-            .filter(|span| is_item_head(span.head.as_deref()))
-            .count();
-        if item_count > limits.max_items {
-            return Err(limit_error());
-        }
         Ok(Self {
             source,
             root,
             top_level,
-            limits,
         })
     }
 
@@ -314,9 +321,9 @@ impl<'a> WorksheetView<'a> {
         match span.head.as_deref() {
             Some("line") => line(value).map(WorksheetItem::Line),
             Some("rect") => rect(value).map(WorksheetItem::Rect),
-            Some("polygon") => polygon(value, self.limits).map(WorksheetItem::Polygon),
-            Some("tbtext") => text(value, self.limits).map(WorksheetItem::Text),
-            Some("bitmap") => bitmap(value, self.limits).map(WorksheetItem::Bitmap),
+            Some("polygon") => polygon(value).map(WorksheetItem::Polygon),
+            Some("tbtext") => text(value).map(WorksheetItem::Text),
+            Some("bitmap") => bitmap(value).map(WorksheetItem::Bitmap),
             _ => Err(source_error("unknown worksheet item", span.start)),
         }
         .map_err(|error| rebase_error(error, span))
@@ -343,17 +350,7 @@ impl<'a> WorksheetView<'a> {
 
     fn parse_span(&self, span: &FormSpan) -> Result<Sexp, Error> {
         let text = span.text(self.source)?;
-        preflight_item(text, self.limits).map_err(|error| rebase_error(error, span))?;
-        parse_with_limits(
-            text,
-            Limits {
-                max_source_bytes: self.limits.max_source_bytes,
-                max_depth: self.limits.max_depth,
-                max_nodes: self.limits.max_nodes_per_item,
-                max_decoded_string_bytes: self.limits.max_decoded_string_bytes,
-            },
-        )
-        .map_err(|error| rebase_error(error, span))
+        parse(text).map_err(|error| rebase_error(error, span))
     }
 }
 
@@ -361,30 +358,18 @@ impl<'a> WorksheetView<'a> {
 #[derive(Clone, Debug)]
 pub struct WorksheetDocument {
     source: String,
-    limits: WorksheetLimits,
 }
 
 impl WorksheetDocument {
-    pub fn parse(source: String, limits: WorksheetLimits) -> Result<Self, Error> {
-        WorksheetView::parse(&source, limits)?;
-        Ok(Self { source, limits })
+    pub fn parse(source: String) -> Result<Self, Error> {
+        WorksheetView::parse(&source)?;
+        Ok(Self { source })
     }
 
-    pub fn from_reader(mut reader: impl Read, limits: WorksheetLimits) -> Result<Self, Error> {
-        let read_limit = limits
-            .max_source_bytes
-            .checked_add(1)
-            .ok_or_else(limit_error)?;
+    pub fn from_reader(mut reader: impl Read) -> Result<Self, Error> {
         let mut bytes = Vec::new();
-        reader
-            .by_ref()
-            .take(read_limit as u64)
-            .read_to_end(&mut bytes)
-            .map_err(io_error)?;
-        if bytes.len() > limits.max_source_bytes {
-            return Err(limit_error());
-        }
-        Self::parse(utf8_text(&bytes)?.to_owned(), limits)
+        reader.read_to_end(&mut bytes).map_err(io_error)?;
+        Self::parse(utf8_text(&bytes)?.to_owned())
     }
 
     pub fn source(&self) -> &str {
@@ -392,26 +377,22 @@ impl WorksheetDocument {
     }
 
     pub fn view(&self) -> Result<WorksheetView<'_>, Error> {
-        WorksheetView::parse(&self.source, self.limits)
+        WorksheetView::parse(&self.source)
     }
 
     pub fn write_to(&self, mut writer: impl Write) -> Result<(), Error> {
-        if self.source.len() > self.limits.max_output_bytes {
-            return Err(output_limit_error());
-        }
         writer.write_all(self.source.as_bytes()).map_err(io_error)
     }
 
     /// Update or create the worksheet setup line width and reparse before commit.
     pub fn set_setup_line_width(&mut self, line_width: f64) -> Result<bool, Error> {
-        self.check_output_source()?;
         if !line_width.is_finite() {
             return Err(source_error(
                 "worksheet line width must be finite",
                 Position::START,
             ));
         }
-        let replacement = build_with_limit(&Sexp::Float(line_width), self.limits.max_output_bytes)?;
+        let replacement = build(&Sexp::Float(line_width))?;
         let view = self.view()?;
         let setup_spans = view
             .top_level
@@ -444,19 +425,13 @@ impl WorksheetDocument {
         replacement: &'a str,
     ) -> Result<Option<Patch<'a>>, Error> {
         let setup = setup_span.text(&self.source)?;
-        let spans = scan_form_spans_with_limits(
+        let spans = scan_form_spans(
             setup,
             &Selector {
                 heads: Some(["linewidth".to_owned()].into_iter().collect()),
                 min_depth: Some(1),
                 max_depth: Some(1),
                 ..Selector::default()
-            },
-            ProjectionLimits {
-                max_source_bytes: self.limits.max_source_bytes,
-                max_depth: self.limits.max_depth,
-                max_selected_forms: 2,
-                ..ProjectionLimits::default()
             },
         )
         .map_err(|error| rebase_error(error, setup_span))?;
@@ -484,17 +459,9 @@ impl WorksheetDocument {
         }
     }
 
-    fn check_output_source(&self) -> Result<(), Error> {
-        if self.source.len() > self.limits.max_output_bytes {
-            return Err(output_limit_error());
-        }
-        Ok(())
-    }
-
     fn commit_patch(&mut self, patch: Patch<'_>) -> Result<bool, Error> {
-        let candidate =
-            apply_patches_with_limit(&self.source, &[patch], self.limits.max_output_bytes)?;
-        WorksheetView::parse(&candidate, self.limits)?;
+        let candidate = apply_patches(&self.source, &[patch])?;
+        WorksheetView::parse(&candidate)?;
         self.source = candidate;
         Ok(true)
     }
@@ -617,24 +584,16 @@ fn rect(value: Sexp) -> Result<WorksheetRect, Error> {
     })
 }
 
-fn polygon(value: Sexp, limits: WorksheetLimits) -> Result<WorksheetPolygon, Error> {
+fn polygon(value: Sexp) -> Result<WorksheetPolygon, Error> {
     let mut point_sets = Vec::new();
-    let mut point_count = 0usize;
     for values in children(&value, "pts") {
         let mut points = Vec::new();
         for xy in children_in(values, "xy") {
-            if point_count >= limits.max_points_per_polygon {
-                return Err(limit_error());
-            }
             if xy.len() >= 3 {
                 points.push((number_at(xy, 1, 0.0)?, number_at(xy, 2, 0.0)?));
-                point_count += 1;
             }
         }
         if !points.is_empty() {
-            if point_sets.len() >= limits.max_point_sets_per_polygon {
-                return Err(limit_error());
-            }
             point_sets.push(points);
         }
     }
@@ -650,7 +609,7 @@ fn polygon(value: Sexp, limits: WorksheetLimits) -> Result<WorksheetPolygon, Err
     })
 }
 
-fn text(value: Sexp, limits: WorksheetLimits) -> Result<WorksheetText, Error> {
+fn text(value: Sexp) -> Result<WorksheetText, Error> {
     let mut justify = Vec::new();
     if let Some(values) = child(&value, "justify") {
         for item in &values[1..] {
@@ -659,9 +618,6 @@ fn text(value: Sexp, limits: WorksheetLimits) -> Result<WorksheetText, Error> {
                 value.as_str(),
                 "left" | "center" | "right" | "top" | "bottom"
             ) {
-                if justify.len() >= limits.max_justify_tokens {
-                    return Err(limit_error());
-                }
                 justify.push(value);
             }
         }
@@ -711,17 +667,14 @@ fn font(value: &Sexp) -> Result<WorksheetFont, Error> {
     })
 }
 
-fn bitmap(value: Sexp, limits: WorksheetLimits) -> Result<WorksheetBitmap, Error> {
+fn bitmap(value: Sexp) -> Result<WorksheetBitmap, Error> {
     let mut data_parts = Vec::new();
-    let mut data_bytes = 0usize;
     if let Some(values) = child(&value, "data") {
-        for part in values[1..].iter().filter_map(string_scalar) {
-            push_bitmap_part(&mut data_parts, &mut data_bytes, part, limits)?;
-        }
+        data_parts.extend(values[1..].iter().filter_map(string_scalar));
     } else if let Some(part) =
         child(&value, "pngdata").and_then(|values| values[1..].iter().find_map(scalar_value))
     {
-        push_bitmap_part(&mut data_parts, &mut data_bytes, part, limits)?;
+        data_parts.push(part);
     }
     Ok(WorksheetBitmap {
         name: child_string(&value, "name"),
@@ -732,23 +685,6 @@ fn bitmap(value: Sexp, limits: WorksheetLimits) -> Result<WorksheetBitmap, Error
         repeat: repeat(&value)?,
         data_parts,
     })
-}
-
-fn push_bitmap_part(
-    data_parts: &mut Vec<String>,
-    data_bytes: &mut usize,
-    part: String,
-    limits: WorksheetLimits,
-) -> Result<(), Error> {
-    if data_parts.len() >= limits.max_bitmap_data_parts {
-        return Err(limit_error());
-    }
-    *data_bytes = data_bytes.checked_add(part.len()).ok_or_else(limit_error)?;
-    if *data_bytes > limits.max_bitmap_data_bytes {
-        return Err(limit_error());
-    }
-    data_parts.push(part);
-    Ok(())
 }
 
 fn point(value: &Sexp, head: &str) -> Result<WorksheetPoint, Error> {
@@ -969,22 +905,6 @@ fn source_error(message: &'static str, position: Position) -> Error {
         ErrorKind::UnexpectedToken,
         message,
         position,
-    )
-}
-
-fn limit_error() -> Error {
-    Error::at(
-        ErrorPhase::Tree,
-        ErrorKind::ResourceLimit,
-        "worksheet operation exceeds configured limits",
-        Position::START,
-    )
-}
-
-fn output_limit_error() -> Error {
-    Error::build(
-        ErrorKind::ResourceLimit,
-        "worksheet output exceeds max_output_bytes",
     )
 }
 

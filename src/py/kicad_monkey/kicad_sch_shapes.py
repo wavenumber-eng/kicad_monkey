@@ -19,10 +19,11 @@ emitted by ``sch_io_kicad_sexpr_lib_cache.cpp``, except:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, find_all_elements, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import find_all_elements
 from .kicad_primitives import Stroke
 from .kicad_sym_rectangle import SymFill
 
@@ -36,35 +37,46 @@ class SchPolyline:
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchPolyline':
-        pts_elem = find_element(sexp, 'pts')
+        reader = SexpReader(sexp, start_index=1)
+        pts_elem = reader.take_last('pts')
         points: List[Tuple[float, float]] = []
         if pts_elem:
             for xy in find_all_elements(pts_elem, 'xy'):
                 if len(xy) >= 3:
                     points.append((float(xy[1]), float(xy[2])))
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['polyline', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['polyline', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
-        return cls(points=points, stroke=stroke, fill=fill,
-                   uuid=uuid, locked=locked, _raw_sexp=sexp)
+        return cls(
+            points=points, stroke=stroke, fill=fill,
+            uuid=uuid, locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
 
     def to_sexp(self) -> list:
         result: list = ['polyline']
         result.append(['pts'] + [['xy', p[0], p[1]] for p in self.points])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -76,35 +88,38 @@ class SchRectangle:
     start_y: float = 0.0
     end_x: float = 0.0
     end_y: float = 0.0
-    # ``formatRect`` emits ``(radius N)`` only when the corner radius is
-    # > 0, so we elide on emit when the value is 0/None.
     radius: Optional[float] = None
     stroke: Stroke = field(default_factory=Stroke)
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchRectangle':
-        start_elem = find_element(sexp, 'start')
-        end_elem = find_element(sexp, 'end')
+        reader = SexpReader(sexp, start_index=1)
+        start_elem = reader.take_last('start')
+        end_elem = reader.take_last('end')
 
         start_x = float(start_elem[1]) if start_elem and len(start_elem) > 1 else 0.0
         start_y = float(start_elem[2]) if start_elem and len(start_elem) > 2 else 0.0
         end_x = float(end_elem[1]) if end_elem and len(end_elem) > 1 else 0.0
         end_y = float(end_elem[2]) if end_elem and len(end_elem) > 2 else 0.0
 
-        radius_elem = find_element(sexp, 'radius')
+        radius_elem = reader.take_last('radius')
         radius: Optional[float] = None
         if radius_elem and len(radius_elem) > 1:
             radius = float(radius_elem[1])
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['rectangle', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['rectangle', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         return cls(
             start_x=start_x, start_y=start_y,
@@ -112,6 +127,8 @@ class SchRectangle:
             radius=radius,
             stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -123,22 +140,17 @@ class SchRectangle:
             result.append(['radius', self.radius])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchArc:
-    """Top-level arc drawn on a schematic sheet.
-
-    Per ``formatArc`` (sch_io_kicad_sexpr_common.cpp:228), the wire form
-    is ``(arc (start X Y) (mid X Y) (end X Y) <stroke> <fill>
-    [(uuid "...")] [(locked yes)])``. ``private`` is never emitted at
-    schematic level.
-    """
+    """Top-level arc drawn on a schematic sheet."""
 
     start_x: float = 0.0
     start_y: float = 0.0
@@ -150,13 +162,16 @@ class SchArc:
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchArc':
-        start = find_element(sexp, 'start')
-        mid = find_element(sexp, 'mid')
-        end = find_element(sexp, 'end')
+        reader = SexpReader(sexp, start_index=1)
+        start = reader.take_last('start')
+        mid = reader.take_last('mid')
+        end = reader.take_last('end')
 
         sx = float(start[1]) if start and len(start) > 1 else 0.0
         sy = float(start[2]) if start and len(start) > 2 else 0.0
@@ -165,11 +180,13 @@ class SchArc:
         ex = float(end[1]) if end and len(end) > 1 else 0.0
         ey = float(end[2]) if end and len(end) > 2 else 0.0
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['arc', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['arc', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         return cls(
             start_x=sx, start_y=sy,
@@ -177,6 +194,8 @@ class SchArc:
             end_x=ex, end_y=ey,
             stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -187,21 +206,17 @@ class SchArc:
         result.append(['end', self.end_x, self.end_y])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchCircle:
-    """Top-level circle drawn on a schematic sheet.
-
-    Per ``formatCircle`` (sch_io_kicad_sexpr_common.cpp:251), the wire
-    form is ``(circle (center X Y) (radius R) <stroke> <fill>
-    [(uuid "...")] [(locked yes)])``.
-    """
+    """Top-level circle drawn on a schematic sheet."""
 
     center_x: float = 0.0
     center_y: float = 0.0
@@ -210,28 +225,35 @@ class SchCircle:
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchCircle':
-        center = find_element(sexp, 'center')
+        reader = SexpReader(sexp, start_index=1)
+        center = reader.take_last('center')
         cx = float(center[1]) if center and len(center) > 1 else 0.0
         cy = float(center[2]) if center and len(center) > 2 else 0.0
 
-        radius_elem = find_element(sexp, 'radius')
+        radius_elem = reader.take_last('radius')
         radius = float(radius_elem[1]) if radius_elem and len(radius_elem) > 1 else 0.0
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['circle', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['circle', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         return cls(
             center_x=cx, center_y=cy,
             radius=radius,
             stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -241,57 +263,63 @@ class SchCircle:
         result.append(['radius', self.radius])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchBezier:
-    """Top-level cubic Bezier drawn on a schematic sheet.
-
-    Per ``formatBezier`` (sch_io_kicad_sexpr_common.cpp:297), the wire
-    form is ``(bezier (pts (xy start) (xy c1) (xy c2) (xy end))
-    <stroke> <fill> [(uuid "...")] [(locked yes)])`` — exactly four
-    control points in start/c1/c2/end order.
-    """
+    """Top-level cubic Bezier drawn on a schematic sheet."""
 
     points: List[Tuple[float, float]] = field(default_factory=list)
     stroke: Stroke = field(default_factory=Stroke)
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchBezier':
-        pts_elem = find_element(sexp, 'pts')
+        reader = SexpReader(sexp, start_index=1)
+        pts_elem = reader.take_last('pts')
         points: List[Tuple[float, float]] = []
         if pts_elem:
             for xy in find_all_elements(pts_elem, 'xy'):
                 if len(xy) >= 3:
                     points.append((float(xy[1]), float(xy[2])))
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['bezier', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['bezier', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
-        return cls(points=points, stroke=stroke, fill=fill,
-                   uuid=uuid, locked=locked, _raw_sexp=sexp)
+        return cls(
+            points=points, stroke=stroke, fill=fill,
+            uuid=uuid, locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
 
     def to_sexp(self) -> list:
         result: list = ['bezier']
         result.append(['pts'] + [['xy', p[0], p[1]] for p in self.points])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 

@@ -1,37 +1,20 @@
 //! Owned schematic source with transactional, source-preserving mutations.
 
 use super::{
-    SchematicBundleLimits, SchematicDefinition, parse_schematic_definition_text, schematic_error,
-    schematic_limit,
+    SchematicDefinition, parse_schematic_definition_for_import, parse_schematic_definition_text,
+    schematic_error, schematic_limit,
 };
 use crate::sexpr::{
     Lexer, Patch, Sexp, Token, TokenKind, apply_patches_with_limit, build_with_limit,
     decode_quoted_with_limit,
 };
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::{SourceBundleError, SourceBundleErrorKind};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::ops::Range;
 
 const DEFAULT_SOURCE_PATH: &str = "document.kicad_sch";
-
-/// Resource ceilings for an owned schematic document and its writes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SchematicDocumentLimits {
-    pub parse: SchematicBundleLimits,
-    pub max_output_bytes: usize,
-}
-
-impl Default for SchematicDocumentLimits {
-    fn default() -> Self {
-        let parse = SchematicBundleLimits::default();
-        Self {
-            max_output_bytes: parse.max_source_bytes,
-            parse,
-        }
-    }
-}
 
 /// One owned KiCad schematic source.
 ///
@@ -42,25 +25,32 @@ impl Default for SchematicDocumentLimits {
 pub struct SchematicDocument {
     source_path: String,
     source: String,
-    limits: SchematicDocumentLimits,
+    import_read_only: bool,
+}
+
+/// Explicit import-only opening. The retained compact carrier subset and its
+/// derived connectivity are incomplete whenever `carrier_issues` is nonempty.
+/// The exact document remains readable but cannot be saved or mutated, including
+/// through a clone. This result never enters the strict definition cache.
+#[derive(Clone, Debug)]
+pub struct SchematicImportRead {
+    pub document: SchematicDocument,
+    pub definition: SchematicDefinition,
+    pub carrier_issues: Vec<crate::SchematicCarrierIssue>,
 }
 
 impl SchematicDocument {
     /// Validate and own one UTF-8 `kicad_sch` source using a virtual filename.
-    pub fn parse(
-        source: String,
-        limits: SchematicDocumentLimits,
-    ) -> Result<Self, SourceBundleError> {
-        Self::parse_named(DEFAULT_SOURCE_PATH, source, limits)
+    pub fn parse(source: String) -> Result<Self, SourceBundleError> {
+        Self::parse_named(DEFAULT_SOURCE_PATH, source)
     }
 
     /// Validate and own one UTF-8 `kicad_sch` source with its portable path.
     pub fn parse_named(
         source_path: impl Into<String>,
         source: String,
-        limits: SchematicDocumentLimits,
     ) -> Result<Self, SourceBundleError> {
-        Self::parse_named_with_definition(source_path, source, limits)
+        Self::parse_named_with_definition(source_path, source)
             .map(|(document, _definition)| document)
     }
 
@@ -69,36 +59,53 @@ impl SchematicDocument {
     pub fn parse_named_with_definition(
         source_path: impl Into<String>,
         source: String,
-        limits: SchematicDocumentLimits,
     ) -> Result<(Self, SchematicDefinition), SourceBundleError> {
         let source_path = source_path.into();
-        validate_path(&source_path, limits.parse.max_path_bytes)?;
-        let definition = parse_schematic_definition_text(&source, &source_path, limits.parse)?;
+        validate_path(&source_path, usize::MAX)?;
+        let definition = parse_schematic_definition_text(&source, &source_path)?;
         Ok((
             Self {
                 source_path,
                 source,
-                limits,
+                import_read_only: false,
             },
             definition,
         ))
     }
 
+    /// Read exact source for an importer, recovering only malformed scalar-wire
+    /// and junction content rows. All structural/root/other semantic failures
+    /// remain fatal. Even valid input produces a read-only document.
+    pub fn parse_named_for_import_read_only(
+        source_path: impl Into<String>,
+        source: String,
+    ) -> Result<SchematicImportRead, SourceBundleError> {
+        let source_path = source_path.into();
+        validate_path(&source_path, usize::MAX)?;
+        let (definition, carrier_issues) =
+            parse_schematic_definition_for_import(&source, &source_path)?;
+        Ok(SchematicImportRead {
+            document: Self {
+                source_path,
+                source,
+                import_read_only: true,
+            },
+            definition,
+            carrier_issues,
+        })
+    }
+
     /// Read at most the configured source ceiling plus one sentinel byte.
-    pub fn from_reader(
-        reader: impl Read,
-        limits: SchematicDocumentLimits,
-    ) -> Result<Self, SourceBundleError> {
-        Self::from_named_reader(DEFAULT_SOURCE_PATH, reader, limits)
+    pub fn from_reader(reader: impl Read) -> Result<Self, SourceBundleError> {
+        Self::from_named_reader(DEFAULT_SOURCE_PATH, reader)
     }
 
     /// Read and validate one named schematic without an unbounded input copy.
     pub fn from_named_reader(
         source_path: impl Into<String>,
         reader: impl Read,
-        limits: SchematicDocumentLimits,
     ) -> Result<Self, SourceBundleError> {
-        Self::from_named_reader_with_definition(source_path, reader, limits)
+        Self::from_named_reader_with_definition(source_path, reader)
             .map(|(document, _definition)| document)
     }
 
@@ -107,27 +114,13 @@ impl SchematicDocument {
     pub fn from_named_reader_with_definition(
         source_path: impl Into<String>,
         mut reader: impl Read,
-        limits: SchematicDocumentLimits,
     ) -> Result<(Self, SchematicDefinition), SourceBundleError> {
         let source_path = source_path.into();
-        validate_path(&source_path, limits.parse.max_path_bytes)?;
-        let read_limit = limits
-            .parse
-            .max_source_bytes
-            .checked_add(1)
-            .ok_or_else(|| schematic_limit(&source_path, "source byte limit overflows"))?;
+        validate_path(&source_path, usize::MAX)?;
         let mut bytes = Vec::new();
         reader
-            .by_ref()
-            .take(read_limit as u64)
             .read_to_end(&mut bytes)
             .map_err(|error| io_error(&source_path, error))?;
-        if bytes.len() > limits.parse.max_source_bytes {
-            return Err(schematic_limit(
-                &source_path,
-                "schematic source exceeds max_source_bytes",
-            ));
-        }
         let source = String::from_utf8(bytes).map_err(|error| {
             SourceBundleError::new(
                 SourceBundleErrorKind::Utf8,
@@ -138,7 +131,7 @@ impl SchematicDocument {
                 ),
             )
         })?;
-        Self::parse_named_with_definition(source_path, source, limits)
+        Self::parse_named_with_definition(source_path, source)
     }
 
     pub fn source_path(&self) -> &str {
@@ -149,17 +142,18 @@ impl SchematicDocument {
         &self.source
     }
 
+    /// Read close-to-format paper data from this exact owned source.
+    pub fn paper(&self) -> Result<crate::KiCadPaper, crate::sexpr::Error> {
+        crate::schematic_page::schematic_paper(&self.source)
+    }
+
     pub fn into_source(self) -> String {
         self.source
     }
 
-    pub fn limits(&self) -> SchematicDocumentLimits {
-        self.limits
-    }
-
     /// Rebuild the promoted typed model over the current exact source.
     pub fn definition(&self) -> Result<SchematicDefinition, SourceBundleError> {
-        parse_schematic_definition_text(&self.source, &self.source_path, self.limits.parse)
+        parse_schematic_definition_text(&self.source, &self.source_path)
     }
 
     /// Write the current source verbatim after checking the output ceiling.
@@ -185,7 +179,7 @@ impl SchematicDocument {
         if property.value == value {
             return Ok(false);
         }
-        let replacement = quoted(value, self.limits.max_output_bytes, &self.source_path)?;
+        let replacement = quoted(value, usize::MAX, &self.source_path)?;
         self.commit_patch(Patch::new(
             property.value_range.start,
             property.value_range.end,
@@ -205,14 +199,7 @@ impl SchematicDocument {
         if unique_property(symbol, name, &self.source_path)?.is_some() {
             return self.set_symbol_property(symbol_uuid, name, value);
         }
-        if symbol.properties.len() >= self.limits.parse.max_symbol_properties_per_symbol {
-            return Err(schematic_limit(
-                &self.source_path,
-                "symbol property count exceeds its limit",
-            ));
-        }
-        let form =
-            inserted_property_form(name, value, self.limits.max_output_bytes, &self.source_path)?;
+        let form = inserted_property_form(name, value, usize::MAX, &self.source_path)?;
         let (offset, replacement) = insertion(&self.source, &symbol.span, &form);
         self.commit_patch(Patch::new(offset, offset, replacement))
     }
@@ -238,24 +225,25 @@ impl SchematicDocument {
 
     fn mutation_index(&self) -> Result<MutationIndex, SourceBundleError> {
         self.check_output_source()?;
-        MutationIndex::build(&self.source, &self.source_path, self.limits.parse)
+        MutationIndex::build(&self.source, &self.source_path)
     }
 
     fn check_output_source(&self) -> Result<(), SourceBundleError> {
-        if self.source.len() > self.limits.max_output_bytes {
-            return Err(schematic_limit(
+        if self.import_read_only {
+            Err(schematic_source_error(
                 &self.source_path,
-                "schematic output exceeds max_output_bytes",
-            ));
+                "import-read-only schematic cannot be mutated or saved",
+            ))
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 
     fn commit_patch(&mut self, patch: Patch<'_>) -> Result<bool, SourceBundleError> {
-        let candidate =
-            apply_patches_with_limit(&self.source, &[patch], self.limits.max_output_bytes)
-                .map_err(|error| schematic_error(&self.source_path, error))?;
-        parse_schematic_definition_text(&candidate, &self.source_path, self.limits.parse)?;
+        self.check_output_source()?;
+        let candidate = apply_patches_with_limit(&self.source, &[patch], usize::MAX)
+            .map_err(|error| schematic_error(&self.source_path, error))?;
+        parse_schematic_definition_text(&candidate, &self.source_path)?;
         self.source = candidate;
         Ok(true)
     }
@@ -267,11 +255,7 @@ struct MutationIndex {
 }
 
 impl MutationIndex {
-    fn build(
-        source: &str,
-        source_path: &str,
-        limits: SchematicBundleLimits,
-    ) -> Result<Self, SourceBundleError> {
+    fn build(source: &str, source_path: &str) -> Result<Self, SourceBundleError> {
         let paths = [
             vec!["kicad_sch".to_owned(), "symbol".to_owned()],
             vec![
@@ -287,19 +271,13 @@ impl MutationIndex {
         ]
         .into_iter()
         .collect::<BTreeSet<_>>();
-        let spans = scan_form_spans_with_limits(
+        let spans = scan_form_spans(
             source,
             &Selector {
                 paths: Some(paths),
                 min_depth: Some(1),
                 max_depth: Some(2),
                 ..Selector::default()
-            },
-            ProjectionLimits {
-                max_source_bytes: limits.max_source_bytes,
-                max_depth: limits.max_depth,
-                max_selected_forms: limits.max_selected_forms_per_source,
-                ..ProjectionLimits::default()
             },
         )
         .map_err(|error| schematic_error(source_path, error))?;
@@ -325,7 +303,7 @@ impl MutationIndex {
             }
             match span.head.as_deref() {
                 Some("uuid") => {
-                    let value = scalar_form(source, &span, source_path, limits)?;
+                    let value = scalar_form(source, &span, source_path)?;
                     if symbol.uuid_seen {
                         return Err(schematic_source_error(
                             source_path,
@@ -338,7 +316,7 @@ impl MutationIndex {
                 Some("property") => {
                     symbol
                         .properties
-                        .push(property_form(source, &span, source_path, limits)?)
+                        .push(property_form(source, &span, source_path)?)
                 }
                 _ => {}
             }
@@ -413,34 +391,32 @@ fn scalar_form(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<String, SourceBundleError> {
     let text = span
         .text(source)
         .map_err(|error| schematic_error(source_path, error))?;
     let mut lexer = Lexer::new(text);
     expect(&mut lexer, TokenKind::Left, source_path)?;
-    next_scalar(&mut lexer, source_path, limits.max_decoded_string_bytes)?;
-    next_scalar(&mut lexer, source_path, limits.max_decoded_string_bytes)
+    next_scalar(&mut lexer, source_path, usize::MAX)?;
+    next_scalar(&mut lexer, source_path, usize::MAX)
 }
 
 fn property_form(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<PropertyRecord, SourceBundleError> {
     let text = span
         .text(source)
         .map_err(|error| schematic_error(source_path, error))?;
     let mut lexer = Lexer::new(text);
     expect(&mut lexer, TokenKind::Left, source_path)?;
-    next_scalar(&mut lexer, source_path, limits.max_decoded_string_bytes)?;
+    next_scalar(&mut lexer, source_path, usize::MAX)?;
     let name = next_scalar_token(&mut lexer, source_path)?;
     let value = next_scalar_token(&mut lexer, source_path)?;
     Ok(PropertyRecord {
-        name: decode(name.clone(), limits.max_decoded_string_bytes, source_path)?,
-        value: decode(value.clone(), limits.max_decoded_string_bytes, source_path)?,
+        name: decode(name.clone(), usize::MAX, source_path)?,
+        value: decode(value.clone(), usize::MAX, source_path)?,
         source_range: span.range.clone(),
         value_range: (span.range.start + value.position.offset)
             ..(span.range.start + value.position.offset + value.lexeme.len()),
@@ -496,12 +472,6 @@ fn decode(
     source_path: &str,
 ) -> Result<String, SourceBundleError> {
     if token.kind != TokenKind::QuotedString {
-        if token.lexeme.len() > max_bytes {
-            return Err(schematic_limit(
-                source_path,
-                "decoded scalar exceeds max_decoded_string_bytes",
-            ));
-        }
         return Ok(token.lexeme.to_owned());
     }
     decode_quoted_with_limit(token.lexeme, max_bytes).ok_or_else(|| {
@@ -534,12 +504,6 @@ fn inserted_property_form(
         .checked_add(name.len())
         .and_then(|bytes| bytes.checked_add(value.len()))
         .ok_or_else(|| schematic_limit(source_path, "inserted property byte count overflows"))?;
-    if required > max_output_bytes {
-        return Err(schematic_limit(
-            source_path,
-            "schematic output exceeds max_output_bytes",
-        ));
-    }
     let mut form = String::with_capacity(required);
     form.push_str("(property ");
     form.push_str(&name);
@@ -577,14 +541,7 @@ fn insertion(source: &str, symbol: &FormSpan, form: &str) -> (usize, String) {
     }
 }
 
-fn validate_path(path: &str, max_bytes: usize) -> Result<(), SourceBundleError> {
-    if path.is_empty() || path.len() > max_bytes {
-        return Err(SourceBundleError::new(
-            SourceBundleErrorKind::Path,
-            Some(path),
-            "schematic source path is empty or exceeds max_path_bytes",
-        ));
-    }
+pub(super) fn validate_path(_path: &str, _max_bytes: usize) -> Result<(), SourceBundleError> {
     Ok(())
 }
 

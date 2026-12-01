@@ -17,7 +17,8 @@ use crate::pcb::{PcbTable, PcbTableCell, PcbView};
 use crate::plotter_ir::{child, mm_to_nm};
 use crate::plotter_text_cache::{PlotterTextCacheSession, PlotterTextLayout};
 use crate::plotter_types::PlotterOperation;
-use crate::sexpr::{Error, ErrorKind, ErrorPhase, Limits, Position, Sexp, parse_with_limits};
+use crate::sexpr::parse as parse_form;
+use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, Sexp};
 use std::collections::BTreeSet;
 
 const DEFAULT_TABLE_STROKE_MM: f64 = 0.2;
@@ -607,20 +608,12 @@ fn nested_stroke_width(form: &Sexp, head: &str) -> Result<f64, Error> {
 fn parse_span(
     source: &str,
     range: std::ops::Range<usize>,
-    limits: BoardPlotLimits,
+    _limits: BoardPlotLimits,
 ) -> Result<Sexp, Error> {
     let text = source
         .get(range)
         .ok_or_else(|| model_error("Board table span is out of range"))?;
-    parse_with_limits(
-        text,
-        Limits {
-            max_source_bytes: text.len(),
-            max_depth: limits.max_depth,
-            max_nodes: limits.max_parse_nodes,
-            max_decoded_string_bytes: limits.max_source_bytes,
-        },
-    )
+    parse_form(text)
 }
 
 fn unsupported_outline_error() -> Error {

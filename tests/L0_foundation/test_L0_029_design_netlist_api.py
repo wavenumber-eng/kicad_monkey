@@ -860,3 +860,107 @@ def test_compiled_graph_links_zero_length_power_pin_to_visible_symbol_group():
         if row["target_type"] == "sch.terminal_occurrence"
     ] == [(terminal["id"], "power-symbol")]
     validate_compiled_schematic_graph(graph)
+
+
+_PAIR_ROOT = """(kicad_sch (version 20231120) (generator eeschema) (uuid root)
+  (lib_symbols (symbol "Demo:Pair"
+    (symbol "Demo:Pair_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))
+    (symbol "Demo:Pair_2_1" (pin passive line (at 0 0 0) (length 2.54) (name "B") (number "2")))))
+  (sheet (at 0 0) (size 10 10) (uuid child-sheet)
+    (property "Sheetname" "Child" (at 0 0 0)) (property "Sheetfile" "child.kicad_sch" (at 0 0 0)))
+  (symbol (lib_id "Demo:Pair") (at 0 0 0) (unit 1) (uuid z-body)
+    (property "Reference" "U1" (at 0 0 0)) (property "Value" "RootValue" (at 0 0 0))))
+"""
+_PAIR_CHILD = """(kicad_sch (version 20231120) (generator eeschema) (uuid child)
+  (lib_symbols (symbol "Demo:Pair"
+    (symbol "Demo:Pair_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))
+    (symbol "Demo:Pair_2_1" (pin passive line (at 0 0 0) (length 2.54) (name "B") (number "2")))))
+  (symbol (lib_id "Demo:Pair") (at 0 0 0) (unit 2) (uuid a-body)
+    (property "Reference" "U1" (at 0 0 0)) (property "Value" "ChildValue" (at 0 0 0))))
+"""
+
+
+def _pair_design(tmp_path, child: str) -> KiCadDesign:
+    (tmp_path / "root.kicad_sch").write_text(_PAIR_ROOT, encoding="utf-8")
+    (tmp_path / "child.kicad_sch").write_text(child, encoding="utf-8")
+    return KiCadDesign.from_schematic_file(tmp_path / "root.kicad_sch")
+
+
+def test_repeated_units_and_differing_unit_definitions_compile_with_info(tmp_path):
+    """Twin of the Rust compilation test of the same name. KiCad's netlist
+    takes a multi-unit reference once and keeps one pin per pin number
+    (eeschema/netlist_exporters/netlist_exporter_base.cpp:231-303), so both
+    cases compile and are reported as info."""
+    design = _pair_design(tmp_path, _PAIR_CHILD.replace("(unit 2)", "(unit 1)"))
+    assert [row.reference for row in design.to_netlist().components] == ["U1"]
+    assert [(row.code, row.severity.value) for row in design.netlist_diagnostics()] == [
+        ("component_unit_repeated", "info")
+    ]
+    design = _pair_design(tmp_path, _PAIR_CHILD.replace('(name "B")', '(name "Different")'))
+    assert [row.reference for row in design.to_netlist().components] == ["U1"]
+    assert [(row.code, row.severity.value) for row in design.netlist_diagnostics()] == [
+        ("component_unit_definitions_differ", "info")
+    ]
+
+
+_DUPLICATE_PIN_ROOT = """(kicad_sch (version 20231120) (generator eeschema) (uuid root)
+  (lib_symbols (symbol "Demo:Duplicate" (symbol "Demo:Duplicate_1_1"
+    (pin passive line (at 0 0 0) (length 0) (name "P") (number "1"))
+    (pin passive line (at 20 0 0) (length 0) (name "P") (number "1")))))
+  (symbol (lib_id "Demo:Duplicate") (at 0 0 0) (unit 1) (uuid u1)
+    (property "Reference" "U1" (at 0 0 0)) (property "Value" "Duplicate" (at 0 0 0))
+    (pin "1" (uuid pin-a)) (pin "1" (uuid pin-b)))
+  (wire (pts (xy 0 0) (xy 10 0)) (uuid wire-a)))
+"""
+
+
+def test_pins_sharing_a_number_keep_their_own_saved_uuids_and_nets(tmp_path):
+    """Twin of the Rust compilation test of the same name. KiCad hands each
+    library pin its own saved placed pin, in saved order per number
+    (eeschema/sch_symbol.cpp:1201-1286), and kicad-cli lists the pin on both
+    nets. Without saved pins the terminal keeps the first net."""
+    path = tmp_path / "root.kicad_sch"
+    path.write_text(_DUPLICATE_PIN_ROOT, encoding="utf-8")
+    design = KiCadDesign.from_schematic_file(path)
+    graph = design.to_json()["compiled_schematic_graph"]
+    terminals = graph["terminal_occurrences"]
+    assert [
+        row["source_identity"]["sch.source_key.source_uuid"] for row in terminals
+    ] == ["pin-a", "pin-b"]
+    assert (
+        terminals[0]["local_net_occurrence_ref"]
+        != terminals[1]["local_net_occurrence_ref"]
+    )
+    assert sorted(
+        (terminal.designator, terminal.pin, terminal.source_pin_id)
+        for net in design.to_netlist().nets
+        for terminal in net.terminals
+    ) == [("U1", "1", "pin-a"), ("U1", "1", "pin-b")]
+
+    path.write_text(
+        _DUPLICATE_PIN_ROOT.replace(
+            '(pin "1" (uuid pin-a)) (pin "1" (uuid pin-b))', ""
+        ),
+        encoding="utf-8",
+    )
+    design = KiCadDesign.from_schematic_file(path)
+    graph = design.to_json()["compiled_schematic_graph"]
+    assert len(graph["terminal_occurrences"]) == 1
+    assert len(design.to_netlist().nets) == 2
+
+
+def test_netlist_that_does_not_compile_is_reported_and_pages_still_draw(tmp_path, monkeypatch):
+    """Twin of the Rust ``connectivity_not_compiled`` containment."""
+    design = _pair_design(tmp_path, _PAIR_CHILD)
+
+    def refuse(self):
+        raise ValueError("refused for the test")
+
+    monkeypatch.setattr(KiCadDesign, "_compile_netlist", refuse)
+    reported = [
+        (row.code, row.severity.value, row.object_kind)
+        for row in design.netlist_diagnostics()
+    ]
+    assert reported == [("connectivity_not_compiled", "error", "schematic")]
+    for instance in design.schematic_instances():
+        assert design.to_schematic_instance_ir(instance).records

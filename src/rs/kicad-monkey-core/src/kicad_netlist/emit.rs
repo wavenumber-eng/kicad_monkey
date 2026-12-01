@@ -10,9 +10,8 @@ pub fn emit_kicad_netlist(
     source_path: &str,
     date: &str,
     tool: &str,
-    max_output_bytes: usize,
 ) -> Result<String, SourceBundleError> {
-    let mut output = PrettyEmitter::new(max_output_bytes);
+    let mut output = PrettyEmitter::new();
     output.open("export")?;
     output.quoted_form("version", NETLIST_VERSION)?;
     emit_design(&mut output, netlist, source_path, date, tool)?;
@@ -218,15 +217,13 @@ fn nonempty<'a>(value: &'a str, fallback: &'a str) -> &'a str {
 struct PrettyEmitter {
     text: String,
     depth: usize,
-    maximum: usize,
 }
 
 impl PrettyEmitter {
-    fn new(maximum: usize) -> Self {
+    fn new() -> Self {
         Self {
             text: String::new(),
             depth: 0,
-            maximum,
         }
     }
 
@@ -296,14 +293,6 @@ impl PrettyEmitter {
     }
 
     fn push(&mut self, value: &str) -> Result<(), SourceBundleError> {
-        if self
-            .text
-            .len()
-            .checked_add(value.len())
-            .is_none_or(|length| length > self.maximum)
-        {
-            return Err(limit_error());
-        }
         self.text.write_str(value).map_err(|_| emit_error())
     }
 
@@ -314,14 +303,6 @@ impl PrettyEmitter {
         self.push("\n")?;
         Ok(self.text)
     }
-}
-
-fn limit_error() -> SourceBundleError {
-    SourceBundleError::new(
-        SourceBundleErrorKind::ResourceLimit,
-        None,
-        "KiCad netlist output exceeds max_output_bytes",
-    )
 }
 
 fn emit_error() -> SourceBundleError {

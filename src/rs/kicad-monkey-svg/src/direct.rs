@@ -12,7 +12,7 @@ use kicad_monkey_core::{ProjectedBoardPlotArtifact, ProjectedSchematicPagePlotAr
 
 use crate::context::{
     PlotterOperationKind, SvgBackground, SvgColor, SvgFillMode, SvgIdentityMode, SvgLineStyle,
-    SvgSemanticRole, SvgStyleOverride, ValidatedSvgRenderContextA1,
+    SvgPrimitiveClass, SvgSemanticRole, SvgStyleOverride, ValidatedSvgRenderContextA1,
 };
 use crate::sink::SvgSink;
 use crate::{SvgArtifact, SvgError, SvgErrorKind, SvgMetrics};
@@ -26,72 +26,59 @@ struct PadOvalCenterline {
     width_nm: i64,
 }
 
+/// Explicit SVG `viewBox` rectangle in integer nanometres.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SvgViewport {
+    /// Minimum X coordinate in nanometres.
     pub min_x_nm: i64,
+    /// Minimum Y coordinate in nanometres.
     pub min_y_nm: i64,
+    /// Viewport width in nanometres (must be positive).
     pub width_nm: u64,
+    /// Viewport height in nanometres (must be positive).
     pub height_nm: u64,
 }
 
+/// Axis-aligned bounding box of visible rendered geometry in nanometres.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SvgBounds {
+    /// Minimum X coordinate in nanometres.
     pub min_x_nm: i64,
+    /// Minimum Y coordinate in nanometres.
     pub min_y_nm: i64,
+    /// Maximum X coordinate in nanometres.
     pub max_x_nm: i64,
+    /// Maximum Y coordinate in nanometres.
     pub max_y_nm: i64,
 }
 
+/// Non-fatal diagnostic warning attached to an [`SvgArtifact`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SvgWarning {
+    /// Exact bounds could not be computed for one or more uncached text operations.
     BoundsUnavailableForUncachedText,
+    /// Approximate glyph bounds were estimated for uncached text during fit-to-content.
     EstimatedBoundsForUncachedText,
 }
 
+/// Parameters controlling [`ViewportPolicy::Fit`] automatic viewport sizing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SvgFitOptions {
+    /// Margin added around all four sides of visible bounds, in nanometres.
     pub padding_nm: u64,
+    /// Minimum width and height enforced for degenerate or point-sized geometry, in nanometres.
     pub min_extent_nm: u64,
+    /// Fallback viewport used if the rendered document contains no visible geometry.
     pub fallback: Option<SvgViewport>,
 }
 
+/// Policy selecting either an explicit `viewBox` or automatic fit-to-content framing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ViewportPolicy {
+    /// Render into the exact caller-supplied viewport.
     Explicit(SvgViewport),
+    /// Fit the viewport to the tight visible bounds using [`SvgFitOptions`].
     Fit(SvgFitOptions),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SvgRenderLimits {
-    pub max_records: usize,
-    pub max_operations: usize,
-    pub max_points: usize,
-    pub max_text_bytes: usize,
-    pub max_image_encoded_bytes: usize,
-    pub max_block_depth: usize,
-    pub max_svg_elements: usize,
-    pub max_render_work: usize,
-    pub max_svg_bytes: usize,
-    pub max_result_bytes: usize,
-    pub max_bounds_work: usize,
-}
-
-impl Default for SvgRenderLimits {
-    fn default() -> Self {
-        Self {
-            max_records: 1_000_000,
-            max_operations: 4_000_000,
-            max_points: 16_000_000,
-            max_text_bytes: 256 * 1024 * 1024,
-            max_image_encoded_bytes: 256 * 1024 * 1024,
-            max_block_depth: 4096,
-            max_svg_elements: 8_000_000,
-            max_render_work: 64_000_000,
-            max_svg_bytes: 512 * 1024 * 1024,
-            max_result_bytes: 768 * 1024 * 1024,
-            max_bounds_work: 64_000_000,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -240,307 +227,6 @@ struct Preflight {
     text_bytes: usize,
     image_bytes: usize,
     estimated_text_bounds_work: usize,
-}
-
-impl Preflight {
-    fn add(&mut self, value: Self) -> Result<(), SvgError> {
-        self.operations = checked_add(self.operations, value.operations, "operations")?;
-        self.points = checked_add(self.points, value.points, "points")?;
-        self.text_bytes = checked_add(self.text_bytes, value.text_bytes, "text bytes")?;
-        self.image_bytes = checked_add(self.image_bytes, value.image_bytes, "image bytes")?;
-        self.estimated_text_bounds_work = checked_add(
-            self.estimated_text_bounds_work,
-            value.estimated_text_bounds_work,
-            "bounds work",
-        )?;
-        Ok(())
-    }
-}
-
-macro_rules! text_usage {
-    ($value:expr) => {{
-        let cache_points = $value.render_cache.as_ref().map_or(Ok(0usize), |cache| {
-            cache
-                .polygons
-                .iter()
-                .flat_map(|polygon| &polygon.contours)
-                .try_fold(0usize, |sum, contour| {
-                    checked_add(sum, contour.len(), "points")
-                })
-        })?;
-        let legacy_points = $value
-            .render_cache_polygons
-            .iter()
-            .try_fold(0usize, |sum, polygon| {
-                checked_add(sum, polygon.len(), "points")
-            })?;
-        let has_cache_geometry = cache_points > 0 || legacy_points > 0;
-        let estimated_text_bounds_work =
-            if has_cache_geometry || $value.size_x_nm.get() == 0 || $value.size_y_nm.get() == 0 {
-                0
-            } else {
-                $value
-                    .text
-                    .len()
-                    .checked_mul(2)
-                    .ok_or_else(|| overflow_error("estimated text bounds work overflowed"))?
-            };
-        Ok::<Preflight, SvgError>(Preflight {
-            operations: 1,
-            points: checked_add(
-                checked_add(1, cache_points, "points")?,
-                legacy_points,
-                "points",
-            )?,
-            text_bytes: $value.text.len(),
-            image_bytes: 0,
-            estimated_text_bounds_work,
-        })
-    }};
-}
-
-macro_rules! common_operation_usage {
-    ($operation:expr, $module:path) => {{
-        use $module as m;
-        match $operation {
-            m::PlotterOperation::ThickSegmentOperation(_) => Ok(Preflight {
-                operations: 1,
-                points: 2,
-                ..Preflight::default()
-            }),
-            m::PlotterOperation::ArcThreePointOperation(_) => Ok(Preflight {
-                operations: 1,
-                points: 3,
-                ..Preflight::default()
-            }),
-            m::PlotterOperation::CircleOperation(_)
-            | m::PlotterOperation::FlashPadCircleOperation(_)
-            | m::PlotterOperation::FlashPadOvalOperation(_)
-            | m::PlotterOperation::FlashPadRectOperation(_)
-            | m::PlotterOperation::FlashPadRoundRectOperation(_) => Ok(Preflight {
-                operations: 1,
-                points: 1,
-                ..Preflight::default()
-            }),
-            m::PlotterOperation::RectOperation(_) => Ok(Preflight {
-                operations: 1,
-                points: 2,
-                ..Preflight::default()
-            }),
-            m::PlotterOperation::PlotPolyOperation(value) => Ok(Preflight {
-                operations: 1,
-                points: value.points.len(),
-                ..Preflight::default()
-            }),
-            m::PlotterOperation::BezierCurveOperation(_)
-            | m::PlotterOperation::FlashPadTrapezOperation(_) => Ok(Preflight {
-                operations: 1,
-                points: 4,
-                ..Preflight::default()
-            }),
-            m::PlotterOperation::TextOperation(value) => text_usage!(value),
-            m::PlotterOperation::PlotImageOperation(value) => Ok(Preflight {
-                operations: 1,
-                points: 1,
-                text_bytes: 0,
-                image_bytes: value.image_data_b64.len(),
-                estimated_text_bounds_work: 0,
-            }),
-            m::PlotterOperation::FlashPadCustomOperation(value) => Ok(Preflight {
-                operations: 1,
-                points: value.polygons.iter().try_fold(1usize, |sum, polygon| {
-                    checked_add(sum, polygon.len(), "points")
-                })?,
-                ..Preflight::default()
-            }),
-        }
-    }};
-}
-
-fn board_operation_usage(operation: &board::PlotterOperation) -> Result<Preflight, SvgError> {
-    common_operation_usage!(
-        operation,
-        kicad_monkey_contracts::generated::board_plot_document
-    )
-}
-
-fn footprint_operation_usage(
-    operation: &footprint::PlotterOperation,
-) -> Result<Preflight, SvgError> {
-    common_operation_usage!(
-        operation,
-        kicad_monkey_contracts::generated::footprint_plot_document
-    )
-}
-
-fn symbol_operation_usage(operation: &symbol::PlotterOperation) -> Result<Preflight, SvgError> {
-    common_operation_usage!(
-        operation,
-        kicad_monkey_contracts::generated::symbol_plot_document
-    )
-}
-
-fn schematic_operation_usage(
-    operation: &schematic::PlotterOperation,
-) -> Result<Preflight, SvgError> {
-    common_operation_usage!(
-        operation,
-        kicad_monkey_contracts::generated::schematic_plot_document
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "exhaustive generated board-footprint operation preflight"
-)]
-fn board_footprint_operation_usage(
-    operation: &board::BoardFootprintOperation,
-) -> Result<Preflight, SvgError> {
-    use board::BoardFootprintOperation as O;
-    let fixed = |points| {
-        Ok(Preflight {
-            operations: 1,
-            points,
-            ..Preflight::default()
-        })
-    };
-    match operation {
-        O::ThickSegmentOperation(_) | O::RectOperation(_) => fixed(2),
-        O::ArcThreePointOperation(_) => fixed(3),
-        O::CircleOperation(_)
-        | O::FlashPadCircleOperation(_)
-        | O::FlashPadOvalOperation(_)
-        | O::FlashPadRectOperation(_)
-        | O::FlashPadRoundRectOperation(_) => fixed(1),
-        O::PlotPolyOperation(value) => fixed(value.points.len()),
-        O::BezierCurveOperation(_) | O::FlashPadTrapezOperation(_) => fixed(4),
-        O::TextOperation(value) => text_usage!(value),
-        O::FlashPadCustomOperation(value) => Ok(Preflight {
-            operations: 1,
-            points: value.polygons.iter().try_fold(1usize, |sum, polygon| {
-                checked_add(sum, polygon.len(), "points")
-            })?,
-            ..Preflight::default()
-        }),
-        O::StartBlockOperation(_) | O::EndBlockOperation(_) => fixed(0),
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "exhaustive generated schematic-symbol operation preflight"
-)]
-fn schematic_symbol_operation_usage(
-    operation: &schematic::SchematicSymbolOperation,
-) -> Result<Preflight, SvgError> {
-    use schematic::SchematicSymbolOperation as O;
-    let fixed = |points| {
-        Ok(Preflight {
-            operations: 1,
-            points,
-            ..Preflight::default()
-        })
-    };
-    match operation {
-        O::ThickSegmentOperation(_) | O::RectOperation(_) => fixed(2),
-        O::ArcThreePointOperation(_) => fixed(3),
-        O::CircleOperation(_)
-        | O::FlashPadCircleOperation(_)
-        | O::FlashPadOvalOperation(_)
-        | O::FlashPadRectOperation(_)
-        | O::FlashPadRoundRectOperation(_) => fixed(1),
-        O::PlotPolyOperation(value) => fixed(value.points.len()),
-        O::BezierCurveOperation(_) | O::FlashPadTrapezOperation(_) => fixed(4),
-        O::TextOperation(value) => text_usage!(value),
-        O::PlotImageOperation(value) => Ok(Preflight {
-            operations: 1,
-            points: 1,
-            image_bytes: value.image_data_b64.len(),
-            ..Preflight::default()
-        }),
-        O::FlashPadCustomOperation(value) => Ok(Preflight {
-            operations: 1,
-            points: value.polygons.iter().try_fold(1usize, |sum, polygon| {
-                checked_add(sum, polygon.len(), "points")
-            })?,
-            ..Preflight::default()
-        }),
-        O::SchematicSymbolStartBlockOperation(_) | O::SchematicSymbolEndBlockOperation(_) => {
-            fixed(0)
-        }
-    }
-}
-
-fn schematic_sheet_operation_usage(
-    operation: &schematic::SchematicSheetOperation,
-) -> Result<Preflight, SvgError> {
-    use schematic::SchematicSheetOperation as O;
-    match operation {
-        O::ThickSegmentOperation(_) | O::RectOperation(_) => Ok(Preflight {
-            operations: 1,
-            points: 2,
-            ..Preflight::default()
-        }),
-        O::PlotPolyOperation(value) => Ok(Preflight {
-            operations: 1,
-            points: value.points.len(),
-            ..Preflight::default()
-        }),
-        O::TextOperation(value) => text_usage!(value),
-        O::SchematicSheetStartBlockOperation(_) | O::SchematicSheetEndBlockOperation(_) => {
-            Ok(Preflight {
-                operations: 1,
-                ..Preflight::default()
-            })
-        }
-    }
-}
-
-fn add_operation_usages<O>(
-    counts: &mut Preflight,
-    operations: &[O],
-    usage: fn(&O) -> Result<Preflight, SvgError>,
-) -> Result<(), SvgError> {
-    for operation in operations {
-        counts.add(usage(operation)?)?;
-    }
-    Ok(())
-}
-
-fn enforce_original_preflight(
-    record_count: usize,
-    counts: Preflight,
-    limits: SvgRenderLimits,
-) -> Result<(), SvgError> {
-    for (actual, maximum, name) in [
-        (record_count, limits.max_records, "records"),
-        (counts.operations, limits.max_operations, "operations"),
-        (counts.points, limits.max_points, "points"),
-        (counts.text_bytes, limits.max_text_bytes, "text bytes"),
-        (
-            counts.image_bytes,
-            limits.max_image_encoded_bytes,
-            "image bytes",
-        ),
-    ] {
-        ensure(actual, maximum, name)?;
-    }
-    let work = checked_add(
-        checked_add(counts.operations, counts.points, "render work")?,
-        checked_add(counts.text_bytes, counts.image_bytes, "render work")?,
-        "render work",
-    )?;
-    ensure(work, limits.max_render_work, "render work")?;
-    let bounds_work = checked_add(counts.operations, counts.points, "bounds work")?;
-    ensure(
-        checked_add(
-            bounds_work,
-            counts.estimated_text_bounds_work,
-            "bounds work",
-        )?,
-        limits.max_bounds_work,
-        "bounds work",
-    )
 }
 
 trait OperationLayers {
@@ -1472,11 +1158,11 @@ fn schematic_sheet_operation(operation: &schematic::SchematicSheetOperation) -> 
     }
 }
 
+/// Render a validated KiCad footprint Plotter-IR document directly to SVG.
 pub fn render_footprint_svg(
     document: &footprint::FootprintPlotDocumentA0,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
     validate_footprint_plot_document(document).map_err(|error| {
         SvgError::new(
@@ -1484,15 +1170,6 @@ pub fn render_footprint_svg(
             format!("invalid footprint plot document: {error}"),
         )
     })?;
-    let mut preflight = Preflight::default();
-    for record in &document.records {
-        add_operation_usages(
-            &mut preflight,
-            &record.operations,
-            footprint_operation_usage,
-        )?;
-    }
-    enforce_original_preflight(document.records.len(), preflight, limits)?;
     validate_footprint_layer_selection(document, context)?;
     render_typed_document(
         "MOD",
@@ -1507,15 +1184,14 @@ pub fn render_footprint_svg(
         footprint_operation,
         viewport,
         context,
-        limits,
     )
 }
 
+/// Render a validated KiCad symbol Plotter-IR document directly to SVG.
 pub fn render_symbol_svg(
     document: &symbol::SymbolPlotDocumentA0,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
     validate_symbol_plot_document(document).map_err(|error| {
         direct_error(
@@ -1529,18 +1205,6 @@ pub fn render_symbol_svg(
             "symbol rendering does not accept PCB layer selectors".to_owned(),
         ));
     }
-    let mut preflight = Preflight::default();
-    for record in &document.records {
-        match record {
-            symbol::SymbolPlotRecord::SymbolHeaderPlotRecord(record) => {
-                add_operation_usages(&mut preflight, &record.operations, symbol_operation_usage)?
-            }
-            symbol::SymbolPlotRecord::LibSubsymbolPlotRecord(record) => {
-                add_operation_usages(&mut preflight, &record.operations, symbol_operation_usage)?
-            }
-        }
-    }
-    enforce_original_preflight(document.records.len(), preflight, limits)?;
     let records = document.records.iter().map(|record| match record {
         symbol::SymbolPlotRecord::SymbolHeaderPlotRecord(record) => RecordView {
             uuid: &record.uuid,
@@ -1563,7 +1227,6 @@ pub fn render_symbol_svg(
         symbol_operation,
         viewport,
         context,
-        limits,
     )
 }
 
@@ -1577,27 +1240,26 @@ struct NormalizedRecord<'a> {
     operations: Vec<OperationData<'a>>,
 }
 
+/// Render a projected PCB Plotter-IR artifact with full copper-stack layer filtering.
 pub fn render_board_svg(
     artifact: &ProjectedBoardPlotArtifact,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
     validate_board_layer_selection(artifact, context)?;
     render_board_document(
         artifact.document(),
         viewport,
         context,
-        limits,
         Some(artifact.render_facts().copper_stack()),
     )
 }
 
+/// Render a standalone typed PCB Plotter-IR document with all layers visible.
 pub fn render_board_document_svg(
     document: &board::BoardPlotDocumentA0,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
     if !context.layer_selection().is_all() {
         return Err(SvgError::new(
@@ -1606,14 +1268,13 @@ pub fn render_board_document_svg(
                 .to_owned(),
         ));
     }
-    render_board_document(document, viewport, context, limits, None)
+    render_board_document(document, viewport, context, None)
 }
 
 fn render_board_document(
     document: &board::BoardPlotDocumentA0,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
     copper_stack: Option<&[String]>,
 ) -> Result<SvgArtifact, SvgError> {
     validate_board_plot_document(document).map_err(|error| {
@@ -1622,7 +1283,6 @@ fn render_board_document(
             format!("invalid board plot document: {error}"),
         )
     })?;
-    preflight_board_document(document, limits)?;
     let records = normalize_board_records(document);
     render_normalized_document(
         "PCB",
@@ -1630,32 +1290,30 @@ fn render_board_document(
         records,
         viewport,
         context,
-        limits,
         None,
         copper_stack,
     )
 }
 
+/// Render a standalone typed schematic Plotter-IR document directly to SVG.
 pub fn render_schematic_svg(
     document: &schematic::SchematicPlotDocumentA0,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
-    render_schematic_document(document, viewport, context, limits, None)
+    render_schematic_document(document, viewport, context, None)
 }
 
+/// Render a projected hierarchical schematic page artifact with occurrence identity preserved.
 pub fn render_schematic_page_svg(
     artifact: &ProjectedSchematicPagePlotArtifact,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
     render_schematic_document(
         artifact.document(),
         viewport,
         context,
-        limits,
         Some(artifact.occurrence_address()),
     )
 }
@@ -1664,7 +1322,6 @@ fn render_schematic_document(
     document: &schematic::SchematicPlotDocumentA0,
     viewport: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
     occurrence_address: Option<&str>,
 ) -> Result<SvgArtifact, SvgError> {
     validate_schematic_plot_document(document).map_err(|error| {
@@ -1684,162 +1341,15 @@ fn render_schematic_document(
             "schematic rendering does not accept PCB layer selectors".to_owned(),
         ));
     }
-    preflight_schematic_document(document, limits)?;
     render_normalized_document(
         "SCH",
         &document.document_id,
         normalize_schematic_records(document),
         viewport,
         context,
-        limits,
         occurrence_address,
         None,
     )
-}
-
-fn preflight_board_document(
-    document: &board::BoardPlotDocumentA0,
-    limits: SvgRenderLimits,
-) -> Result<(), SvgError> {
-    let mut counts = Preflight::default();
-    for record in &document.records {
-        match record {
-            board::BoardPlotRecord::BoardGraphicPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::TrackSegmentPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::TrackArcPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::ViaPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::TablePlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::DimensionPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::ZoneFillPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::BoardTextPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::BoardTextBoxPlotRecord(value) => {
-                add_operation_usages(&mut counts, &value.operations, board_operation_usage)?
-            }
-            board::BoardPlotRecord::BoardFootprintPlotRecord(value) => add_operation_usages(
-                &mut counts,
-                &value.operations,
-                board_footprint_operation_usage,
-            )?,
-        }
-    }
-    enforce_original_preflight(document.records.len(), counts, limits)
-}
-
-macro_rules! schematic_common_record_preflight {
-    ($counts:expr, $value:expr) => {
-        add_operation_usages($counts, &$value.operations, schematic_operation_usage)?
-    };
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "exhaustive schematic record-union preflight before normalization"
-)]
-fn preflight_schematic_document(
-    document: &schematic::SchematicPlotDocumentA0,
-    limits: SvgRenderLimits,
-) -> Result<(), SvgError> {
-    let mut counts = Preflight::default();
-    for record in &document.records {
-        match record {
-            schematic::SchematicPlotRecord::SheetHeaderPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::WirePlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::BusPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::BusEntryPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::JunctionPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::NoConnectPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::LabelPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::GlobalLabelPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::HierarchicalLabelPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::NetclassFlagPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::TextPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::TextBoxPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::GraphicPolylinePlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::GraphicArcPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::GraphicCirclePlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::GraphicRectanglePlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::GraphicBezierPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::RuleAreaPlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::ImagePlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::TablePlotRecord(value) => {
-                schematic_common_record_preflight!(&mut counts, value)
-            }
-            schematic::SchematicPlotRecord::SymbolInstancePlotRecord(value) => {
-                add_operation_usages(
-                    &mut counts,
-                    &value.operations,
-                    schematic_symbol_operation_usage,
-                )?
-            }
-            schematic::SchematicPlotRecord::SymbolOverplotPlotRecord(value) => {
-                add_operation_usages(
-                    &mut counts,
-                    &value.operations,
-                    schematic_symbol_operation_usage,
-                )?
-            }
-            schematic::SchematicPlotRecord::SheetPlotRecord(value) => add_operation_usages(
-                &mut counts,
-                &value.operations,
-                schematic_sheet_operation_usage,
-            )?,
-        }
-    }
-    enforce_original_preflight(document.records.len(), counts, limits)
 }
 
 macro_rules! normalize_schematic_common_record {
@@ -2310,6 +1820,7 @@ fn resolve_normalized_viewport(
             layer: record.layer,
             layers: record.layers,
             semantic_role: Some(record_semantic_role(source_kind, &record.kind)),
+            primitive_class: record_primitive_class(source_kind, &record.kind),
             pin_text: None,
             pin_number: None,
             copper_stack,
@@ -2453,6 +1964,7 @@ fn add_operation_bounds(
     transform: BoundsTransform,
     bounds: &mut BoundsAccumulator,
 ) -> Result<(), SvgError> {
+    let scope = owned_scope(scope, operation);
     if let OperationData::Owned { operation, .. } = operation {
         return add_operation_bounds(operation, scope, context, transform, bounds);
     }
@@ -2877,6 +2389,7 @@ fn operation_stroke_radius(
     scope: RenderScope<'_>,
     context: &ValidatedSvgRenderContextA1,
 ) -> Result<f64, SvgError> {
+    let scope = owned_scope(scope, operation);
     if let OperationData::Owned { operation, .. } = operation {
         return operation_stroke_radius(operation, scope, context);
     }
@@ -2939,16 +2452,9 @@ fn operation_stroke_radius(
     };
     (source.layer, source.layers) = effective_operation_layers(source.layer, source.layers, scope);
     let style = resolve_effective_style(&source, kind, context, scope)?;
-    if style.width_nm == 0 && style.filled {
-        Ok(0.0)
-    } else {
-        Ok((if style.width_nm == 0 {
-            152_400
-        } else {
-            style.width_nm
-        }) as f64
-            / 2.0)
-    }
+    // Width 0 draws no stroke, as in KiCad's SVG plotter
+    // (common/plotters/SVG_plotter.cpp:268-271).
+    Ok(style.width_nm as f64 / 2.0)
 }
 
 #[allow(
@@ -2963,35 +2469,23 @@ fn render_typed_document<'a, O: 'a>(
     operation: fn(&'a O) -> OperationData<'a>,
     viewport_policy: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
 ) -> Result<SvgArtifact, SvgError> {
-    ensure(record_count, limits.max_records, "records")?;
     let mut preflight = Preflight::default();
     for record in records.clone() {
         for item in record.operations {
             account(&operation(item), &mut preflight)?;
         }
     }
-    ensure(preflight.operations, limits.max_operations, "operations")?;
-    ensure(preflight.points, limits.max_points, "points")?;
-    ensure(preflight.text_bytes, limits.max_text_bytes, "text bytes")?;
-    ensure(
-        preflight.image_bytes,
-        limits.max_image_encoded_bytes,
-        "image bytes",
-    )?;
     let preflight_work = checked_add(
         checked_add(preflight.operations, preflight.points, "render work")?,
         checked_add(preflight.text_bytes, preflight.image_bytes, "render work")?,
         "render work",
     )?;
-    ensure(preflight_work, limits.max_render_work, "render work")?;
     let bounds_work = checked_add(
         checked_add(preflight.operations, preflight.points, "bounds work")?,
         preflight.estimated_text_bounds_work,
         "bounds work",
     )?;
-    ensure(bounds_work, limits.max_bounds_work, "bounds work")?;
     let (viewport, visible_bounds, warnings) = resolve_typed_viewport(
         records.clone(),
         operation,
@@ -2999,14 +2493,9 @@ fn render_typed_document<'a, O: 'a>(
         viewport_policy,
         context,
     )?;
-    let remaining_work = limits.max_render_work - preflight_work;
-    let mut sink = SvgSink::new(
-        limits.max_svg_bytes,
-        limits.max_svg_elements,
-        remaining_work,
-    );
+    let mut sink = SvgSink::new();
     open_svg(&mut sink, viewport, context)?;
-    let mut blocks = BlockState::new(limits.max_block_depth);
+    let mut blocks = BlockState::new();
     for record in records {
         open_record(&mut sink, &record, context)?;
         for item in record.operations {
@@ -3027,11 +2516,10 @@ fn render_typed_document<'a, O: 'a>(
         return Err(block_error("plot document contains an unclosed block"));
     }
     sink.raw("</g>\n</svg>\n")?;
+    let repeated_ids = sink.repeated_ids();
     let (svg, svg_elements, serialization_work) = sink.finish()?;
     let render_work = checked_add(preflight_work, serialization_work, "render work")?;
     let svg_bytes = svg.len();
-    let result_bytes = native_result_bytes(source_kind, document_id, &svg)?;
-    ensure(result_bytes, limits.max_result_bytes, "result bytes")?;
     Ok(SvgArtifact {
         source_kind,
         document_id: document_id.to_owned(),
@@ -3040,7 +2528,7 @@ fn render_typed_document<'a, O: 'a>(
         viewport,
         visible_bounds,
         warnings,
-        max_result_bytes: limits.max_result_bytes,
+        repeated_ids,
         metrics: SvgMetrics {
             records: record_count,
             operations: preflight.operations,
@@ -3051,7 +2539,6 @@ fn render_typed_document<'a, O: 'a>(
             svg_elements,
             render_work,
             svg_bytes,
-            result_bytes,
             bounds_work,
         },
     })
@@ -3059,7 +2546,7 @@ fn render_typed_document<'a, O: 'a>(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "normalized heterogeneous documents retain the same bounded two-pass engine"
+    reason = "normalized heterogeneous documents retain the same two-pass engine"
 )]
 #[allow(
     clippy::too_many_arguments,
@@ -3071,41 +2558,25 @@ fn render_normalized_document(
     records: Vec<NormalizedRecord<'_>>,
     viewport_policy: ViewportPolicy,
     context: &ValidatedSvgRenderContextA1,
-    limits: SvgRenderLimits,
     occurrence_address: Option<&str>,
     copper_stack: Option<&[String]>,
 ) -> Result<SvgArtifact, SvgError> {
-    ensure(records.len(), limits.max_records, "records")?;
     let mut preflight = Preflight::default();
     for record in &records {
         for operation in &record.operations {
             account(operation, &mut preflight)?;
         }
     }
-    for (actual, maximum, name) in [
-        (preflight.operations, limits.max_operations, "operations"),
-        (preflight.points, limits.max_points, "points"),
-        (preflight.text_bytes, limits.max_text_bytes, "text bytes"),
-        (
-            preflight.image_bytes,
-            limits.max_image_encoded_bytes,
-            "image bytes",
-        ),
-    ] {
-        ensure(actual, maximum, name)?;
-    }
     let preflight_work = checked_add(
         checked_add(preflight.operations, preflight.points, "render work")?,
         checked_add(preflight.text_bytes, preflight.image_bytes, "render work")?,
         "render work",
     )?;
-    ensure(preflight_work, limits.max_render_work, "render work")?;
     let bounds_work = checked_add(
         checked_add(preflight.operations, preflight.points, "bounds work")?,
         preflight.estimated_text_bounds_work,
         "bounds work",
     )?;
-    ensure(bounds_work, limits.max_bounds_work, "bounds work")?;
     let (viewport, visible_bounds, warnings) = resolve_normalized_viewport(
         &records,
         source_kind,
@@ -3113,13 +2584,9 @@ fn render_normalized_document(
         context,
         copper_stack,
     )?;
-    let mut sink = SvgSink::new(
-        limits.max_svg_bytes,
-        limits.max_svg_elements,
-        limits.max_render_work - preflight_work,
-    );
+    let mut sink = SvgSink::new();
     open_svg(&mut sink, viewport, context)?;
-    let mut blocks = BlockState::new(limits.max_block_depth);
+    let mut blocks = BlockState::new();
     for record in &records {
         open_normalized_record(&mut sink, record, context)?;
         let record_depth = blocks.depth;
@@ -3131,6 +2598,7 @@ fn render_normalized_document(
                 layer: record.layer,
                 layers: record.layers,
                 semantic_role: Some(record_semantic_role(source_kind, &record.kind)),
+                primitive_class: record_primitive_class(source_kind, &record.kind),
                 pin_text: None,
                 pin_number: None,
                 copper_stack,
@@ -3143,11 +2611,10 @@ fn render_normalized_document(
         sink.raw("</g>\n")?;
     }
     sink.raw("</g>\n</svg>\n")?;
+    let repeated_ids = sink.repeated_ids();
     let (svg, svg_elements, serialization_work) = sink.finish()?;
     let render_work = checked_add(preflight_work, serialization_work, "render work")?;
     let svg_bytes = svg.len();
-    let result_bytes = native_result_bytes(source_kind, document_id, &svg)?;
-    ensure(result_bytes, limits.max_result_bytes, "result bytes")?;
     Ok(SvgArtifact {
         source_kind,
         document_id: document_id.to_owned(),
@@ -3156,7 +2623,7 @@ fn render_normalized_document(
         viewport,
         visible_bounds,
         warnings,
-        max_result_bytes: limits.max_result_bytes,
+        repeated_ids,
         metrics: SvgMetrics {
             records: records.len(),
             operations: preflight.operations,
@@ -3167,50 +2634,9 @@ fn render_normalized_document(
             svg_elements,
             render_work,
             svg_bytes,
-            result_bytes,
             bounds_work,
         },
     })
-}
-
-fn native_result_bytes(source_kind: &str, document_id: &str, svg: &str) -> Result<usize, SvgError> {
-    // Exact compact JSON length of NativeSvgRenderResultA0. The digest contents
-    // are immaterial to size and are always 64 ASCII hex bytes.
-    let svg_bytes_decimal = svg.len().to_string();
-    let mut bytes = 2usize; // braces
-    for (key, value) in [
-        ("document_id", document_id),
-        ("engine_version", env!("CARGO_PKG_VERSION")),
-        ("profile", "plotter-base-a0"),
-        ("source_kind", source_kind),
-        ("svg_bytes", svg_bytes_decimal.as_str()),
-        (
-            "svg_sha256",
-            "0000000000000000000000000000000000000000000000000000000000000000",
-        ),
-        ("svg_utf8", svg),
-        ("type", "kicad_monkey.native.svg.result"),
-        ("version", "a0"),
-    ] {
-        if bytes != 2 {
-            bytes = checked_add(bytes, 1, "result bytes")?;
-        }
-        bytes = checked_add(bytes, json_string_bytes(key), "result bytes")?;
-        bytes = checked_add(bytes, 1, "result bytes")?;
-        bytes = checked_add(bytes, json_string_bytes(value), "result bytes")?;
-    }
-    Ok(bytes)
-}
-
-fn json_string_bytes(value: &str) -> usize {
-    2 + value
-        .chars()
-        .map(|character| match character {
-            '\"' | '\\' | '\u{0008}' | '\u{0009}' | '\n' | '\u{000C}' | '\r' => 2,
-            '\u{0000}'..='\u{001F}' => 6,
-            _ => character.len_utf8(),
-        })
-        .sum::<usize>()
 }
 
 fn account(operation: &OperationData<'_>, counts: &mut Preflight) -> Result<(), SvgError> {
@@ -3381,6 +2807,7 @@ struct RenderScope<'a> {
     layer: Option<&'a str>,
     layers: &'a [String],
     semantic_role: Option<SvgSemanticRole>,
+    primitive_class: Option<SvgPrimitiveClass>,
     pin_text: Option<PinTextKind>,
     pin_number: Option<&'a str>,
     copper_stack: Option<&'a [String]>,
@@ -3395,15 +2822,13 @@ enum PinTextKind {
 struct BlockState {
     depth: usize,
     maximum_depth: usize,
-    limit: usize,
 }
 
 impl BlockState {
-    const fn new(limit: usize) -> Self {
+    const fn new() -> Self {
         Self {
             depth: 0,
             maximum_depth: 0,
-            limit,
         }
     }
 }
@@ -3500,8 +2925,15 @@ fn block_scope<'a>(scope: RenderScope<'a>, start: &'a OperationData<'a>) -> Rend
         }
         _ => scope.semantic_role,
     };
+    let primitive_class = match start {
+        OperationData::StartBlock { extra_attrs, .. } => {
+            class_from_attrs(extra_attrs).or(scope.primitive_class)
+        }
+        _ => scope.primitive_class,
+    };
     RenderScope {
         semantic_role,
+        primitive_class,
         pin_text: None,
         pin_number: match start {
             OperationData::StartBlock { extra_attrs, .. } => extra_attrs
@@ -3559,7 +2991,6 @@ fn emit_start_block(
         .depth
         .checked_add(1)
         .ok_or_else(|| overflow_error("block depth overflowed"))?;
-    ensure(blocks.depth, blocks.limit, "block depth")?;
     blocks.maximum_depth = blocks.maximum_depth.max(blocks.depth);
     sink.element()?;
     sink.raw("<g")?;
@@ -3603,6 +3034,7 @@ fn render_operation(
     scope: RenderScope<'_>,
     blocks: &mut BlockState,
 ) -> Result<(), SvgError> {
+    let scope = owned_scope(scope, operation);
     let inherited_layer = scope.layer;
     let inherited_layers = scope.layers;
     if !operation_visible(operation, context, scope) {
@@ -3883,6 +3315,7 @@ fn operation_visible(
     context: &ValidatedSvgRenderContextA1,
     scope: RenderScope<'_>,
 ) -> bool {
+    let scope = owned_scope(scope, operation);
     let (operation_layer, operation_layers, kind) = operation_scope(operation);
     let (layer, layers) = effective_operation_layers(operation_layer, operation_layers, scope);
     let preliminary_semantic =
@@ -3914,6 +3347,17 @@ fn operation_visible(
         }
     }
     if let Some(style) = context.semantic_style(semantic) {
+        visible = style.visible().unwrap_or(visible);
+    }
+    if let Some(style) = primitive_style(
+        context,
+        RenderScope {
+            layer,
+            layers,
+            ..scope
+        },
+        semantic,
+    ) {
         visible = style.visible().unwrap_or(visible);
     }
     if let Some(style) = context.operation_style(kind) {
@@ -4283,14 +3727,12 @@ fn emit_style(
     scope: RenderScope<'_>,
 ) -> Result<(), SvgError> {
     let style = resolve_effective_style(source, kind, context, scope)?;
-    if style.width_nm == 0 && style.filled {
+    // The IR carries the width KiCad's plotter is called with; KiCad's SVG
+    // plotter strokes nothing at width 0 (common/plotters/SVG_plotter.cpp:268-271).
+    if style.width_nm == 0 {
         sink.attribute("stroke", "none")?;
     } else {
-        let width = if style.width_nm == 0 {
-            152_400
-        } else {
-            style.width_nm
-        };
+        let width = style.width_nm;
         let color = style.stroke.as_ref().map_or("#000000FF", SvgColor::as_str);
         color_attribute(sink, "stroke", color, Some(style.opacity))?;
         sink.attribute("stroke-width", &format_nm(width))?;
@@ -4343,6 +3785,16 @@ fn resolve_effective_style(
         }
     }
     if let Some(value) = context.semantic_style(semantic) {
+        apply_override(&mut style, value)?;
+    }
+    if let Some(value) = primitive_style(
+        context,
+        RenderScope {
+            layer: source.layer,
+            ..scope
+        },
+        semantic,
+    ) {
         apply_override(&mut style, value)?;
     }
     if let Some(value) = context.operation_style(kind) {
@@ -4460,6 +3912,81 @@ fn semantic_role(
     }
 }
 
+fn record_primitive_class(source_kind: &str, kind: &str) -> Option<SvgPrimitiveClass> {
+    use SvgPrimitiveClass::*;
+    if source_kind != "PCB" {
+        return None;
+    }
+    Some(match kind {
+        "track" | "track_segment" | "segment" | "track_arc" => CopperTrace,
+        "via" => Via,
+        "zone_fill" => CopperPolygon,
+        "footprint" | "board_footprint" => ComponentGraphic,
+        _ => BoardGraphic,
+    })
+}
+
+fn class_from_attrs(attrs: &[(String, String)]) -> Option<SvgPrimitiveClass> {
+    let get = |key: &str| {
+        attrs
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    };
+    match get("pad-type") {
+        Some("smd" | "connect") => return Some(SvgPrimitiveClass::SurfaceMountPad),
+        Some("thru_hole" | "np_thru_hole") => return Some(SvgPrimitiveClass::ThroughHolePad),
+        _ => {}
+    }
+    match get("footprint-text-role") {
+        Some("designator") => Some(SvgPrimitiveClass::ComponentDesignator),
+        Some(_) => Some(SvgPrimitiveClass::ComponentGraphic),
+        _ => None,
+    }
+}
+
+fn owned_scope<'a>(scope: RenderScope<'a>, operation: &'a OperationData<'a>) -> RenderScope<'a> {
+    if let OperationData::Owned { ownership, .. } = operation {
+        RenderScope {
+            primitive_class: class_from_attrs(&ownership.extra_attrs).or(scope.primitive_class),
+            ..scope
+        }
+    } else {
+        scope
+    }
+}
+
+fn primitive_style<'a>(
+    context: &'a ValidatedSvgRenderContextA1,
+    scope: RenderScope<'_>,
+    semantic: SvgSemanticRole,
+) -> Option<&'a SvgStyleOverride> {
+    // Copper presentation must never consume mask openings or physical bores.
+    if matches!(semantic, SvgSemanticRole::Drill | SvgSemanticRole::Mask)
+        || scope.layer.is_some_and(|l| l.ends_with(".Mask"))
+    {
+        return None;
+    }
+    let class = scope.primitive_class?;
+    let graphic = matches!(
+        class,
+        SvgPrimitiveClass::BoardGraphic
+            | SvgPrimitiveClass::ComponentGraphic
+            | SvgPrimitiveClass::ComponentDesignator
+    );
+    let copper =
+        semantic == SvgSemanticRole::Copper || scope.layer.is_some_and(|l| l.ends_with(".Cu"));
+    if graphic && !copper && !scope.layer.is_some_and(|l| l.ends_with(".SilkS")) {
+        return None;
+    }
+    let class = if copper && graphic {
+        SvgPrimitiveClass::CopperTrace
+    } else {
+        class
+    };
+    context.primitive_style(class)
+}
+
 fn record_semantic_role(source_kind: &str, kind: &str) -> SvgSemanticRole {
     match (source_kind, kind) {
         ("SYM", _) => SvgSemanticRole::SymbolBody,
@@ -4528,6 +4055,7 @@ fn render_text(
             .filter(|role| *role == SvgSemanticRole::Pin)
             .unwrap_or(SvgSemanticRole::Text),
         context,
+        scope,
     )?;
     if !text.cache.is_empty() {
         for polygon in &text.cache {
@@ -4728,6 +4256,7 @@ fn resolved_text_style(
     layer: Option<&str>,
     semantic: SvgSemanticRole,
     context: &ValidatedSvgRenderContextA1,
+    scope: RenderScope<'_>,
 ) -> Result<(SvgColor, f64), SvgError> {
     let mut color = SvgColor::parse(source)?;
     color = context.remap_color(&color).clone();
@@ -4748,6 +4277,9 @@ fn resolved_text_style(
         }
     }
     if let Some(value) = context.semantic_style(semantic) {
+        apply_override(&mut style, value)?;
+    }
+    if let Some(value) = primitive_style(context, RenderScope { layer, ..scope }, semantic) {
         apply_override(&mut style, value)?;
     }
     if let Some(value) = context.operation_style(PlotterOperationKind::Text) {
@@ -5184,21 +4716,10 @@ fn checked_add(left: usize, right: usize, label: &str) -> Result<usize, SvgError
     })
 }
 
-fn ensure(actual: usize, maximum: usize, label: &str) -> Result<(), SvgError> {
-    if actual <= maximum {
-        Ok(())
-    } else {
-        Err(SvgError::new(
-            SvgErrorKind::ResourceLimit,
-            format!("{label} exceeds the configured limit"),
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LayerPattern, SvgContextLimits, SvgRenderContextA1, SvgVisibility};
+    use crate::{LayerPattern, SvgRenderContextA1, SvgVisibility};
 
     #[test]
     fn svg_lengths_format_exact_signed_and_half_nanometres_as_millimetres() {
@@ -5235,15 +4756,15 @@ mod tests {
                     true,
                 ))
                 .build()
-                .validate(SvgContextLimits::default())
+                .validate()
                 .unwrap();
-            let mut sink = SvgSink::new(10_000, 10, 10_000);
+            let mut sink = SvgSink::new();
             render_operation(
                 &operation,
                 &mut sink,
                 &context,
                 RenderScope::default(),
-                &mut BlockState::new(1),
+                &mut BlockState::new(),
             )
             .unwrap();
             sink.finish().unwrap().0
@@ -5385,8 +4906,8 @@ mod tests {
             },
         ];
         let context = ValidatedSvgRenderContextA1::defaults();
-        let mut sink = SvgSink::new(1_000_000, 100, 1_000_000);
-        let mut blocks = BlockState::new(8);
+        let mut sink = SvgSink::new();
+        let mut blocks = BlockState::new();
         for operation in &operations {
             render_operation(
                 operation,
@@ -5442,7 +4963,7 @@ mod tests {
         let context = SvgRenderContextA1::builder()
             .visibility(SvgVisibility::new(false, true))
             .build()
-            .validate(SvgContextLimits::default())
+            .validate()
             .unwrap();
         let operations = vec![
             OperationData::StartBlock {
@@ -5587,12 +5108,8 @@ mod tests {
     fn fitted_bounds_use_effective_fill_mode_and_style_precedence() {
         let none = SvgStyleOverride::new().with_fill_mode(SvgFillMode::None);
         let solid = SvgStyleOverride::new().with_fill_mode(SvgFillMode::Solid);
-        let validate = |builder: crate::SvgRenderContextBuilder| {
-            builder
-                .build()
-                .validate(SvgContextLimits::default())
-                .unwrap()
-        };
+        let validate =
+            |builder: crate::SvgRenderContextBuilder| builder.build().validate().unwrap();
         let layer = LayerPattern::parse("F.Cu").unwrap();
 
         let source_filled = validate(SvgRenderContextA1::builder());
@@ -5628,11 +5145,13 @@ mod tests {
             assert_eq!(visible.min_x_nm, -500_000);
             assert_eq!(visible.max_x_nm, 500_000);
         }
+        // A width-0 outline has no stroke, as in KiCad's SVG plotter
+        // (common/plotters/SVG_plotter.cpp:268-271), so it adds no extent.
         for context in [&fallback_none, &semantic_none] {
             let (viewport, visible) = fitted_zero_width_circle(true, context);
-            assert_eq!(viewport.width_nm, 1_152_400);
-            assert_eq!(visible.min_x_nm, -576_200);
-            assert_eq!(visible.max_x_nm, 576_200);
+            assert_eq!(viewport.width_nm, 1_000_000);
+            assert_eq!(visible.min_x_nm, -500_000);
+            assert_eq!(visible.max_x_nm, 500_000);
         }
         let (viewport, visible) = fitted_zero_width_circle(false, &source_unfilled_to_solid);
         assert_eq!(viewport.width_nm, 1_000_000);
@@ -5659,12 +5178,8 @@ mod tests {
             mask_margin_nm: 0,
             layers: &represented_layers,
         };
-        let validate = |builder: crate::SvgRenderContextBuilder| {
-            builder
-                .build()
-                .validate(SvgContextLimits::default())
-                .unwrap()
-        };
+        let validate =
+            |builder: crate::SvgRenderContextBuilder| builder.build().validate().unwrap();
         let inherited_none = validate(SvgRenderContextA1::builder().layer_style(
             LayerPattern::parse("F.Cu").unwrap(),
             SvgStyleOverride::new().with_fill_mode(SvgFillMode::None),

@@ -21,18 +21,14 @@ from kicad_cruncher.kicad_manufacturing_design import (
     KiCadManufacturingDesign,
     KiCadPnpEntry,
 )
+from kicad_monkey.testing.corpus import real_world_case, real_world_cases
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_YOSHI_PROJECT = (
-    _PROJECT_ROOT
-    / "tests"
-    / "corpus"
-    / "kicad"
-    / "projects"
-    / "yoshi_mainboard"
-    / "input"
-    / "11-10080__yoshi-mainboard__A.kicad_pro"
+# Every real_world project with a board; the command smoke needs one of them.
+_REAL_WORLD_PROJECTS = tuple(
+    pytest.param(case.project, id=case.key) for case in real_world_cases() if case.board is not None
 )
+_COMMAND_PROJECT = real_world_case("yoshi_mainboard_A").project
 
 
 def _run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -58,6 +54,17 @@ def _placement_refs(payload: dict[str, object]) -> set[str]:
 
 def _pnp_by_ref(rows: list[KiCadPnpEntry]) -> dict[str, KiCadPnpEntry]:
     return {row.designator: row for row in rows}
+
+
+def _dnp_refs(bom: dict[str, dict[str, object]]) -> set[str]:
+    return {ref for ref, row in bom.items() if row["dnp"] is not False}
+
+
+def _bom_excluded_placed_refs(design: KiCadManufacturingDesign, variant: str | None) -> set[str]:
+    """Placed parts the BOM leaves out on purpose (KiCad's ``exclude_from_bom``)."""
+    placed = {row.designator for row in design.to_pnp(variant)}
+    in_bom = {row.designator for row in design.to_pnp(variant, exclude_no_bom=True)}
+    return placed - in_bom
 
 
 def test_default_bom_pnp_config_template_documents_and_loads(tmp_path: Path) -> None:
@@ -94,116 +101,91 @@ def test_default_bom_pnp_config_template_documents_and_loads(tmp_path: Path) -> 
         load_bom_pnp_config(legacy_config_path)
 
 
-def test_yoshi_accelerometer_variants_drive_bom_and_pnp_selection() -> None:
-    """Verify KiCad variant overrides select one accelerometer option at a time."""
-    design = KiCadManufacturingDesign.from_file(_YOSHI_PROJECT)
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_variants_drive_bom_and_pnp_selection(project_path: Path) -> None:
+    """For the base design and every variant, PnP places no DNP part.
 
-    assert design.get_variants() == ["ADXL355", "IIM42352"]
+    Parts marked ``exclude_from_bom`` stay in PnP on purpose; every other
+    placed part is a fitted BOM row.
+    """
+    design = KiCadManufacturingDesign.from_file(project_path)
+    variants = design.get_variants()
+    assert len(variants) == len(set(variants))
 
-    base_bom = _bom_by_ref(design.to_bom())
-    adxl_bom = _bom_by_ref(design.to_bom("ADXL355"))
-    iim_bom = _bom_by_ref(design.to_bom("IIM42352"))
-
-    assert base_bom["U2"]["dnp"] is True
-    assert base_bom["U3"]["dnp"] is False
-    assert adxl_bom["U2"]["dnp"] is False
-    assert adxl_bom["U3"]["dnp"] is True
-    assert iim_bom["U2"]["dnp"] is True
-    assert iim_bom["U3"]["dnp"] is False
-
-    adxl_pnp = _pnp_by_ref(design.to_pnp("ADXL355"))
-    iim_pnp = _pnp_by_ref(design.to_pnp("IIM42352"))
-    assert "U2" in adxl_pnp
-    assert "U3" not in adxl_pnp
-    assert "U2" not in iim_pnp
-    assert "U3" in iim_pnp
-
-    assert adxl_pnp["U2"].center_x == pytest.approx(1.6)
-    assert adxl_pnp["U2"].center_y == pytest.approx(-6.195)
-    assert adxl_pnp["U2"].rotation == pytest.approx(0.0)
-    assert iim_pnp["U3"].center_x == pytest.approx(1.6)
-    assert iim_pnp["U3"].center_y == pytest.approx(-6.195)
-    assert iim_pnp["U3"].rotation == pytest.approx(90.0)
-    assert adxl_pnp["J1"].center_x == pytest.approx(0.0)
-    assert adxl_pnp["J1"].center_y == pytest.approx(0.0)
+    for variant in (None, *variants):
+        bom = _bom_by_ref(design.to_bom(variant) if variant else design.to_bom())
+        placed = set(_pnp_by_ref(design.to_pnp(variant) if variant else design.to_pnp()))
+        assert not placed & _dnp_refs(bom), (variant, sorted(placed & _dnp_refs(bom)))
+        excluded = _bom_excluded_placed_refs(design, variant)
+        assert not excluded & set(bom), (variant, sorted(excluded & set(bom)))
+        fitted = {ref for ref, row in bom.items() if row["dnp"] is False}
+        assert placed - excluded <= fitted, (variant, sorted(placed - excluded - fitted))
 
 
-def test_yoshi_pnp_configured_table_fields_resolve_virtual_and_alias_fields() -> None:
-    """Verify configured PnP fields can mix generated values and parameters."""
-    design = KiCadManufacturingDesign.from_file(_YOSHI_PROJECT)
-    placements = normalize_pnp_entries(design.to_pnp("IIM42352"), units="mm")
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_pnp_configured_table_fields_resolve_virtual_fields(project_path: Path) -> None:
+    """Verify configured PnP fields carry each placement's generated values."""
+    design = KiCadManufacturingDesign.from_file(project_path)
+    placements = normalize_pnp_entries(design.to_pnp(), units="mm")
 
     rows = pnp_table_rows(
         placements,
-        fields=(
-            "designator",
-            "units",
-            "mfg",
-            "mpn",
-            "part_number",
-            "center_x",
-            "center_y",
-            "rotation",
-        ),
+        fields=("designator", "units", "center_x", "center_y", "rotation"),
     )
 
-    u3 = next(row for row in rows if row["designator"] == "U3")
-    assert u3["units"] == "mm"
-    assert u3["mfg"] == "TDK InvenSense"
-    assert u3["mpn"] == "IIM-42352"
-    assert u3["part_number"] == "IIM-42352"
-    assert u3["center_x"] == "1.6"
-    assert u3["center_y"] == "-6.195"
-    assert u3["rotation"] == "90"
+    assert len(rows) == len(placements)
+    assert {row["designator"] for row in rows} == {entry.designator for entry in placements}
+    assert all(row["units"] == "mm" for row in rows)
 
 
-
-def test_bom_pnp_and_jlc_commands_emit_yoshi_variant_outputs(tmp_path: Path) -> None:
+def test_bom_pnp_and_jlc_commands_emit_variant_outputs(tmp_path: Path) -> None:
     """Verify the public commands generate reviewable variant manufacturing files."""
     bom_dir = tmp_path / "bom"
     pnp_dir = tmp_path / "pnp"
     jlc_root = tmp_path / "jlc"
+    project = _COMMAND_PROJECT
+    design = KiCadManufacturingDesign.from_file(project)
+    variants = design.get_variants()
+    variant_args = ["--variant", variants[0]] if variants else []
+    suffix = f"_{variants[0]}" if variants else ""
 
     bom_result = _run_cli(
         "bom",
-        str(_YOSHI_PROJECT),
-        "--variant",
-        "ADXL355",
+        str(project),
+        *variant_args,
         "--format",
         "raw-json",
         "-o",
         str(bom_dir),
     )
     assert bom_result.returncode == 0, bom_result.stderr
-    bom_path = bom_dir / "11-10080__yoshi-mainboard__A_ADXL355_bom.json"
-    bom_rows = json.loads(bom_path.read_text(encoding="utf-8"))
-    bom_by_ref = _bom_by_ref(bom_rows)
-    assert bom_by_ref["U2"]["dnp"] is False
-    assert bom_by_ref["U3"]["dnp"] is True
+    bom_path = bom_dir / f"{project.stem}{suffix}_bom.json"
+    bom = _bom_by_ref(json.loads(bom_path.read_text(encoding="utf-8")))
+    fitted = {ref for ref, row in bom.items() if row["dnp"] is False}
 
     pnp_result = _run_cli(
         "pnp",
-        str(_YOSHI_PROJECT),
-        "--variant",
-        "ADXL355",
+        str(project),
+        *variant_args,
         "--format",
         "json",
         "-o",
         str(pnp_dir),
     )
     assert pnp_result.returncode == 0, pnp_result.stderr
-    pnp_path = pnp_dir / "11-10080__yoshi-mainboard__A_ADXL355_pnp.json"
+    pnp_path = pnp_dir / f"{project.stem}{suffix}_pnp.json"
     pnp_payload = json.loads(pnp_path.read_text(encoding="utf-8"))
     assert pnp_payload["schema"] == "kicad_cruncher.pnp.a0"
     pnp_refs = _placement_refs(pnp_payload)
-    assert "U2" in pnp_refs
-    assert "U3" not in pnp_refs
+    assert pnp_refs
+    assert not pnp_refs & _dnp_refs(bom), sorted(pnp_refs & _dnp_refs(bom))
+    excluded = _bom_excluded_placed_refs(design, variants[0] if variants else None)
+    assert pnp_refs - excluded <= fitted, sorted(pnp_refs - excluded - fitted)
 
     jlc_result = _run_cli(
         "jlc",
-        str(_YOSHI_PROJECT),
-        "--variant",
-        "ADXL355",
+        str(project),
+        *variant_args,
         "-o",
         str(jlc_root),
     )

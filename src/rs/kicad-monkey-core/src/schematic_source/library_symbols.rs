@@ -2,15 +2,15 @@ use super::{
     SchematicPoint, carrier_form_spans, child_point, child_scalar, direct_scalars, limit_error,
     parse_iu, source_error,
 };
-use crate::schematic_bundle::SchematicBundleLimits;
 use crate::sexpr::{Lexer, Token, TokenKind, decode_quoted_with_limit};
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::source_bundle::SourceBundleError;
 use std::collections::BTreeSet;
 
 use super::SchematicSymbolProperty;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicLibrarySymbol {
     pub name: String,
     pub extends: Option<String>,
@@ -24,7 +24,8 @@ pub struct SchematicLibrarySymbol {
     pub subsymbols: Vec<SchematicLibrarySubsymbol>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicLibrarySubsymbol {
     pub name: String,
     pub unit: i64,
@@ -32,7 +33,8 @@ pub struct SchematicLibrarySubsymbol {
     pub pins: Vec<SchematicLibraryPin>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicLibraryPin {
     pub electrical_type: String,
     pub graphic_style: String,
@@ -51,7 +53,6 @@ pub(crate) fn parse_embedded_library_symbols(
     source: &str,
     source_path: &str,
     spans: &[FormSpan],
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<SchematicLibrarySymbol>, SourceBundleError> {
     let Some(container) = spans
         .iter()
@@ -62,12 +63,7 @@ pub(crate) fn parse_embedded_library_symbols(
     let text = container
         .text(source)
         .map_err(|error| source_error(source_path, error.to_string()))?;
-    let selected_limit = limits
-        .max_library_symbols_per_source
-        .saturating_add(limits.max_library_subsymbols_per_source)
-        .saturating_add(limits.max_library_pins_per_source)
-        .saturating_add(1);
-    let selected = scan_form_spans_with_limits(
+    let selected = scan_form_spans(
         text,
         &Selector {
             heads: Some(
@@ -80,12 +76,6 @@ pub(crate) fn parse_embedded_library_symbols(
             max_depth: Some(3),
             ..Selector::default()
         },
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms: selected_limit,
-            ..ProjectionLimits::default()
-        },
     )
     .map_err(|error| source_error(source_path, error.to_string()))?;
     let mut symbols = Vec::new();
@@ -94,17 +84,10 @@ pub(crate) fn parse_embedded_library_symbols(
         .iter()
         .filter(|span| span.depth == 1 && span.head.as_deref() == Some("symbol"))
     {
-        if symbols.len() >= limits.max_library_symbols_per_source {
-            return Err(limit_error(
-                source_path,
-                "embedded library symbol count exceeds its limit",
-            ));
-        }
         symbols.push(parse_library_symbol(
             text,
             symbol_span,
             source_path,
-            limits,
             &mut counts,
         )?);
     }
@@ -115,7 +98,6 @@ fn parse_library_symbol(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
     counts: &mut LibraryParseCounts,
 ) -> Result<SchematicLibrarySymbol, SourceBundleError> {
     let text = span
@@ -136,28 +118,22 @@ fn parse_library_symbol(
             "jumper_pin_groups",
         ],
         source_path,
-        limits,
-        limits
-            .max_library_subsymbols_per_source
-            .saturating_add(limits.max_library_pins_per_source)
-            .saturating_add(limits.max_library_properties_per_symbol)
-            .saturating_add(10),
     )?;
     let root = selected
         .iter()
         .find(|selected| selected.depth == 0)
         .ok_or_else(|| source_error(source_path, "embedded library symbol root is missing"))?;
-    let name = direct_scalars(text, root, 1, source_path, limits)?
+    let name = direct_scalars(text, root, 1, source_path)?
         .into_iter()
         .next()
         .unwrap_or_default();
-    let extends = child_scalar(text, &selected, "extends", source_path, limits)?;
-    let properties = parse_library_properties(text, &selected, source_path, limits)?;
+    let extends = child_scalar(text, &selected, "extends", source_path)?;
+    let properties = parse_library_properties(text, &selected, source_path)?;
     let power = selected
         .iter()
         .find(|selected| selected.depth == 1 && selected.head.as_deref() == Some("power"));
     let power_kind = power
-        .map(|power| direct_scalars(text, power, 1, source_path, limits))
+        .map(|power| direct_scalars(text, power, 1, source_path))
         .transpose()?
         .and_then(|values| values.into_iter().next())
         .filter(|value| matches!(value.as_str(), "global" | "local"));
@@ -166,7 +142,6 @@ fn parse_library_symbol(
         &selected,
         "duplicate_pin_numbers_are_jumpers",
         source_path,
-        limits,
     )?
     .is_some_and(|value| matches!(value.as_str(), "yes" | "true" | "1"));
     let jumper_pin_groups = selected
@@ -174,29 +149,21 @@ fn parse_library_symbol(
         .find(|selected| {
             selected.depth == 1 && selected.head.as_deref() == Some("jumper_pin_groups")
         })
-        .map(|span| parse_jumper_pin_groups(text, span, source_path, limits, counts))
+        .map(|span| parse_jumper_pin_groups(text, span, source_path, counts))
         .transpose()?
         .unwrap_or_default();
-    let pin_names_hide = symbol_pin_text_hidden(text, &selected, "pin_names", source_path, limits)?;
-    let pin_numbers_hide =
-        symbol_pin_text_hidden(text, &selected, "pin_numbers", source_path, limits)?;
+    let pin_names_hide = symbol_pin_text_hidden(text, &selected, "pin_names", source_path)?;
+    let pin_numbers_hide = symbol_pin_text_hidden(text, &selected, "pin_numbers", source_path)?;
     let mut subsymbols = Vec::new();
     for subsymbol_span in selected
         .iter()
         .filter(|selected| selected.depth == 1 && selected.head.as_deref() == Some("symbol"))
     {
-        if counts.subsymbols >= limits.max_library_subsymbols_per_source {
-            return Err(limit_error(
-                source_path,
-                "embedded library subsymbol count exceeds its limit",
-            ));
-        }
         counts.subsymbols += 1;
         subsymbols.push(parse_library_subsymbol(
             text,
             subsymbol_span,
             source_path,
-            limits,
             &mut counts.pins,
         )?);
     }
@@ -219,7 +186,6 @@ fn symbol_pin_text_hidden(
     selected: &[FormSpan],
     head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<bool, SourceBundleError> {
     let Some(carrier) = selected
         .iter()
@@ -227,7 +193,7 @@ fn symbol_pin_text_hidden(
     else {
         return Ok(false);
     };
-    if direct_scalars(source, carrier, 2, source_path, limits)?
+    if direct_scalars(source, carrier, 2, source_path)?
         .iter()
         .any(|value| value == "hide")
     {
@@ -241,7 +207,7 @@ fn symbol_pin_text_hidden(
                 && span.range.start >= carrier.range.start
                 && span.range.end <= carrier.range.end
         })
-        .map(|span| direct_scalars(source, span, 1, source_path, limits))
+        .map(|span| direct_scalars(source, span, 1, source_path))
         .transpose()
         .map(|values| {
             values.is_some_and(|values| {
@@ -256,20 +222,13 @@ fn parse_library_properties(
     source: &str,
     selected: &[FormSpan],
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<SchematicSymbolProperty>, SourceBundleError> {
     let mut properties = Vec::new();
     for property in selected
         .iter()
         .filter(|selected| selected.depth == 1 && selected.head.as_deref() == Some("property"))
     {
-        if properties.len() >= limits.max_library_properties_per_symbol {
-            return Err(limit_error(
-                source_path,
-                "embedded library symbol property count exceeds its limit",
-            ));
-        }
-        let values = direct_scalars(source, property, 2, source_path, limits)?;
+        let values = direct_scalars(source, property, 2, source_path)?;
         properties.push(SchematicSymbolProperty {
             key: values.first().cloned().unwrap_or_default(),
             value: values.get(1).cloned().unwrap_or_default(),
@@ -291,14 +250,13 @@ fn parse_jumper_pin_groups(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
     counts: &mut LibraryParseCounts,
 ) -> Result<Vec<Vec<String>>, SourceBundleError> {
     let text = span
         .text(source)
         .map_err(|error| source_error(source_path, error.to_string()))?;
     let mut lexer = Lexer::new(text);
-    let mut parser = JumperGroupParser::new(source_path, limits, counts);
+    let mut parser = JumperGroupParser::new(source_path, counts);
     while let Some(token) = lexer
         .next()
         .transpose()
@@ -316,7 +274,6 @@ fn parse_jumper_pin_groups(
 
 struct JumperGroupParser<'a, 'b> {
     source_path: &'a str,
-    limits: SchematicBundleLimits,
     counts: &'b mut LibraryParseCounts,
     depth: usize,
     groups: Vec<Vec<String>>,
@@ -324,14 +281,9 @@ struct JumperGroupParser<'a, 'b> {
 }
 
 impl<'a, 'b> JumperGroupParser<'a, 'b> {
-    fn new(
-        source_path: &'a str,
-        limits: SchematicBundleLimits,
-        counts: &'b mut LibraryParseCounts,
-    ) -> Self {
+    fn new(source_path: &'a str, counts: &'b mut LibraryParseCounts) -> Self {
         Self {
             source_path,
-            limits,
             counts,
             depth: 0,
             groups: Vec::new(),
@@ -359,24 +311,7 @@ impl<'a, 'b> JumperGroupParser<'a, 'b> {
         if self.depth != 2 {
             return Ok(());
         }
-        if self.current.is_empty()
-            && self.counts.jumper_groups >= self.limits.max_jumper_groups_per_source
-        {
-            return Err(limit_error(
-                self.source_path,
-                "embedded jumper group count exceeds its limit",
-            ));
-        }
-        if self.counts.jumper_members >= self.limits.max_jumper_members_per_source {
-            return Err(limit_error(
-                self.source_path,
-                "embedded jumper member count exceeds its limit",
-            ));
-        }
-        let remaining_bytes = self
-            .limits
-            .max_jumper_member_bytes_per_source
-            .saturating_sub(self.counts.jumper_member_bytes);
+        let remaining_bytes = usize::MAX;
         let value = self.decode_member(token, remaining_bytes)?;
         self.counts.jumper_members += 1;
         self.counts.jumper_member_bytes += value.len();
@@ -411,24 +346,17 @@ fn parse_library_subsymbol(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
     pin_count: &mut usize,
 ) -> Result<SchematicLibrarySubsymbol, SourceBundleError> {
     let text = span
         .text(source)
         .map_err(|error| source_error(source_path, error.to_string()))?;
-    let selected = carrier_form_spans(
-        text,
-        &["symbol", "pin"],
-        source_path,
-        limits,
-        limits.max_library_pins_per_source.saturating_add(2),
-    )?;
+    let selected = carrier_form_spans(text, &["symbol", "pin"], source_path)?;
     let root = selected
         .iter()
         .find(|selected| selected.depth == 0)
         .ok_or_else(|| source_error(source_path, "embedded subsymbol root is missing"))?;
-    let name = direct_scalars(text, root, 1, source_path, limits)?
+    let name = direct_scalars(text, root, 1, source_path)?
         .into_iter()
         .next()
         .unwrap_or_default();
@@ -438,14 +366,8 @@ fn parse_library_subsymbol(
         .iter()
         .filter(|selected| selected.depth == 1 && selected.head.as_deref() == Some("pin"))
     {
-        if *pin_count >= limits.max_library_pins_per_source {
-            return Err(limit_error(
-                source_path,
-                "embedded library pin count exceeds its limit",
-            ));
-        }
         *pin_count += 1;
-        pins.push(parse_library_pin(text, pin_span, source_path, limits)?);
+        pins.push(parse_library_pin(text, pin_span, source_path)?);
     }
     Ok(SchematicLibrarySubsymbol {
         name,
@@ -459,7 +381,6 @@ fn parse_library_pin(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicLibraryPin, SourceBundleError> {
     let text = span
         .text(source)
@@ -468,26 +389,23 @@ fn parse_library_pin(
         text,
         &["pin", "at", "length", "name", "number", "hide", "uuid"],
         source_path,
-        limits,
-        8,
     )?;
     let root = selected
         .iter()
         .find(|selected| selected.depth == 0)
         .ok_or_else(|| source_error(source_path, "embedded library pin root is missing"))?;
-    let header = direct_scalars(text, root, 3, source_path, limits)?;
+    let header = direct_scalars(text, root, 3, source_path)?;
     let at = child_point(
         text,
         &selected,
         "at",
         SchematicPoint { x_iu: 0, y_iu: 0 },
         source_path,
-        limits,
     )?;
     let angle_degrees = selected
         .iter()
         .find(|selected| selected.depth == 1 && selected.head.as_deref() == Some("at"))
-        .map(|at_span| direct_scalars(text, at_span, 3, source_path, limits))
+        .map(|at_span| direct_scalars(text, at_span, 3, source_path))
         .transpose()?
         .and_then(|values| values.get(2).cloned())
         .map_or(Ok(0), |value| {
@@ -496,16 +414,15 @@ fn parse_library_pin(
                 .map_err(|_| source_error(source_path, "library pin angle is not an integer"))
         })?;
     let hidden = header.iter().any(|value| value == "hide")
-        || child_scalar(text, &selected, "hide", source_path, limits)?.as_deref() == Some("yes");
-    let length = child_scalar(text, &selected, "length", source_path, limits)?;
+        || child_scalar(text, &selected, "hide", source_path)?.as_deref() == Some("yes");
+    let length = child_scalar(text, &selected, "length", source_path)?;
     if let Some(value) = &length {
         parse_iu(value, source_path)?;
     }
     let length_is_zero = length.as_deref().is_some_and(decimal_scalar_is_zero);
-    let name_has_visible_size =
-        pin_text_has_visible_size(text, &selected, "name", source_path, limits)?;
+    let name_has_visible_size = pin_text_has_visible_size(text, &selected, "name", source_path)?;
     let number_has_visible_size =
-        pin_text_has_visible_size(text, &selected, "number", source_path, limits)?;
+        pin_text_has_visible_size(text, &selected, "number", source_path)?;
     Ok(SchematicLibraryPin {
         electrical_type: header
             .first()
@@ -515,12 +432,12 @@ fn parse_library_pin(
         at,
         angle_degrees,
         length_is_zero,
-        name: child_scalar(text, &selected, "name", source_path, limits)?.unwrap_or_default(),
+        name: child_scalar(text, &selected, "name", source_path)?.unwrap_or_default(),
         name_has_visible_size,
-        number: child_scalar(text, &selected, "number", source_path, limits)?.unwrap_or_default(),
+        number: child_scalar(text, &selected, "number", source_path)?.unwrap_or_default(),
         number_has_visible_size,
         hidden,
-        uuid: child_scalar(text, &selected, "uuid", source_path, limits)?,
+        uuid: child_scalar(text, &selected, "uuid", source_path)?,
     })
 }
 
@@ -529,7 +446,6 @@ fn pin_text_has_visible_size(
     selected: &[FormSpan],
     carrier_head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<bool, SourceBundleError> {
     let Some(carrier) = selected
         .iter()
@@ -540,7 +456,7 @@ fn pin_text_has_visible_size(
     let carrier_source = source
         .get(carrier.range.clone())
         .ok_or_else(|| source_error(source_path, "schematic pin text carrier range is invalid"))?;
-    let size_spans = scan_form_spans_with_limits(
+    let size_spans = scan_form_spans(
         carrier_source,
         &Selector {
             heads: Some(BTreeSet::from(["size".to_owned()])),
@@ -548,18 +464,12 @@ fn pin_text_has_visible_size(
             max_depth: Some(3),
             ..Selector::default()
         },
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms: 2,
-            ..ProjectionLimits::default()
-        },
     )
     .map_err(|error| source_error(source_path, error.to_string()))?;
     let Some(size) = size_spans.first() else {
         return Ok(true);
     };
-    let values = direct_scalars(carrier_source, size, 2, source_path, limits)?;
+    let values = direct_scalars(carrier_source, size, 2, source_path)?;
     let parse_dimension = |value: Option<&String>| -> Result<f64, SourceBundleError> {
         let value = value.map_or(1.27, |value| value.parse::<f64>().unwrap_or(f64::NAN));
         let scaled = value * 1_000_000.0;

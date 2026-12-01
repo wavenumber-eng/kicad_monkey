@@ -1,4 +1,4 @@
-"""Contract and failure-boundary tests for the design-review manifest."""
+"""Contract and failure-boundary tests for the D0 design-review manifest."""
 
 from __future__ import annotations
 
@@ -14,69 +14,70 @@ from jsonschema import Draft202012Validator
 from kicad_cruncher import kicad_cruncher_cmd_design as design_cmd
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-_SCHEMA_PATH = _PACKAGE_ROOT / "docs" / "contracts" / "design_review_manifest.a0.schema.json"
+_SCHEMA_PATH = _PACKAGE_ROOT / "docs" / "contracts" / "design_review_manifest.d0.schema.json"
 
 
 def _manifest() -> dict[str, Any]:
-    counts = {
-        "unit_definitions": 1,
-        "page_definitions": 1,
-        "unit_occurrences": 1,
-        "page_occurrences": 1,
-        "hierarchy_occurrences": 0,
-        "component_occurrences": 1,
-        "local_net_occurrences": 0,
-        "terminal_occurrences": 1,
-        "hierarchy_terminal_bindings": 0,
-        "graphical_artifact_links": 1,
-    }
     return {
-        "schema": "kicad_cruncher.design_review_manifest.a0",
+        "schema": "kicad_cruncher.design_review_manifest.d0",
+        "status": "complete",
         "input": "C:/fixture/demo.kicad_pro",
-        "design_json": "demo_design.json",
-        "compiled_schematic_graph": {
-            "file": "demo_compiled_schematic_graph.json",
-            "schema": "kicad_monkey.compiled_schematic_graph.a0",
-            "type": "sch.compiled_schematic_graph",
-            "identity_namespace": "sch.compiled_schematic_graph.a0",
-            "counts": counts,
-            "linkage_contract": "kicad_monkey.schematic.svg.compiled_graph_linkage.a0",
+        "root_kind": "design",
+        "files": {
+            "readme": "README.md",
+            "review_summary": "review_summary.json",
+            "compilation": "compilation.json",
+            "report": "design_review_report.json",
         },
-        "netlist_json": "demo_netlist.json",
-        "netlist_kicad_sexpr": "demo_netlist.net",
-        "schematic_svgs": [
+        "designs": [
             {
-                "file": "schematics/01_demo.svg",
-                "sheet_number": 1,
-                "sheet_count": 1,
-                "sheet_name": "demo",
-                "sheet_path": "/",
-                "sheet_path_uuids": "/",
-                "sheet_instance_path": "/root",
-                "source": "C:/fixture/demo.kicad_sch",
-                "page_occurrence_ref": "sch.page_occurrence:root",
-                "artifact_key": "sch.dwg_scene",
-                "graph_link_count": 1,
-                "resolved_svg_identity_count": 1,
+                "definition_id": "demo",
+                "prefix": "",
+                "files": {
+                    "bom": "bom.csv",
+                    "notes": "notes.json",
+                },
+                "sheets": [
+                    {
+                        "sheet": "demo.kicad_sch",
+                        "sheet_name": "demo",
+                        "sheet_path": "/",
+                        "sheet_number": 1,
+                        "sheet_count": 1,
+                        "page_ref": "/root",
+                        "status": "written",
+                        "svg": "schematics/demo.svg",
+                        "layout": "schematics/demo.layout.json",
+                    }
+                ],
+                "boards": [
+                    {
+                        "board": "demo",
+                        "source_file": "demo.kicad_pcb",
+                        "status": "written",
+                        "pnp": "pcb/pnp.csv",
+                        "board_summary": "pcb/board_summary.json",
+                        "routing_context": "pcb/routing_context.json",
+                        "svg_manifest": "pcb/manifest.json",
+                        "layers": [
+                            {
+                                "layer": "F.Cu",
+                                "file": "pcb/layers/F.Cu.svg",
+                                "included_layers": ["F.Cu", "Edge.Cuts"],
+                                "drill_slot_record_count": 0,
+                            }
+                        ],
+                        "views": [],
+                    }
+                ],
             }
         ],
-        "pcb_svgs": [
-            {
-                "file": "pcb/copper_layers/demo__F.Cu__review.svg",
-                "layer": "F.Cu",
-                "included_layers": ["F.Cu", "Edge.Cuts"],
-                "drill_slot_record_count": 0,
-            }
-        ],
-        "readme": "README.md",
+        "issues": [],
         "design_facts": {
             "backend": "kicad-monkey-native",
             "engine_version": "0.5.0",
-            "resource_profile": "design-facts-bounded-a1",
             "source_snapshot_sha256": "1" * 64,
-            "compiled_schematic_graph_sha256": "2" * 64,
-            "kicad_netlist_bytes": 123,
-            "kicad_netlist_sha256": "3" * 64,
+            "compilation_sha256": "2" * 64,
         },
     }
 
@@ -87,32 +88,31 @@ def _validator() -> Draft202012Validator:
     return Draft202012Validator(schema)
 
 
-def test_design_review_manifest_schema_accepts_native_and_retained_python_wire() -> None:
+def test_design_review_manifest_schema_accepts_native_and_python_wire() -> None:
     validator = _validator()
     native = _manifest()
     validator.validate(native)
 
-    retained_python = copy.deepcopy(native)
-    del retained_python["design_facts"]
-    validator.validate(retained_python)
+    python_only = copy.deepcopy(native)
+    del python_only["design_facts"]
+    validator.validate(python_only)
 
 
 @pytest.mark.parametrize(
     "mutate",
     (
         lambda value: value.update({"unexpected": True}),
-        lambda value: value["compiled_schematic_graph"].update({"unexpected": True}),
-        lambda value: value["compiled_schematic_graph"]["counts"].pop("unit_definitions"),
-        lambda value: value["schematic_svgs"][0].update({"unexpected": True}),
-        lambda value: value["design_facts"].update({"kicad_netlist_sha256": "A" * 64}),
-        lambda value: value.__setitem__("design_json", "/absolute.json"),
-        lambda value: value.__setitem__("design_json", "C:/absolute.json"),
-        lambda value: value.__setitem__("design_json", "nested\\artifact.json"),
-        lambda value: value.__setitem__("design_json", "."),
-        lambda value: value.__setitem__("design_json", ".."),
-        lambda value: value.__setitem__("design_json", "nested/./artifact.json"),
-        lambda value: value.__setitem__("design_json", "nested/../artifact.json"),
-        lambda value: value.__setitem__("design_json", "nested//artifact.json"),
+        lambda value: value["files"].update({"unexpected": "x"}),
+        lambda value: value["designs"][0]["sheets"][0].update({"unexpected": True}),
+        lambda value: value["design_facts"].update({"compilation_sha256": "A" * 64}),
+        lambda value: value["files"].__setitem__("review_summary", "/absolute.json"),
+        lambda value: value["files"].__setitem__("review_summary", "C:/absolute.json"),
+        lambda value: value["files"].__setitem__("review_summary", "nested\\artifact.json"),
+        lambda value: value["files"].__setitem__("review_summary", "."),
+        lambda value: value["files"].__setitem__("review_summary", ".."),
+        lambda value: value["files"].__setitem__("review_summary", "nested/./artifact.json"),
+        lambda value: value["files"].__setitem__("review_summary", "nested/../artifact.json"),
+        lambda value: value["files"].__setitem__("review_summary", "nested//artifact.json"),
     ),
 )
 def test_design_review_manifest_schema_rejects_non_wire_mutations(mutate: Any) -> None:
@@ -132,11 +132,11 @@ def test_prepublication_manifest_validation_requires_contained_existing_files(
 
     design_cmd._validate_design_review_manifest_artifacts(manifest, tmp_path)
 
-    manifest["design_json"] = "nested/../escape.json"
+    manifest["files"]["review_summary"] = "nested/../escape.json"
     with pytest.raises(ValueError, match="not safe bundle-relative"):
         design_cmd._validate_design_review_manifest_artifacts(manifest, tmp_path)
 
-    manifest["design_json"] = "missing.json"
+    manifest["files"]["review_summary"] = "missing.json"
     with pytest.raises(ValueError, match="does not exist before publication"):
         design_cmd._validate_design_review_manifest_artifacts(manifest, tmp_path)
 

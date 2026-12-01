@@ -4,19 +4,20 @@ KiCad Worksheet Polygon Element.
 S-expression format:
     (polygon (name "poly1:Poly") (pos X Y [corner]) (rotate A) (linewidth W)
         (pts (xy X Y) (xy X Y) ...)
-        (pts (xy X Y) ...)  ; Additional pts sections define holes
+        (pts (xy X Y) ...)  ; Each pts section is an independent filled contour
     )
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import math
 
 from .kicad_sexpr import QuotedString, SexpList
-from .kicad_base import find_element, find_all_elements, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import find_element, find_all_elements, unquote_string
 from .kicad_wks_primitives import WksPoint, WksCorner, WksRepeat, parse_option
 
 
@@ -25,11 +26,7 @@ _LINEWIDTH_UNSET = float('nan')
 
 @dataclass
 class WksPolygon:
-    """Polygon element in a worksheet.
-
-    Polygons can have multiple point sets - the first defines the outline,
-    additional ones define holes within the polygon.
-    """
+    """Polygon element in a worksheet."""
     pos: WksPoint = field(default_factory=WksPoint)
     rotate: float = 0.0
     linewidth: float = field(default=_LINEWIDTH_UNSET)
@@ -38,26 +35,32 @@ class WksPolygon:
     option: str = ""
     repeat: WksRepeat = field(default_factory=WksRepeat)
 
-    # List of point lists - first is outline, rest are holes
     point_sets: List[List[Tuple[float, float]]] = field(default_factory=list)
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'WksPolygon':
         """Parse from (polygon ...) element."""
-        pos = cls._parse_pos(sexp)
-        rotate = float(get_value(sexp, 'rotate', 0.0))
-        lw_elem = find_element(sexp, 'linewidth')
+        reader = SexpReader(sexp, start_index=1)
+        pos_elem = reader.take_last('pos')
+        pos = cls._parse_pos(['polygon', pos_elem] if pos_elem else [])
+        rotate = float(reader.take_value('rotate', 0.0))
+        lw_elem = reader.take_last('linewidth')
         linewidth = float(lw_elem[1]) if lw_elem and len(lw_elem) > 1 else _LINEWIDTH_UNSET
-        name = unquote_string(get_value(sexp, 'name', ''))
-        comment = unquote_string(get_value(sexp, 'comment', ''))
-        option = parse_option(sexp)
-        repeat = WksRepeat.from_sexp(sexp)
+        name = unquote_string(reader.take_value('name', ''))
+        comment = unquote_string(reader.take_value('comment', ''))
+        opt_elem = reader.take_last('option')
+        option = parse_option(['polygon', opt_elem] if opt_elem else [])
+        repeat_count = int(reader.take_value('repeat', 1))
+        incr_x = float(reader.take_value('incrx', 0.0))
+        incr_y = float(reader.take_value('incry', 0.0))
+        incr_label = int(reader.take_value('incrlabel', 0))
+        repeat = WksRepeat(count=repeat_count, incr_x=incr_x, incr_y=incr_y, incr_label=incr_label)
 
-        # Parse all pts sections
         point_sets = []
-        for pts_elem in find_all_elements(sexp, 'pts'):
+        for pts_elem in reader.take_all('pts'):
             points = []
             for xy_elem in find_all_elements(pts_elem, 'xy'):
                 if len(xy_elem) >= 3:
@@ -76,6 +79,7 @@ class WksPolygon:
             option=option,
             repeat=repeat,
             point_sets=point_sets,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -126,4 +130,5 @@ class WksPolygon:
                 pts.append(['xy', x, y])
             result.append(pts)
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

@@ -1,0 +1,50 @@
+{
+  "tenting": [
+    {
+      "front": false,
+      "back": false,
+      "open": true
+    },
+    {
+      "front": false,
+      "back": true,
+      "open": false
+    },
+    {
+      "front": true,
+      "back": false,
+      "open": false
+    },
+    {
+      "front": true,
+      "back": true,
+      "open": false
+    }
+  ],
+  "poses": [
+    {
+      "mount": "top",
+      "view": "top",
+      "z": 1.05,
+      "normal_z": 1
+    },
+    {
+      "mount": "top",
+      "view": "bottom",
+      "z": 1.05,
+      "normal_z": -1
+    },
+    {
+      "mount": "bottom",
+      "view": "top",
+      "z": -1.05,
+      "normal_z": 1
+    },
+    {
+      "mount": "bottom",
+      "view": "bottom",
+      "z": -1.05,
+      "normal_z": -1
+    }
+  ]
+}

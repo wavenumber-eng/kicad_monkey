@@ -6,7 +6,7 @@ use kicad_monkey_contracts::validate_board_plot_document;
 fn board_table_vector() -> serde_json::Value {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     vectors["vectors"][10]["expected"].clone()
@@ -15,7 +15,7 @@ fn board_table_vector() -> serde_json::Value {
 fn board_dimension_vector() -> serde_json::Value {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     vectors["vectors"][11]["expected"].clone()
@@ -24,7 +24,7 @@ fn board_dimension_vector() -> serde_json::Value {
 fn board_footprint_parity_vector() -> serde_json::Value {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     vectors["vectors"][12]["expected"].clone()

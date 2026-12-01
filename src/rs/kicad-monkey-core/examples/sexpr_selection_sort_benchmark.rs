@@ -1,8 +1,6 @@
 //! Release measurement of select-all scan versus final source-order sorting.
 
-use kicad_monkey_core::{
-    ProjectionLimits, Selector, measure_form_span_sort, measure_reader_form_span_sort,
-};
+use kicad_monkey_core::{Selector, measure_form_span_sort, measure_reader_form_span_sort};
 use serde::Serialize;
 use std::fs::File;
 use std::path::PathBuf;
@@ -46,12 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (scanner, path) = arguments().map_err(std::io::Error::other)?;
     let input_bytes = std::fs::metadata(&path)?.len();
     let selector = Selector::default();
-    let limits = ProjectionLimits::default();
     let (spans, scan_ns, sort_ns) = if scanner == "memory" {
         let source = std::fs::read_to_string(&path)?;
-        measure_form_span_sort(&source, &selector, limits)?
+        measure_form_span_sort(&source, &selector)?
     } else {
-        measure_reader_form_span_sort(File::open(&path)?, &selector, limits)?
+        measure_reader_form_span_sort(File::open(&path)?, &selector)?
     };
     let total_ns = scan_ns + sort_ns;
     let measurement = Measurement {

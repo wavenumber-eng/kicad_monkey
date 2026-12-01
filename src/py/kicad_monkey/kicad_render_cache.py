@@ -18,6 +18,7 @@ from typing import Any, Mapping, Optional, Tuple
 
 from .kicad_primitives import RenderCache, RenderCacheContour, RenderCachePolygon
 from .kicad_text_variables import (
+    substitute_footprint_text_variables,
     board_text_variables,
     footprint_text_variables,
     substitute_text_variables,
@@ -51,6 +52,7 @@ class RenderCacheRequest:
     text_params: Optional[Any] = None
     embedded_fonts: Tuple[Tuple[str, bytes], ...] = ()
     angle_tolerance: float = 1e-9
+    render_cache_error: Optional[str] = None
 
 
 @dataclass
@@ -84,6 +86,8 @@ class RenderCacheResolver:
     """Validate and resolve typed KiCad render caches."""
 
     def validate_cache(self, request: RenderCacheRequest) -> RenderCacheValidation:
+        if request.render_cache_error:
+            return RenderCacheValidation(valid=False, reasons=["malformed_source_cache"])
         cache = request.render_cache
         reasons: list[str] = []
         warnings: list[str] = []
@@ -126,6 +130,9 @@ class RenderCacheResolver:
 
     def ensure_cache(self, request: RenderCacheRequest) -> RenderCacheResult:
         validation = self.validate_cache(request)
+        if request.render_cache_error:
+            return RenderCacheResult(cache=None, source=RenderCacheSource.INVALID_EXISTING_CACHE,
+                                     validation=validation, exact=False)
         if request.render_cache is None:
             if request.text_params is not None:
                 return self.generate_cache(request)
@@ -157,6 +164,9 @@ class RenderCacheResolver:
     def generate_cache(self, request: RenderCacheRequest) -> RenderCacheResult:
         """Generate a Python render cache when text parameters are available."""
 
+        if request.render_cache_error:
+            return RenderCacheResult(cache=None, source=RenderCacheSource.INVALID_EXISTING_CACHE,
+                                     validation=self.validate_cache(request), exact=False)
         if request.text_params is None:
             return RenderCacheResult(
                 cache=None,
@@ -738,7 +748,7 @@ def render_cache_request_for_footprint_text(
     """
 
     variables = footprint_text_variables(footprint)
-    resolved_text = substitute_text_variables(
+    resolved_text = substitute_footprint_text_variables(
         _resolve_fp_text_value(fp_text, variables),
         variables,
     )
@@ -754,6 +764,7 @@ def render_cache_request_for_footprint_text(
         angle=None,
         render_cache=getattr(fp_text, "render_cache", None),
         object_type="fp_text",
+        render_cache_error=getattr(fp_text, "render_cache_error", None),
         object_path=object_path,
         font_face=_font_face_for(fp_text),
         text_params=text_params,

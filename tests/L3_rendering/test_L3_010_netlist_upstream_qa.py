@@ -20,19 +20,18 @@ invalidated whenever the source schematic's mtime advances.
 Gated by:
 * kicad-cli resolvable (``$KICAD_CLI`` / cache-staged / installed
   KiCad). Resolution mirrors L3_011's ``_resolve_cli``.
-* the resolved ``KM_CORPUS`` archive contains the upstream-QA fixtures.
+* the ``WN_TEST_CORPUS`` corpus contains the upstream-QA fixtures.
 """
 
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from _suite_paths import TEST_CORPUS_ROOT
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import (
     KiCadDesign,
     find_all_elements,
@@ -184,7 +183,7 @@ def _emit_fresh_golden(case: str, *, cli: Path) -> Path:
             shutil.copy2(child, stage / child.name)
 
     staged_sch = stage / sch.name
-    proc = subprocess.run(
+    proc = run_kicad_cli(
         [
             str(cli),
             "sch",

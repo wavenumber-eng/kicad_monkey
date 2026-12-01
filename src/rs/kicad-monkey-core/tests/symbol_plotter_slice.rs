@@ -1,7 +1,7 @@
 use kicad_monkey_core::{
     ErrorKind, PlotterFill, PlotterLineStyle, PlotterOperation, PlotterTextHAlign,
-    PlotterTextVAlign, SymbolPlotLimits, SymbolTextVariables, symbol_plot_document,
-    symbol_plot_document_with_text_variables,
+    PlotterTextVAlign, SymbolTextVariables, symbol_plot_document,
+    symbol_plot_document_with_text_variables, symbol_plot_selectors,
 };
 
 const LIBRARY: &str = r##"(kicad_symbol_lib
@@ -36,8 +36,7 @@ const LIBRARY: &str = r##"(kicad_symbol_lib
 
 #[test]
 fn selected_symbol_geometry_and_text_match_python_ordering() {
-    let document = symbol_plot_document(LIBRARY, "Demo", Some(2), 0, SymbolPlotLimits::default())
-        .expect("selected symbol");
+    let document = symbol_plot_document(LIBRARY, "Demo", Some(2), 0).expect("selected symbol");
     assert_eq!(document.name, "Demo");
     assert!(!document.in_bom);
     assert!(document.on_board);
@@ -99,117 +98,12 @@ fn assert_outline_rectangle(operation: &PlotterOperation) {
 }
 
 #[test]
-fn style_selection_and_resource_limits_fail_closed() {
-    let demorgan = symbol_plot_document(LIBRARY, "Demo", Some(2), 2, SymbolPlotLimits::default())
-        .expect("alternate style");
-    assert_eq!(
-        demorgan
-            .records
-            .iter()
-            .map(|record| record.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Demo_0_0", "Demo_2_2"]
-    );
-
-    for limits in [
-        SymbolPlotLimits {
-            max_symbols: 1,
-            ..SymbolPlotLimits::default()
-        },
-        SymbolPlotLimits {
-            max_subsymbols: 1,
-            ..SymbolPlotLimits::default()
-        },
-        SymbolPlotLimits {
-            max_operations: 1,
-            ..SymbolPlotLimits::default()
-        },
-        SymbolPlotLimits {
-            max_points: 1,
-            ..SymbolPlotLimits::default()
-        },
-    ] {
-        assert_eq!(
-            symbol_plot_document(LIBRARY, "Demo", Some(2), 0, limits)
-                .expect_err("resource limit")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
-
-    let empty = "(kicad_symbol_lib (symbol \"Empty\" (symbol \"Empty_1_1\")))";
-    let zero = SymbolPlotLimits {
-        max_operations: 0,
-        max_points: 0,
-        ..SymbolPlotLimits::default()
-    };
-    assert!(symbol_plot_document(empty, "Empty", None, 0, zero).is_ok());
-}
-
-#[test]
-fn symbol_input_and_family_resource_boundaries_are_inclusive() {
-    let source = r#"(kicad_symbol_lib
-      (symbol "D"
-        (symbol "D_1_1"
-          (polyline (pts (xy 0 0) (xy 1 0) (xy 0 1))
-            (stroke (width 0.1) (type solid)) (fill (type none))))))"#;
-    let exact = SymbolPlotLimits {
-        max_source_bytes: source.len(),
-        // `(xy ...)`, `(width ...)`, and `(type ...)` reach zero-based
-        // nesting depth five in the complete library source.
-        max_depth: 5,
-        max_symbols: 1,
-        max_subsymbols: 1,
-        max_operations: 1,
-        max_points: 3,
-        ..SymbolPlotLimits::default()
-    };
-    symbol_plot_document(source, "D", None, 0, exact)
-        .expect("every exact producer resource boundary is inclusive");
-
-    for limits in [
-        SymbolPlotLimits {
-            max_source_bytes: source.len() - 1,
-            ..exact
-        },
-        SymbolPlotLimits {
-            max_depth: 4,
-            ..exact
-        },
-        SymbolPlotLimits {
-            max_symbols: 0,
-            ..exact
-        },
-        SymbolPlotLimits {
-            max_subsymbols: 0,
-            ..exact
-        },
-        SymbolPlotLimits {
-            max_operations: 0,
-            ..exact
-        },
-        SymbolPlotLimits {
-            max_points: 2,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            symbol_plot_document(source, "D", None, 0, limits)
-                .expect_err("one-under producer resource ceiling")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
-}
-
-#[test]
 fn outline_fill_uses_the_explicit_stroke_color() {
     let source = r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1"
       (circle (center 0 0) (radius 1)
         (stroke (width 0.1) (type solid) (color 7 8 9 1))
         (fill (type outline))))))"#;
-    let document = symbol_plot_document(source, "D", None, 0, SymbolPlotLimits::default())
-        .expect("outline symbol");
+    let document = symbol_plot_document(source, "D", None, 0).expect("outline symbol");
     let PlotterOperation::Circle(circle) = &document.records[0].operations[0] else {
         panic!("circle operation")
     };
@@ -219,26 +113,20 @@ fn outline_fill_uses_the_explicit_stroke_color() {
 #[test]
 fn root_target_and_duplicate_contracts_are_strict() {
     assert_eq!(
-        symbol_plot_document(
-            "(metadata)(kicad_symbol_lib)",
-            "Demo",
-            None,
-            0,
-            SymbolPlotLimits::default()
-        )
-        .expect_err("one root")
-        .kind,
+        symbol_plot_document("(metadata)(kicad_symbol_lib)", "Demo", None, 0)
+            .expect_err("one root")
+            .kind,
         ErrorKind::UnexpectedToken
     );
     assert_eq!(
-        symbol_plot_document(LIBRARY, "Missing", None, 0, SymbolPlotLimits::default())
+        symbol_plot_document(LIBRARY, "Missing", None, 0)
             .expect_err("missing symbol")
             .kind,
         ErrorKind::UnexpectedToken
     );
     let duplicate = "(kicad_symbol_lib (symbol \"D\") (symbol \"D\"))";
     assert_eq!(
-        symbol_plot_document(duplicate, "D", None, 0, SymbolPlotLimits::default())
+        symbol_plot_document(duplicate, "D", None, 0)
             .expect_err("duplicate symbol")
             .kind,
         ErrorKind::UnexpectedToken
@@ -269,8 +157,7 @@ fn every_pin_graphic_style_matches_the_python_geometry_order() {
         })
         .collect::<String>();
     let source = format!("(kicad_symbol_lib (symbol \"Pins\" (symbol \"Pins_1_1\" {pins})))");
-    let document = symbol_plot_document(&source, "Pins", Some(1), 0, SymbolPlotLimits::default())
-        .expect("pin styles");
+    let document = symbol_plot_document(&source, "Pins", Some(1), 0).expect("pin styles");
     let operations = &document.records[0].operations;
     assert_eq!(operations.len(), 20);
     assert_circle_at(&operations[1], 1_905_000, -2_540_000);
@@ -349,8 +236,7 @@ fn hidden_and_rotated_pins_preserve_fail_closed_ordering() {
       (rectangle (start -1 1) (end 1 -1) (stroke (width 0.1) (type solid)) (fill (type background)))
       (pin passive line (at 0 0 90) (length 2.54) (name "") (number ""))
       (pin passive line (at 0 0 0) (length 2.54) (hide yes) (name "") (number "")))))"#;
-    let document = symbol_plot_document(source, "D", None, 0, SymbolPlotLimits::default())
-        .expect("rotated pins");
+    let document = symbol_plot_document(source, "D", None, 0).expect("rotated pins");
     assert_eq!(document.records[0].operations.len(), 3);
     let PlotterOperation::PlotPoly(pin) = &document.records[0].operations[1] else {
         panic!("pin between fill and outline")
@@ -371,8 +257,7 @@ fn inheritance_uses_base_geometry_and_requested_symbol_metadata() {
             (stroke (width 0.1) (type solid)) (fill (type background)))))
       (symbol "Middle" (extends "Base"))
       (symbol "Child" (extends "Middle") (in_bom no) (power local)))"#;
-    let document = symbol_plot_document(source, "Child", Some(1), 0, SymbolPlotLimits::default())
-        .expect("inherited plot");
+    let document = symbol_plot_document(source, "Child", Some(1), 0).expect("inherited plot");
     assert_eq!(document.name, "Child");
     assert_eq!(document.extends.as_deref(), Some("Middle"));
     assert!(!document.in_bom);
@@ -385,15 +270,15 @@ fn inheritance_uses_base_geometry_and_requested_symbol_metadata() {
 #[test]
 fn missing_and_cyclic_inheritance_match_python_empty_geometry_behavior() {
     let missing = r#"(kicad_symbol_lib (symbol "Child" (extends "Missing")))"#;
-    let document = symbol_plot_document(missing, "Child", Some(1), 0, SymbolPlotLimits::default())
-        .expect("missing base is non-fatal");
+    let document =
+        symbol_plot_document(missing, "Child", Some(1), 0).expect("missing base is non-fatal");
     assert!(document.records.is_empty());
 
     let cyclic = r#"(kicad_symbol_lib
       (symbol "A" (extends "B"))
       (symbol "B" (extends "A")))"#;
-    let document = symbol_plot_document(cyclic, "A", Some(1), 0, SymbolPlotLimits::default())
-        .expect("cycle is bounded and non-fatal");
+    let document =
+        symbol_plot_document(cyclic, "A", Some(1), 0).expect("cycle is bounded and non-fatal");
     assert!(document.records.is_empty());
 }
 
@@ -415,15 +300,9 @@ fn styled_body_and_pin_text_match_python_semantics() {
             (name "OUT" (effects (font (size 1.27 1.27) (bold yes))))
             (number "2" (effects (font (size 1.27 1.27) (thickness 0.2))))))))"##;
     let variables = SymbolTextVariables::from_entries([("PROJECT", "Expanded")]);
-    let document = symbol_plot_document_with_text_variables(
-        source,
-        "TextDemo",
-        Some(1),
-        0,
-        SymbolPlotLimits::default(),
-        &variables,
-    )
-    .expect("styled text symbol");
+    let document =
+        symbol_plot_document_with_text_variables(source, "TextDemo", Some(1), 0, &variables)
+            .expect("styled text symbol");
     let operations = &document.records[0].operations;
     assert_eq!(operations.len(), 9);
     assert!(matches!(operations[0], PlotterOperation::Rect(_)));
@@ -493,90 +372,13 @@ fn assert_text(
 }
 
 #[test]
-fn text_variables_defaults_and_resource_limits_are_exact() {
-    let source = r##"(kicad_symbol_lib (symbol "D" (symbol "D_1_1"
-      (text "${Foo}|${FOO}|${}|${MISS}|${Foo}\n\n" (at 0 2 nope))
-      (text "hidden payload" hide)
-      (pin passive line
-        (name "N" (effects (font (size 1.000003 1.000003))))
-        (number "1" (effects (font (size 1.000003 1.000003))))))))"##;
-    let variables = SymbolTextVariables::from_entries([
-        ("", "wrong"),
-        ("Foo", "${BAR}"),
-        ("FOO", "UP"),
-        ("BAR", "recursive"),
-    ]);
-    let document = symbol_plot_document_with_text_variables(
-        source,
-        "D",
-        None,
-        0,
-        SymbolPlotLimits::default(),
-        &variables,
-    )
-    .expect("defaults and exact variables");
-    let operations = &document.records[0].operations;
-    assert_eq!(operations.len(), 4);
-    let PlotterOperation::Text(body) = &operations[0] else {
-        panic!("body text")
-    };
-    assert_eq!(body.text, "${BAR}|UP|${}|${MISS}|${BAR}\n");
-    assert_eq!((body.x, body.y, body.orient_deg), (0, -2_000_000, 0.0));
-    assert!(body.multiline);
-    let PlotterOperation::Text(number) = &operations[2] else {
-        panic!("pin number")
-    };
-    assert_eq!(number.pen_width_nm, 200_001);
-
-    let carrier_limited = SymbolPlotLimits {
-        max_text_carriers: 3,
-        ..SymbolPlotLimits::default()
-    };
-    assert_eq!(
-        symbol_plot_document_with_text_variables(
-            source,
-            "D",
-            None,
-            0,
-            carrier_limited,
-            &variables,
-        )
-        .expect_err("two body and two pin forms exceed three even when hidden")
-        .kind,
-        ErrorKind::ResourceLimit
-    );
-
-    let byte_source = r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1"
-      (text "large hidden payload" hide) (text "x"))))"#;
-    let byte_limited = SymbolPlotLimits {
-        max_text_bytes: 1,
-        ..SymbolPlotLimits::default()
-    };
-    assert!(symbol_plot_document(byte_source, "D", None, 0, byte_limited).is_ok());
-
-    for invalid in [
-        r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1" (text "x" (at nope 0 0)))))"#,
-        r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1" (pin passive line (at nope 0 0)))))"#,
-        r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1" (pin passive line (length nope)))))"#,
-        r#"(kicad_symbol_lib (symbol "D" (pin_names (offset nope)) (symbol "D_1_1")))"#,
-    ] {
-        assert_eq!(
-            symbol_plot_document(invalid, "D", None, 0, SymbolPlotLimits::default())
-                .expect_err("invalid non-angle numeric must remain strict")
-                .kind,
-            ErrorKind::UnexpectedToken
-        );
-    }
-}
-
-#[test]
 fn inherited_pin_settings_and_derived_coordinate_limits_are_fail_closed() {
     let inherited = r#"(kicad_symbol_lib
       (symbol "Base" (pin_names (offset 1))
         (symbol "Base_1_1" (pin passive line (at 0 0 0) (length 2.54)
           (name "N") (number "1"))))
       (symbol "Child" (extends "Base") (pin_names hide) (pin_numbers hide)))"#;
-    let document = symbol_plot_document(inherited, "Child", None, 0, SymbolPlotLimits::default())
+    let document = symbol_plot_document(inherited, "Child", None, 0)
         .expect("base settings govern inherited pins");
     assert_eq!(document.records[0].operations.len(), 3);
     let PlotterOperation::Text(name) = &document.records[0].operations[2] else {
@@ -588,7 +390,7 @@ fn inherited_pin_settings_and_derived_coordinate_limits_are_fail_closed() {
       (symbol "D_1_1" (pin passive line (at 9007199252.200991 0 0) (length 2.54)
         (name "N") (number "")))))"#;
     assert_eq!(
-        symbol_plot_document(overflow, "D", None, 0, SymbolPlotLimits::default())
+        symbol_plot_document(overflow, "D", None, 0)
             .expect_err("derived name coordinate exceeds safe integer")
             .kind,
         ErrorKind::UnexpectedToken
@@ -602,7 +404,7 @@ fn subnanometre_pin_rounding_and_malformed_effect_defaults_match_python() {
         (bold) (italic)) (hide)))
       (pin passive line (at 0.0000006 0 0) (length 0.0000006)
         (name "") (number "1")))))"#;
-    let document = symbol_plot_document(source, "D", None, 0, SymbolPlotLimits::default())
+    let document = symbol_plot_document(source, "D", None, 0)
         .expect("Python-compatible defaults and rounding");
     let operations = &document.records[0].operations;
     let PlotterOperation::Text(body) = &operations[0] else {
@@ -621,27 +423,60 @@ fn subnanometre_pin_rounding_and_malformed_effect_defaults_match_python() {
 }
 
 #[test]
-fn duplicate_carriers_and_decorated_pin_overflow_are_bounded() {
-    let duplicate = r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1"
-      (pin passive line (name "first") (name "two") (name "three") (name "four")))))"#;
-    let limits = SymbolPlotLimits {
-        max_text_carriers: 3,
-        ..SymbolPlotLimits::default()
-    };
-    assert_eq!(
-        symbol_plot_document(duplicate, "D", None, 0, limits)
-            .expect_err("duplicate carrier forms count toward the ceiling")
-            .kind,
-        ErrorKind::ResourceLimit
-    );
+fn selector_inventory_keeps_sparse_ids_and_source_inheritance_without_plotting() {
+    let source = r#"(kicad_symbol_lib
+      (symbol "Base"
+        (symbol "Base_0_0" (circle (center 0 0) (radius 1)))
+        (symbol "Base_3_1" (rectangle (start broken 0)))
+        (symbol "Base_1_3") (symbol "Base_3_1"))
+      (symbol "Middle" (extends "Base"))
+      (symbol "Child" (extends "Middle"))
+      (symbol "Own" (extends "Base") (symbol "Own_8_2")))"#;
+    let inherited = symbol_plot_selectors(source, "Child").unwrap();
+    assert_eq!(inherited.units, [1, 3]);
+    assert_eq!(inherited.styles, [1, 3]);
+    // Inventory must not depend on the malformed rectangle's geometry reader.
+    assert!(symbol_plot_document(source, "Child", Some(3), 1).is_err());
+    let own = symbol_plot_selectors(source, "Own").unwrap();
+    assert_eq!(own.units, [8]);
+    assert_eq!(own.styles, [2]);
+}
 
-    let decorated = r#"(kicad_symbol_lib (symbol "D" (symbol "D_1_1"
-      (pin passive clock (at 0 -9007199254.740991 0) (length 0)
-        (name "") (number "")))))"#;
-    assert_eq!(
-        symbol_plot_document(decorated, "D", None, 0, SymbolPlotLimits::default())
-            .expect_err("derived decoration exceeds safe integer")
-            .kind,
-        ErrorKind::UnexpectedToken
-    );
+#[test]
+fn selector_inventory_common_empty_and_missing_inheritance_follow_source_defaults() {
+    let source = r#"(kicad_symbol_lib
+      (symbol "Common" (symbol "Common_0_0"))
+      (symbol "Empty")
+      (symbol "Missing" (extends "Absent"))
+      (symbol "CycleA" (extends "CycleB"))
+      (symbol "CycleB" (extends "CycleA")))"#;
+    for name in ["Common", "Empty", "Missing", "CycleA"] {
+        let inventory = symbol_plot_selectors(source, name).unwrap();
+        assert_eq!(inventory.units, [1], "{name}");
+        assert_eq!(inventory.styles, [1], "{name}");
+        assert!(symbol_plot_document(source, name, Some(1), 1).is_ok());
+    }
+    assert!(symbol_plot_selectors(source, "common").is_err());
+    assert!(symbol_plot_selectors(source, "").is_err());
+    let duplicates = "(kicad_symbol_lib (symbol D) (symbol D))";
+    assert!(symbol_plot_selectors(duplicates, "D").is_err());
+}
+
+#[test]
+fn positive_body_styles_and_zero_alias_include_common_geometry_consistently() {
+    let source = r#"(kicad_symbol_lib (symbol "D"
+      (symbol "D_0_0" (circle (center 0 0) (radius 1)))
+      (symbol "D_3_1" (circle (center 2 0) (radius 1)))
+      (symbol "D_3_2" (circle (center 4 0) (radius 1)))))"#;
+    let selectors = symbol_plot_selectors(source, "D").unwrap();
+    assert_eq!(selectors.units, [3]);
+    assert_eq!(selectors.styles, [1, 2]);
+    let standard = symbol_plot_document(source, "D", Some(3), 1).unwrap();
+    let alias = symbol_plot_document(source, "D", Some(3), 0).unwrap();
+    assert_eq!(standard.records, alias.records);
+    assert_eq!(standard.records.len(), 2);
+    let alternate = symbol_plot_document(source, "D", Some(3), 2).unwrap();
+    assert_eq!(alternate.records.len(), 2);
+    assert_eq!(standard.records[0], alternate.records[0]);
+    assert_ne!(standard.records[1], alternate.records[1]);
 }

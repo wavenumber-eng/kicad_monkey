@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import unquote_string
 
 
 # Matches a single-line ``(data "..." "..." ...)`` block as produced by
@@ -78,41 +79,48 @@ class SchImage:
     locked: bool = False
     # Base64 chunks, in original order; each is typically <= 76 chars.
     data: List[str] = field(default_factory=list)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchImage':
-        at_elem = find_element(sexp, 'at')
+        reader = SexpReader(sexp, start_index=1)
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
 
-        scale_elem = find_element(sexp, 'scale')
+        scale_elem = reader.take_last('scale')
         scale: Optional[float] = None
         if scale_elem and len(scale_elem) > 1:
             scale = float(scale_elem[1])
 
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         data: List[str] = []
-        data_elem = find_element(sexp, 'data')
+        data_elem = reader.take_last('data')
         if data_elem:
             for tok in data_elem[1:]:
                 if isinstance(tok, str):
                     data.append(unquote_string(tok))
 
-        return cls(at_x=at_x, at_y=at_y, scale=scale,
-                   uuid=uuid, locked=locked, data=data,
-                   _raw_sexp=sexp)
+        return cls(
+            at_x=at_x, at_y=at_y, scale=scale,
+            uuid=uuid, locked=locked, data=data,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
 
     def to_sexp(self) -> list:
         result: list = ['image']
         result.append(['at', self.at_x, self.at_y])
         if self.scale is not None:
             result.append(['scale', self.scale])
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
@@ -120,6 +128,7 @@ class SchImage:
         for chunk in self.data:
             data_elem.append(QuotedString(chunk))
         result.append(data_elem)
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 

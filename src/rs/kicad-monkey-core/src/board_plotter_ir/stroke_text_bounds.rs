@@ -11,13 +11,14 @@ use crate::plotter_text_cache::{
     PlotterTextCacheResources, PlotterTextCacheSession, PlotterTextLayout,
 };
 use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position};
-use crate::{
-    NewstrokeErrorKind, NewstrokeLimits, NewstrokeRequest, TextHorizontalAlignment,
-    TextVerticalAlignment, realize_newstroke_a0,
-};
 use crate::{PlotterOperation, PlotterText};
+use cad_text_realization::{
+    StrokeTextErrorKind, StrokeTextRequest, TextHorizontalAlignment, TextVerticalAlignment,
+    realize_stroke_text_a0,
+};
 
-/// Independent ceilings for the board text extent pass.
+/// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
+/// and footprints without them (#612). Request hosts still pass caller values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoardBoundsLimits {
     pub max_footprints: usize,
@@ -36,17 +37,17 @@ pub struct BoardBoundsLimits {
 impl Default for BoardBoundsLimits {
     fn default() -> Self {
         Self {
-            max_footprints: 1_000_000,
-            max_images: 100_000,
-            max_image_encoded_bytes: 64 * 1024 * 1024,
-            max_image_decoded_bytes: 64 * 1024 * 1024,
-            max_image_decode_work: 256 * 1024 * 1024,
-            max_image_pixels: 100_000_000,
-            max_operations: 4_000_000,
-            max_geometry_points: 16_000_000,
-            max_text_bytes: 256 * 1024 * 1024,
-            max_markup_nodes: 1_000_000,
-            max_glyph_points: 16_000_000,
+            max_footprints: usize::MAX,
+            max_images: usize::MAX,
+            max_image_encoded_bytes: usize::MAX,
+            max_image_decoded_bytes: usize::MAX,
+            max_image_decode_work: usize::MAX,
+            max_image_pixels: usize::MAX,
+            max_operations: usize::MAX,
+            max_geometry_points: usize::MAX,
+            max_text_bytes: usize::MAX,
+            max_markup_nodes: usize::MAX,
+            max_glyph_points: usize::MAX,
         }
     }
 }
@@ -969,7 +970,7 @@ fn include_cubic_bezier_bounds(
     )
 }
 
-fn cubic_axis_bounds(v0: f64, v1: f64, v2: f64, v3: f64) -> (f64, f64) {
+pub(super) fn cubic_axis_bounds(v0: f64, v1: f64, v2: f64, v3: f64) -> (f64, f64) {
     let mut minimum = v0.min(v3);
     let mut maximum = v0.max(v3);
     let a = 3.0 * (-v0 + 3.0 * v1 - 3.0 * v2 + v3);
@@ -1231,7 +1232,7 @@ impl BoundsBudget {
 fn include_text(
     operation: &BoardTextOperation,
     parent: ParentTransform,
-    limits: BoardBoundsLimits,
+    _limits: BoardBoundsLimits,
     budget: &mut BoundsBudget,
     bounds: &mut Option<[i64; 4]>,
 ) -> Result<(), Error> {
@@ -1244,41 +1245,32 @@ fn include_text(
         return Ok(());
     }
     budget.text(&operation.text)?;
-    let remaining_points = limits.max_glyph_points.saturating_sub(budget.points);
-    let output = realize_newstroke_a0(
-        NewstrokeRequest {
-            text: &operation.text,
-            position_x_mm: operation.x as f64 / NM_PER_MM,
-            position_y_mm: operation.y as f64 / NM_PER_MM,
-            size_x_mm: operation.size_x_nm as f64 / NM_PER_MM,
-            size_y_mm: operation.size_y_nm as f64 / NM_PER_MM,
-            angle_degrees: operation.orient_deg,
-            horizontal_alignment: match operation.h_align {
-                BoardTextHAlign::Left => TextHorizontalAlignment::Left,
-                BoardTextHAlign::Center => TextHorizontalAlignment::Center,
-                BoardTextHAlign::Right => TextHorizontalAlignment::Right,
-            },
-            vertical_alignment: match operation.v_align {
-                BoardTextVAlign::Top => TextVerticalAlignment::Top,
-                BoardTextVAlign::Center => TextVerticalAlignment::Center,
-                BoardTextVAlign::Bottom => TextVerticalAlignment::Bottom,
-            },
-            mirrored: operation.mirror,
-            italic: operation.italic,
-            bold: operation.bold,
-            stroke_width_mm: Some(operation.pen_width_nm as f64 / NM_PER_MM),
+    let output = realize_stroke_text_a0(StrokeTextRequest {
+        text: &operation.text,
+        position_x_mm: operation.x as f64 / NM_PER_MM,
+        position_y_mm: operation.y as f64 / NM_PER_MM,
+        size_x_mm: operation.size_x_nm as f64 / NM_PER_MM,
+        size_y_mm: operation.size_y_nm as f64 / NM_PER_MM,
+        angle_degrees: operation.orient_deg,
+        horizontal_alignment: match operation.h_align {
+            BoardTextHAlign::Left => TextHorizontalAlignment::Left,
+            BoardTextHAlign::Center => TextHorizontalAlignment::Center,
+            BoardTextHAlign::Right => TextHorizontalAlignment::Right,
         },
-        NewstrokeLimits {
-            max_text_bytes: operation.text.len(),
-            max_markup_nodes: limits.max_markup_nodes,
-            max_polylines: remaining_points,
-            max_points: remaining_points,
+        vertical_alignment: match operation.v_align {
+            BoardTextVAlign::Top => TextVerticalAlignment::Top,
+            BoardTextVAlign::Center => TextVerticalAlignment::Center,
+            BoardTextVAlign::Bottom => TextVerticalAlignment::Bottom,
         },
-    )
+        mirrored: operation.mirror,
+        italic: operation.italic,
+        bold: operation.bold,
+        stroke_width_mm: Some(operation.pen_width_nm as f64 / NM_PER_MM),
+    })
     .map_err(|error| {
         Error::at(
             ErrorPhase::Tree,
-            if error.kind == NewstrokeErrorKind::ResourceLimit {
+            if error.kind == StrokeTextErrorKind::ResourceLimit {
                 ErrorKind::ResourceLimit
             } else {
                 ErrorKind::UnexpectedToken
@@ -1358,36 +1350,45 @@ fn resource_limit_error() -> Error {
 mod tests {
     use super::*;
     use crate::{
-        BoardNetClassAssignments, BoardPlotLimits, BoardTextVariables, PcbLimits,
-        PlotterTextCacheLimits, PlotterTextFont, board_plot_facts_with_sidecars,
+        BoardNetClassAssignments, BoardPlotLimits, BoardTextVariables, PLOTTER_TEXT_MAX_ERROR,
+        PcbLimits, PlotterTextFont, board_plot_facts_with_sidecars,
     };
-    use kicad_monkey_contracts::generated::shaping_record::ShapingInput;
-    use serde::Deserialize;
+    use cad_text_realization::ShapingInput;
 
     const FONT_BYTES: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../assets/fonts/kicad-stroke.ttf"
     ));
 
-    #[derive(Deserialize)]
-    struct ShapingVectors {
-        records: Vec<ShapingRecord>,
-    }
-
-    #[derive(Deserialize)]
-    struct ShapingRecord {
-        shaping: ShapingInput,
+    fn shaping(text: &str) -> ShapingInput {
+        serde_json::from_value(serde_json::json!({
+            "font_id": "kicad_stroke_regular",
+            "font_sha256": "e12a1ae527c6089914db479f4a30d2b5ff2745953e27b5709d6b933f4be3b487",
+            "face_index": 0,
+            "text": text,
+            "text_index_unit": "utf8_byte_offset",
+            "direction": "left_to_right",
+            "script": "Latn",
+            "language": "en",
+            "scale_x": 1000,
+            "scale_y": 1000,
+            "features": [],
+            "variations": [],
+            "buffer_properties": {
+                "beginning_of_text": true,
+                "end_of_text": true,
+                "cluster_level": "monotone_graphemes",
+                "default_ignorables": "normal",
+                "do_not_insert_dotted_circle": false,
+                "produce_unsafe_to_concat": false,
+                "produce_safe_to_insert_tatweel": false
+            }
+        }))
+        .expect("kicad-stroke shaping input")
     }
 
     fn outline_font() -> PlotterTextFont<'static> {
-        let vectors: ShapingVectors = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../tests/parity/text_layout_vectors.json"
-        )))
-        .expect("shaping fixture");
-        let mut shaping = vectors.records.into_iter().next().expect("record").shaping;
-        shaping.text.clear();
-        shaping.features.clear();
+        let shaping = shaping("");
         PlotterTextFont {
             face: "Native Fixture",
             bold: false,
@@ -1536,7 +1537,7 @@ mod tests {
         let fonts = [outline_font()];
         let resources = PlotterTextCacheResources {
             fonts: &fonts,
-            limits: PlotterTextCacheLimits::default(),
+            max_error: PLOTTER_TEXT_MAX_ERROR,
         };
         let property_bounds = facts(&property)
             .bounds(Some(&resources), BoardBoundsLimits::default())
@@ -1617,100 +1618,5 @@ mod tests {
         ] {
             assert!(is_resource_limit(facts.bounds(None, limits)));
         }
-    }
-
-    #[test]
-    fn board_bounds_limits_accept_exact_and_reject_one_under() {
-        let circle = format!(
-            r#"(kicad_pcb {HEADER}
-              (gr_circle (center 10 20) (end 15 20)
-                (stroke (width 0.1) (type solid)) (fill none) (layer "B.SilkS")))"#
-        );
-        for limits in [
-            BoardBoundsLimits {
-                max_operations: 1,
-                max_geometry_points: 2,
-                ..BoardBoundsLimits::default()
-            },
-            BoardBoundsLimits::default(),
-        ] {
-            bounds(&circle, limits).expect("inclusive circle boundary");
-        }
-        assert!(is_resource_limit(bounds(
-            &circle,
-            BoardBoundsLimits {
-                max_operations: 0,
-                ..BoardBoundsLimits::default()
-            }
-        )));
-        assert!(is_resource_limit(bounds(
-            &circle,
-            BoardBoundsLimits {
-                max_geometry_points: 1,
-                ..BoardBoundsLimits::default()
-            }
-        )));
-
-        let text = format!(
-            r#"(kicad_pcb {HEADER}
-              (footprint "Demo:Text" (layer "F.Cu") (at 0 0)
-                (property "Label" "A_{{B}}" (at 0 0) (layer "B.SilkS")
-                  (effects (font (size 1 1))))))"#
-        );
-        let minimum_markup = (0..16)
-            .find(|maximum| {
-                bounds(
-                    &text,
-                    BoardBoundsLimits {
-                        max_markup_nodes: *maximum,
-                        ..BoardBoundsLimits::default()
-                    },
-                )
-                .is_ok()
-            })
-            .expect("finite markup node boundary");
-        assert!(minimum_markup > 0);
-        assert!(is_resource_limit(bounds(
-            &text,
-            BoardBoundsLimits {
-                max_markup_nodes: minimum_markup - 1,
-                ..BoardBoundsLimits::default()
-            }
-        )));
-        let minimum_points = (0..256)
-            .find(|maximum| {
-                bounds(
-                    &text,
-                    BoardBoundsLimits {
-                        max_glyph_points: *maximum,
-                        ..BoardBoundsLimits::default()
-                    },
-                )
-                .is_ok()
-            })
-            .expect("finite glyph point boundary");
-        assert!(minimum_points > 0);
-        assert!(is_resource_limit(bounds(
-            &text,
-            BoardBoundsLimits {
-                max_glyph_points: minimum_points - 1,
-                ..BoardBoundsLimits::default()
-            }
-        )));
-        bounds(
-            &text,
-            BoardBoundsLimits {
-                max_text_bytes: 5,
-                ..BoardBoundsLimits::default()
-            },
-        )
-        .expect("exact text-byte boundary");
-        assert!(is_resource_limit(bounds(
-            &text,
-            BoardBoundsLimits {
-                max_text_bytes: 4,
-                ..BoardBoundsLimits::default()
-            }
-        )));
     }
 }

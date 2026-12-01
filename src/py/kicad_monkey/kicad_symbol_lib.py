@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from pathlib import Path
-from typing import Iterable, Iterator, List, TYPE_CHECKING
+from typing import Any, Iterable, Iterator, List, TYPE_CHECKING
 
 from ._api_markers import public_api
 from .kicad_defaults import (
@@ -27,7 +27,8 @@ from .kicad_defaults import (
     KICAD_SYMBOL_LIB_GENERATOR,
 )
 from .kicad_sexpr import parse_sexp, QuotedString, SexpWriter
-from .kicad_base import find_all_elements, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import unquote_string
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ class KiCadSymbolLib:
         self.generator: str = generator
         self.generator_version: str = generator_version
         self.symbols: list['LibSymbol'] = list(symbols or [])
+        self.unknown_elements: List[Any] = []
         self._raw_sexp = None
 
         if path is not None:
@@ -112,13 +114,12 @@ class KiCadSymbolLib:
         from .kicad_lib_symbol import LibSymbol
 
         # (kicad_symbol_lib (version N) (generator "...") (generator_version "...") (symbol ...))
-        version = int(get_value(sexp, 'version', KICAD_SYMBOL_LIB_FILE_VERSION))
-        generator = unquote_string(get_value(sexp, 'generator', KICAD_SYMBOL_LIB_GENERATOR))
-        generator_version = unquote_string(get_value(sexp, 'generator_version', KICAD_GENERATOR_VERSION))
+        reader = SexpReader(sexp, start_index=1)
+        version = int(reader.take_value('version', KICAD_SYMBOL_LIB_FILE_VERSION))
+        generator = unquote_string(reader.take_value('generator', KICAD_SYMBOL_LIB_GENERATOR))
+        generator_version = unquote_string(reader.take_value('generator_version', KICAD_GENERATOR_VERSION))
 
-        symbols = []
-        for sym_elem in find_all_elements(sexp, 'symbol'):
-            symbols.append(LibSymbol.from_sexp(sym_elem))
+        symbols = [LibSymbol.from_sexp(sym_elem) for sym_elem in reader.take_all('symbol')]
 
         lib = cls(
             version=version,
@@ -126,6 +127,7 @@ class KiCadSymbolLib:
             generator_version=generator_version,
             symbols=symbols,
         )
+        lib.unknown_elements = reader.remaining()
         lib._raw_sexp = sexp
         return lib
 
@@ -357,6 +359,7 @@ class KiCadSymbolLib:
         for symbol in self.symbols:
             result.append(symbol.to_sexp())
 
+        append_unclaimed(result, self.unknown_elements)
         return result
 
     # Convenience methods

@@ -11,7 +11,6 @@ mod compiled_graph_contract;
 mod font_bundle_contract;
 mod font_text_contract;
 pub mod generated;
-mod native_transport_contract;
 mod schematic_plot_contract;
 mod source_bundle_contract;
 
@@ -24,22 +23,7 @@ pub use font_bundle_contract::{
     FontBundleLimits, FontResolutionLimits, ValidatedFontBundle, resolve_font_selection_contract,
     validate_font_bundle_contract,
 };
-pub use font_text_contract::{
-    validate_outline_vector_contract, validate_shaping_input_contract,
-    validate_shaping_record_contract,
-};
-pub use native_transport_contract::{
-    NativeTransportDecodeError, decode_native_design_facts_request_a0,
-    decode_native_design_facts_request_a1, decode_native_design_facts_result_a0,
-    decode_native_design_facts_result_a1, decode_native_error_a0, decode_native_handshake_a0,
-    decode_native_handshake_a1, decode_native_handshake_a2, decode_native_svg_render_request_a0,
-    decode_native_svg_render_result_a0, validate_native_design_facts_request_a1_contract,
-    validate_native_design_facts_request_contract, validate_native_design_facts_result_a1_contract,
-    validate_native_design_facts_result_contract, validate_native_error_contract,
-    validate_native_handshake_a1_contract, validate_native_handshake_a2_contract,
-    validate_native_handshake_contract, validate_native_svg_render_request_contract,
-    validate_native_svg_render_result_contract,
-};
+pub use font_text_contract::{validate_outline_vector_contract, validate_shaping_record_contract};
 pub use schematic_plot_contract::validate_schematic_plot_document;
 pub use source_bundle_contract::{
     SourceBundleDecodeError, decode_source_bundle_manifest_a0,
@@ -111,23 +95,6 @@ where
     D: serde::Deserializer<'de>,
 {
     <Option<String> as serde::Deserialize>::deserialize(deserializer).map(Some)
-}
-
-#[doc(hidden)]
-pub fn deserialize_u64_string<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = <String as serde::Deserialize>::deserialize(deserializer)?;
-    if value.is_empty()
-        || !value.bytes().all(|byte| byte.is_ascii_digit())
-        || value.parse::<u64>().is_err()
-    {
-        return Err(serde::de::Error::custom(
-            "expected an ASCII decimal string within uint64 range",
-        ));
-    }
-    Ok(value)
 }
 
 macro_rules! literal_kind_deserializer {
@@ -533,13 +500,11 @@ pub enum ValidatedNode {
     Float(f64),
 }
 
-/// A semantically validated build request with platform-sized resource limits.
+/// A semantically validated build request. KiCad builds S-expressions of any
+/// size, so the request carries no ceilings (#612).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedBuildRequest {
     pub root: ValidatedNode,
-    pub max_output_bytes: usize,
-    pub max_depth: usize,
-    pub max_nodes: usize,
 }
 
 /// Stable semantic contract validation failure.
@@ -562,7 +527,18 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// Enforce identity, resource limits, and the `Node.kind` payload union.
+/// The text engine's contract failures keep their code, path and message.
+impl From<cad_text_realization::ValidationError> for ValidationError {
+    fn from(error: cad_text_realization::ValidationError) -> Self {
+        Self {
+            code: error.code,
+            path: error.path,
+            message: error.message,
+        }
+    }
+}
+
+/// Enforce identity and the `Node.kind` payload union.
 pub fn validate_build_request(
     request: SExpressionBuildRequestA0,
 ) -> Result<ValidatedBuildRequest, ValidationError> {
@@ -573,38 +549,8 @@ pub fn validate_build_request(
             "unsupported S-expression build contract identity",
         ));
     }
-    let max_output_bytes = request.max_output_bytes.parse::<usize>().map_err(|_| {
-        validation_error(
-            "invalid_limit",
-            "$.max_output_bytes",
-            "max_output_bytes must be a platform-sized decimal string",
-        )
-    })?;
-    let max_depth = request.max_depth as usize;
-    let max_nodes = request.max_nodes as usize;
-    if max_output_bytes == 0 || max_nodes == 0 {
-        return Err(validation_error(
-            "invalid_limit",
-            "$",
-            "max_output_bytes and max_nodes must be greater than zero",
-        ));
-    }
-
-    let mut node_count = 0_usize;
-    let root = validate_node(
-        request.root,
-        "$.root".to_owned(),
-        0,
-        max_depth,
-        max_nodes,
-        &mut node_count,
-    )?;
-    Ok(ValidatedBuildRequest {
-        root,
-        max_output_bytes,
-        max_depth,
-        max_nodes,
-    })
+    let root = validate_node(request.root, "$.root".to_owned())?;
+    Ok(ValidatedBuildRequest { root })
 }
 
 /// Enforce the cross-field semantics of shared graphical and drill operations.
@@ -1151,30 +1097,7 @@ fn require_layer(layer: Option<&str>, path: String) -> Result<(), ValidationErro
     clippy::too_many_lines,
     reason = "pre-standard recursive union validator retained under the structural ratchet"
 )]
-fn validate_node(
-    node: Node,
-    path: String,
-    depth: usize,
-    max_depth: usize,
-    max_nodes: usize,
-    node_count: &mut usize,
-) -> Result<ValidatedNode, ValidationError> {
-    if depth > max_depth {
-        return Err(validation_error(
-            "resource_limit",
-            path,
-            "node nesting exceeds max_depth",
-        ));
-    }
-    *node_count = node_count.saturating_add(1);
-    if *node_count > max_nodes {
-        return Err(validation_error(
-            "resource_limit",
-            path,
-            "node count exceeds max_nodes",
-        ));
-    }
-
+fn validate_node(node: Node, path: String) -> Result<ValidatedNode, ValidationError> {
     let Node {
         children,
         float,
@@ -1190,14 +1113,7 @@ fn validate_node(
             )?;
             let mut validated = Vec::with_capacity(children.len());
             for (index, child) in children.into_iter().enumerate() {
-                validated.push(validate_node(
-                    child,
-                    format!("{path}.children[{index}]"),
-                    depth + 1,
-                    max_depth,
-                    max_nodes,
-                    node_count,
-                )?);
+                validated.push(validate_node(child, format!("{path}.children[{index}]"))?);
             }
             Ok(ValidatedNode::List(validated))
         }

@@ -1,24 +1,18 @@
-use kicad_monkey_contracts::generated::shaping_record::ShapingInput;
+use cad_text_realization::ShapingInput;
 use kicad_monkey_core::{
     BoardDimensionOperation, BoardFootprintOperation, BoardPlotLimits, BoardPlotRecord,
     BoardTableOperation, BoardTextBoxOperation, BoardTextRenderCacheCoordinateSpace,
-    BoardTextRenderCacheSource, BoardTextVariables, ErrorKind, PcbLimits, PlotterTextCacheLimits,
+    BoardTextRenderCacheSource, BoardTextVariables, ErrorKind, PLOTTER_TEXT_MAX_ERROR, PcbLimits,
     PlotterTextCacheResources, PlotterTextFont, TextBlockLayoutRequest, TextHorizontalAlignment,
     TextRenderCache, TextVerticalAlignment, board_plot_artifact_with_text_cache_sidecar,
     board_plot_document_with_sidecars, board_plot_document_with_text_cache_sidecar,
     generate_text_render_cache_block_hinted_a0, linebreak_text_block_hinted_a0,
 };
-use serde::Deserialize;
 
 const FONT_BYTES: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../assets/fonts/kicad-stroke.ttf"
 ));
-
-#[derive(Deserialize)]
-struct Vectors {
-    records: Vec<Record>,
-}
 
 #[test]
 fn embedded_footprint_faced_text_generates_a_local_native_cache() {
@@ -30,7 +24,7 @@ fn embedded_footprint_faced_text_generates_a_local_native_cache() {
     let fonts = [font()];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let document = board_plot_document_with_text_cache_sidecar(
         source,
@@ -82,7 +76,7 @@ fn atomic_board_artifact_retains_generated_text_cache_and_layer_facts() {
     let fonts = [font()];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let artifact = board_plot_artifact_with_text_cache_sidecar(
         source,
@@ -113,33 +107,83 @@ fn atomic_board_artifact_retains_generated_text_cache_and_layer_facts() {
     );
 }
 
-#[derive(Deserialize)]
-struct Record {
-    shaping: ShapingInput,
-}
-
-#[derive(Deserialize)]
-struct SidecarVectors {
-    vectors: Vec<SidecarVector>,
-}
-
-#[derive(Deserialize)]
-struct SidecarVector {
-    source: String,
-    expected_cache_sources: Vec<String>,
-}
-
 fn shaping(text: &str) -> ShapingInput {
-    let vectors: Vectors = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/text_layout_vectors.json"
-    )))
-    .unwrap();
-    let mut shaping = vectors.records.into_iter().next().unwrap().shaping;
-    shaping.text = text.to_owned();
-    shaping.features.clear();
-    shaping
+    serde_json::from_value(serde_json::json!({
+        "font_id": "kicad_stroke_regular",
+        "font_sha256": "e12a1ae527c6089914db479f4a30d2b5ff2745953e27b5709d6b933f4be3b487",
+        "face_index": 0,
+        "text": text,
+        "text_index_unit": "utf8_byte_offset",
+        "direction": "left_to_right",
+        "script": "Latn",
+        "language": "en",
+        "scale_x": 1000,
+        "scale_y": 1000,
+        "features": [],
+        "variations": [],
+        "buffer_properties": {
+            "beginning_of_text": true,
+            "end_of_text": true,
+            "cluster_level": "monotone_graphemes",
+            "default_ignorables": "normal",
+            "do_not_insert_dotted_circle": false,
+            "produce_unsafe_to_concat": false,
+            "produce_safe_to_insert_tatweel": false
+        }
+    }))
+    .expect("kicad-stroke shaping input")
 }
+
+const SIDECAR_SOURCE: &str = r#"(kicad_pcb
+  (gr_text "A" (at 0 0) (layer "F.SilkS")
+    (effects (font (face "Native Fixture") (size 1 1)))
+    (render_cache "A" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))
+  (gr_text "A" (at 2 0) (layer "F.SilkS")
+    (effects (font (face "Native Fixture") (size 1 1)))
+    (render_cache "stale" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))
+  (gr_text "A" (at 4 0) (layer "F.SilkS")
+    (effects (font (face "Native Fixture") (size 1 1))))
+  (gr_text_box "A" (start 0 2) (end 2 4) (layer "F.SilkS")
+    (effects (font (face "Native Fixture") (size 1 1)))
+    (render_cache "A" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))
+  (gr_text_box "A" (start 2 2) (end 4 4) (layer "F.SilkS")
+    (effects (font (face "Native Fixture") (size 1 1)))
+    (render_cache "stale" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))
+  (gr_text_box "A" (start 4 2) (end 6 4) (layer "F.SilkS")
+    (effects (font (face "Native Fixture") (size 1 1))))
+  (table (column_count 1) (layer "F.Cu")
+    (cells (table_cell "A" (start 0 5) (end 2 7)
+      (effects (font (face "Native Fixture") (size 1 1)))
+      (render_cache "A" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))))
+  (table (column_count 1) (layer "F.Cu")
+    (cells (table_cell "A" (start 2 5) (end 4 7)
+      (effects (font (face "Native Fixture") (size 1 1)))
+      (render_cache "stale" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1)))))))
+  (table (column_count 1) (layer "F.Cu")
+    (cells (table_cell "A" (start 4 5) (end 6 7)
+      (effects (font (face "Native Fixture") (size 1 1))))))
+  (dimension (type center) (layer "Dwgs.User") (pts (xy 0 10) (xy 1 10))
+    (format (override_value "A") (units_format 0))
+    (gr_text "authored" (at 0 10) (effects (font (face "Native Fixture") (size 1 1)))
+      (render_cache "stale" 0 (polygon (pts (xy 0 0) (xy 1 0) (xy 0 1))))))
+  (dimension (type center) (layer "Dwgs.User") (pts (xy 3 10) (xy 4 10))
+    (format (override_value "A") (units_format 0))
+    (gr_text "authored" (at 3 10) (effects (font (face "Native Fixture") (size 1 1)))))
+)"#;
+
+const SIDECAR_CACHE_SOURCES: [&str; 11] = [
+    "existing_file_cache",
+    "native_generated_cache",
+    "native_generated_cache",
+    "existing_file_cache",
+    "native_generated_cache",
+    "native_generated_cache",
+    "existing_file_cache",
+    "native_generated_cache",
+    "native_generated_cache",
+    "native_generated_cache",
+    "native_generated_cache",
+];
 
 fn font() -> PlotterTextFont<'static> {
     PlotterTextFont {
@@ -186,9 +230,8 @@ fn native_outline_linebreaker_matches_kicad_pending_space_rules() {
         ("~{A A} A", "~{A A}\nA"),
     ] {
         let input = shaping(source);
-        let wrapped =
-            linebreak_text_block_hinted_a0(FONT_BYTES, request(&input), 1.5, Default::default())
-                .expect("bounded outline linebreak");
+        let wrapped = linebreak_text_block_hinted_a0(FONT_BYTES, request(&input), 1.5)
+            .expect("bounded outline linebreak");
         assert_eq!(wrapped, expected, "source {source:?}");
     }
 }
@@ -206,7 +249,7 @@ fn board_text_text_box_and_table_generate_native_caches_from_one_sidecar() {
     let fonts = [font()];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let document = board_plot_document_with_text_cache_sidecar(
         source,
@@ -257,19 +300,13 @@ fn assert_native_cache(operation: &kicad_monkey_core::BoardTextOperation) {
 
 #[test]
 fn carrier_bridge_prefers_matching_and_regenerates_stale_or_missing_caches() {
-    let vectors: SidecarVectors = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_text_cache_sidecar_vectors.json"
-    )))
-    .unwrap();
-    let vector = &vectors.vectors[0];
     let fonts = [font()];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let document = board_plot_document_with_text_cache_sidecar(
-        &vector.source,
+        SIDECAR_SOURCE,
         BoardPlotLimits::default(),
         &Default::default(),
         &BoardTextVariables::default(),
@@ -330,7 +367,7 @@ fn carrier_bridge_prefers_matching_and_regenerates_stale_or_missing_caches() {
             BoardTextRenderCacheSource::NativeGenerated => "native_generated_cache",
         })
         .collect::<Vec<_>>();
-    assert_eq!(actual, vector.expected_cache_sources);
+    assert_eq!(actual, SIDECAR_CACHE_SOURCES);
 }
 
 #[test]
@@ -361,7 +398,7 @@ fn no_sidecar_and_whitespace_paths_preserve_legacy_cacheless_output() {
     let fonts = [font()];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let document = board_plot_document_with_text_cache_sidecar(
         whitespace,
@@ -389,7 +426,7 @@ fn carrier_geometry_matches_python_text_params_mapping() {
     let fonts = [font()];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let document = board_plot_document_with_text_cache_sidecar(
         source,
@@ -465,8 +502,6 @@ fn assert_cache_matches_layout(
             fake_bold: false,
             fake_italic: false,
         },
-        Default::default(),
-        Default::default(),
     )
     .expect("expected direct cache");
     assert_eq!(
@@ -507,98 +542,14 @@ fn cache_polygons_nm(cache: TextRenderCache) -> Vec<Vec<Vec<[i64; 2]>>> {
 }
 
 #[test]
-fn sidecar_font_and_hash_limits_fail_closed_before_publication() {
-    let source = r#"(kicad_pcb
-      (gr_text "A" (at 0 0) (layer "F.SilkS")
-        (effects (font (face "Native Fixture") (size 1 1)))))"#;
-    let fonts = [font()];
-    let resources = PlotterTextCacheResources {
-        fonts: &fonts,
-        limits: PlotterTextCacheLimits {
-            max_fonts: 0,
-            ..PlotterTextCacheLimits::default()
-        },
-    };
-    let error = board_plot_document_with_text_cache_sidecar(
-        source,
-        BoardPlotLimits::default(),
-        &Default::default(),
-        &BoardTextVariables::default(),
-        Some(&resources),
-    )
-    .expect_err("font selection ceiling");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
-
-    let resources = PlotterTextCacheResources {
-        fonts: &fonts,
-        limits: PlotterTextCacheLimits {
-            max_hash_bytes: FONT_BYTES.len(),
-            ..PlotterTextCacheLimits::default()
-        },
-    };
-    let error = board_plot_document_with_text_cache_sidecar(
-        source,
-        BoardPlotLimits::default(),
-        &Default::default(),
-        &BoardTextVariables::default(),
-        Some(&resources),
-    )
-    .expect_err("per-document font hash-work ceiling");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
-
-    let single_word_box = r#"(kicad_pcb
-      (gr_text_box "A" (start 0 0) (end 2 2) (layer "F.SilkS")
-        (effects (font (face "Native Fixture") (size 1 1)))))"#;
-    let resources = PlotterTextCacheResources {
-        fonts: &fonts,
-        limits: PlotterTextCacheLimits {
-            // One validation hash plus the two hashes used by cache generation.
-            // The no-op single-word linebreaker must not consume another session.
-            max_hash_bytes: FONT_BYTES.len() * 3,
-            ..PlotterTextCacheLimits::default()
-        },
-    };
-    board_plot_document_with_text_cache_sidecar(
-        single_word_box,
-        BoardPlotLimits::default(),
-        &Default::default(),
-        &BoardTextVariables::default(),
-        Some(&resources),
-    )
-    .expect("exact hash budget for a single-word text box");
-
-    let resources = PlotterTextCacheResources {
-        fonts: &fonts,
-        limits: PlotterTextCacheLimits {
-            max_font_bytes: FONT_BYTES.len() - 1,
-            ..PlotterTextCacheLimits::default()
-        },
-    };
-    let error = board_plot_document_with_text_cache_sidecar(
-        source,
-        BoardPlotLimits::default(),
-        &Default::default(),
-        &BoardTextVariables::default(),
-        Some(&resources),
-    )
-    .expect_err("aggregate font-byte ceiling");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
-}
-
-#[test]
-fn sidecar_identity_and_engine_limits_fail_closed_before_publication() {
-    let source = r#"(kicad_pcb
-      (gr_text "A" (at 0 0) (layer "F.SilkS")
-        (effects (font (face "Native Fixture") (size 1 1)))))"#;
-    let fonts = [font()];
-
+fn sidecar_identity_fails_closed_before_publication() {
     let mut invalid_font = font();
     invalid_font.face = "Unused Fixture";
     invalid_font.shaping.font_sha256.0 = "0".repeat(64);
     let invalid_fonts = [invalid_font];
     let invalid_resources = PlotterTextCacheResources {
         fonts: &invalid_fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let error = board_plot_document_with_text_cache_sidecar(
         "not-a-board",
@@ -609,41 +560,4 @@ fn sidecar_identity_and_engine_limits_fail_closed_before_publication() {
     )
     .expect_err("unused font identity is authenticated before board parsing");
     assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
-
-    let resources = PlotterTextCacheResources {
-        fonts: &fonts,
-        limits: PlotterTextCacheLimits {
-            cache: kicad_monkey_core::TextRenderCacheLimits {
-                max_points: 0,
-                ..Default::default()
-            },
-            ..PlotterTextCacheLimits::default()
-        },
-    };
-    let error = board_plot_document_with_text_cache_sidecar(
-        source,
-        BoardPlotLimits::default(),
-        &Default::default(),
-        &BoardTextVariables::default(),
-        Some(&resources),
-    )
-    .expect_err("cache point ceiling");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
-
-    let resources = PlotterTextCacheResources {
-        fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
-    };
-    let error = board_plot_document_with_text_cache_sidecar(
-        source,
-        BoardPlotLimits {
-            max_cache_polygons: 0,
-            ..BoardPlotLimits::default()
-        },
-        &Default::default(),
-        &BoardTextVariables::default(),
-        Some(&resources),
-    )
-    .expect_err("board polygon ceiling reaches native generation");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
 }

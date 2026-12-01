@@ -1,0 +1,65 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "copper_and_mask_text",
+  "origin": "authored_synthetic_project",
+  "root_project": "copper_and_mask_text.kicad_pro",
+  "purpose": "Stroke text on F.Cu, mirrored stroke text on B.Cu, and mask opening text on F.Mask.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "copper_text",
+    "mirrored_copper_text",
+    "mask_text"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "F.Mask",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/copper_and_mask_text.kicad_pcb",
+      "sha256": "232fed61ff94fca085cee4ce0ab76e52b173a95607a84925444ad6905bc4ff54"
+    },
+    {
+      "path": "input/copper_and_mask_text.kicad_pro",
+      "sha256": "a16a7b49782e2c962f9b21cb2c1b1ea24dee31ba64b4ffe43dabaedfc3bb3315"
+    },
+    {
+      "path": "input/copper_and_mask_text.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/copper_and_mask_text-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/copper_and_mask_text kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber copper_and_mask_text.kicad_pcb",
+        "sha256": "9271f923fe5df04720863ae8dd7e5aec243f3ac74029e2b952d6d06f8b22911a"
+      },
+      {
+        "path": "reference_output/copper_and_mask_text-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/copper_and_mask_text kicad-cli pcb export gerbers --layers B.Cu --output pcb_gerber copper_and_mask_text.kicad_pcb",
+        "sha256": "76e749be154a26036f05038b8abe08b57f2512df7e665741878ca96464223e0b"
+      },
+      {
+        "path": "reference_output/copper_and_mask_text-F_Mask.gts",
+        "kind": "pcb_gerber",
+        "layer": "F.Mask",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/copper_and_mask_text kicad-cli pcb export gerbers --layers F.Mask --output pcb_gerber copper_and_mask_text.kicad_pcb",
+        "sha256": "cb332c0753c1e6d9c03cbcbc72b6668a05f8ea6f0be155c64db522edb9e573ea"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

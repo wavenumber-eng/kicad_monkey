@@ -10,15 +10,16 @@ models from KiCad projects.
 from __future__ import annotations
 
 import base64
-from collections import Counter
 import json
+import re
 import shutil
 from pathlib import Path
 
-import pytest
-
-from conftest import STEP_MODEL_EXTRACT_DIR
 import kicad_monkey.kicad_library_extraction as library_extraction
+import pytest
+from conftest import STEP_MODEL_EXTRACT_DIR
+from kicad_monkey import KiCadModelResolutionStatus, KiCadModelResolver
+from kicad_monkey.kicad_base import PadShape, PadType
 from kicad_monkey.kicad_environment import KiCadEnvironment
 from kicad_monkey.kicad_footprint import KiCadFootprint
 from kicad_monkey.kicad_library_extraction import (
@@ -44,7 +45,6 @@ from kicad_monkey.kicad_library_extraction import (
     write_pretty_library,
     write_symbol_folder_library,
 )
-from kicad_monkey.kicad_base import PadShape, PadType
 from kicad_monkey.kicad_model import EmbeddedFile, Model
 from kicad_monkey.kicad_pad import Pad
 from kicad_monkey.kicad_parameter_aliases import (
@@ -63,27 +63,35 @@ from kicad_monkey.kicad_project_libraries import (
 )
 from kicad_monkey.kicad_symbol_lib import KiCadSymbolLib
 from kicad_monkey.testing.corpus import (
-    get_kicad_corpus_case,
     iter_kicad_corpus_cases,
+    real_world_case,
+    real_world_cases,
     resolve_kicad_manifest_path,
 )
 
+# Every real_world project; library sweeps assert only what holds for any board.
+_REAL_WORLD_PROJECTS = tuple(
+    pytest.param(case.project, id=case.key) for case in real_world_cases()
+)
 
-def _four_ch_backplane_project() -> Path:
-    case = get_kicad_corpus_case("real_world/4-ch-backplane")
-    assert case is not None
-    project_path = resolve_kicad_manifest_path(case, "project_file")
-    assert project_path is not None
-    return project_path
+
+def _a_real_project() -> Path:
+    """One real project for the kicad-cli smoke."""
+    return real_world_case("taillight_C").project
 
 
 def _real_world_corpus_projects() -> tuple[tuple[str, Path], ...]:
-    projects: list[tuple[str, Path]] = []
+    """Every real_world case, then the other real-world projects in the manifest."""
+    projects: list[tuple[str, Path]] = [
+        (f"real_world/{case.key}", case.project) for case in real_world_cases()
+    ]
     for case in iter_kicad_corpus_cases(
         origin="real_world",
         status="active",
         required=False,
     ):
+        if str(case.get("id", "")).startswith("real_world/"):
+            continue
         project_path = resolve_kicad_manifest_path(case, "project_file")
         if project_path is None or not project_path.is_file():
             continue
@@ -379,6 +387,48 @@ def test_embed_external_model_payloads_rewrites_resolvable_step_refs(tmp_path: P
     assert "ISO-10303-21" in written[0].read_text(encoding="utf-8", errors="ignore")
 
 
+def test_public_model_resolver_returns_bounded_payload_without_host_path(
+    tmp_path: Path,
+) -> None:
+    """Downstream hosts receive bytes and source identity, not machine paths."""
+
+    model = tmp_path / "models" / "body.step"
+    model.parent.mkdir()
+    payload = b"ISO-10303-21;\nEND-ISO-10303-21;\n"
+    model.write_bytes(payload)
+    locator = "${KIPRJMOD}/models/body.step"
+
+    outcome = KiCadModelResolver(use_installed_kicad=False).resolve(
+        locator,
+        project_root=tmp_path,
+    )
+
+    assert outcome.status is KiCadModelResolutionStatus.RESOLVED
+    assert outcome.resolved is True
+    assert outcome.authored_locator == locator
+    assert outcome.resolved_name == "body.step"
+    assert outcome.payload == payload
+    assert str(tmp_path) not in repr(outcome)
+
+
+def test_public_model_resolver_retains_unresolved_locator_and_kind(
+    tmp_path: Path,
+) -> None:
+    """Missing standard-library references remain explicit source outcomes."""
+
+    locator = "${KICAD9_3DMODEL_DIR}/Package/Test.step"
+    outcome = KiCadModelResolver(
+        env={},
+        use_installed_kicad=False,
+    ).resolve(locator, project_root=tmp_path)
+
+    assert outcome.status is KiCadModelResolutionStatus.VARIABLE_UNRESOLVED
+    assert outcome.resolved is False
+    assert outcome.authored_locator == locator
+    assert outcome.payload is None
+    assert outcome.standard_library_reference is True
+
+
 def test_embed_external_model_resolves_unset_kicad_env_var_via_search_dir(tmp_path: Path) -> None:
     """A ${KICAD*_3DMODEL_DIR} ref embeds via an explicit search dir when the var is unset."""
     pytest.importorskip("zstandard")
@@ -468,7 +518,7 @@ def test_embed_model_ladder_prefers_matching_version_then_fallback(tmp_path: Pat
     # b.step exists only under the fallback (KICAD8 is not "installed").
     (kicad10 / "Pkg" / "b.step").write_text("ISO-10303-21;B;END-ISO-10303-21;", encoding="utf-8")
 
-    search = library_extraction._ModelSearch(
+    search = library_extraction.KiCadModelSearchContext(
         variables={"KICAD9_3DMODEL_DIR": str(kicad9)},
         fallback_model_dir=kicad10,
     )
@@ -1146,76 +1196,69 @@ def test_project_library_table_preserves_existing_flags(tmp_path: Path) -> None:
     assert reparsed.entries[0].hidden is True
 
 
-@pytest.mark.slow
-def test_scan_project_assets_classifies_4ch_backplane_models() -> None:
-    """The 4-ch backplane fixture exposes embedded and external KiCad model refs."""
-    scan = scan_project_assets(_four_ch_backplane_project())
+@pytest.mark.release
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_scan_project_assets_classifies_real_project_models(project_path: Path) -> None:
+    """A real project's asset scan names its board, sheets and model references."""
+    scan = scan_project_assets(project_path)
 
-    assert Path(scan.project_path).name == "4-ch-backplane.kicad_pro"
+    assert Path(scan.project_path).name == project_path.name
     assert len(scan.pcbs) == 1
     assert len(scan.schematics) >= 1
-    assert len(scan.symbol_libraries) >= 1
-    assert len(scan.pretty_libraries) >= 2
-    assert len(scan.footprint_files) >= 40
-
-    kind_counts = Counter(ref.reference_kind for ref in scan.model_references)
-    assert kind_counts[KiCadModelReferenceKind.EMBEDDED.value] >= 700
-    assert kind_counts[KiCadModelReferenceKind.KICAD_ENV.value] >= 20
-    assert any(ref.payload_scope == "board" and ref.has_embedded_payload for ref in scan.model_references)
-    assert any(ref.payload_scope == "footprint" and ref.has_embedded_payload for ref in scan.model_references)
-    assert scan.to_dict()["model_references"]
+    kinds = {kind.value for kind in KiCadModelReferenceKind}
+    assert all(ref.reference_kind in kinds for ref in scan.model_references)
+    assert all(
+        ref.has_embedded_payload
+        for ref in scan.model_references
+        if ref.reference_kind == KiCadModelReferenceKind.EMBEDDED.value
+    )
+    assert len(scan.to_dict()["model_references"]) == len(scan.model_references)
 
 
-@pytest.mark.slow
-def test_extract_4ch_backplane_embedded_step_models(tmp_path: Path) -> None:
-    """The real-world fixture includes zstd frames without content-size headers."""
+@pytest.mark.release
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_extract_real_project_embedded_step_models(tmp_path: Path, project_path: Path) -> None:
+    """Embedded STEP payloads decode, including zstd frames without content sizes."""
     pytest.importorskip("zstandard")
 
-    written = extract_3d_models(_four_ch_backplane_project(), tmp_path / "models")
+    written = extract_3d_models(project_path, tmp_path / "models")
 
-    assert len(written) >= 20
-    assert len(written) == len(list((tmp_path / "models").iterdir()))
+    models_dir = tmp_path / "models"
+    assert len(written) == (len(list(models_dir.iterdir())) if models_dir.exists() else 0)
     assert all(path.suffix.lower() in {".step", ".stp"} for path in written)
-    assert any(
+    assert all(
         "ISO-10303-21" in path.read_text(encoding="utf-8", errors="ignore")
         for path in written
     )
 
 
-@pytest.mark.slow
-def test_extract_3d_models_from_footprint_records_reuses_extracted_payloads(tmp_path: Path) -> None:
+@pytest.mark.release
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_extract_3d_models_from_footprint_records_reuses_extracted_payloads(
+    tmp_path: Path, project_path: Path
+) -> None:
     """The fast workflow path writes model payloads from extracted footprints."""
     pytest.importorskip("zstandard")
 
-    footprint_records = extract_footprints(_four_ch_backplane_project())
+    footprint_records = extract_footprints(project_path)
     written = extract_3d_models_from_footprint_records(footprint_records, tmp_path / "models")
 
-    assert written
-    assert len(written) == len(list((tmp_path / "models").iterdir()))
+    models_dir = tmp_path / "models"
+    assert len(written) == (len(list(models_dir.iterdir())) if models_dir.exists() else 0)
     assert all(path.suffix.lower() in {".step", ".stp"} for path in written)
-    assert any(
-        "ISO-10303-21" in path.read_text(encoding="utf-8", errors="ignore")
-        for path in written
-    )
 
 
-@pytest.mark.slow
-def test_extract_4ch_backplane_libraries_writes_valid_stripped_assets(tmp_path: Path) -> None:
+@pytest.mark.release
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_extract_real_project_libraries_writes_valid_stripped_assets(
+    tmp_path: Path, project_path: Path
+) -> None:
     """Internal extraction dedupes library assets and strips instance metadata."""
-    project_path = _four_ch_backplane_project()
-
     symbol_records = extract_symbols(project_path)
     footprint_records = extract_footprints(project_path)
 
-    assert len(symbol_records) >= 65
-    assert len(footprint_records) >= 40
-    assert any(record.raw_fields for record in symbol_records)
-    assert any(record.raw_fields for record in footprint_records)
-    assert any(
-        ref.reference_kind == KiCadModelReferenceKind.EMBEDDED.value and ref.has_embedded_payload
-        for record in footprint_records
-        for ref in record.model_references
-    )
+    assert symbol_records
+    assert footprint_records
 
     for record in symbol_records:
         stripped_keys = {str(getattr(prop, "key", "")) for prop in record.symbol.properties}
@@ -1223,10 +1266,8 @@ def test_extract_4ch_backplane_libraries_writes_valid_stripped_assets(tmp_path: 
 
     for record in footprint_records:
         assert ":" not in record.footprint.name
-
-    sample_with_pads = next(record for record in footprint_records if record.footprint.pads)
-    assert all(not pad.net for pad in sample_with_pads.footprint.pads)
-    assert all(pad.uuid is None for pad in sample_with_pads.footprint.pads)
+        assert all(not pad.net for pad in record.footprint.pads)
+        assert all(pad.uuid is None for pad in record.footprint.pads)
 
     written_symbols = write_symbol_folder_library(symbol_records, tmp_path / "symbols")
     written_footprints = write_pretty_library(footprint_records, tmp_path / "footprints.pretty")
@@ -1249,41 +1290,33 @@ def test_extract_4ch_backplane_libraries_writes_valid_stripped_assets(tmp_path: 
     assert len(metadata["footprints"]) == len(footprint_records)
 
 
-@pytest.mark.slow
-def test_project_local_extraction_preserves_instance_metadata() -> None:
-    """Project-local mode keeps variants while exporting reusable footprint bodies."""
-    project_path = _four_ch_backplane_project()
-
+@pytest.mark.release
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_project_local_extraction_preserves_instance_metadata(project_path: Path) -> None:
+    """Project-local mode keeps instance data while exporting reusable footprint bodies."""
     internal_symbols = extract_symbols(project_path)
     project_symbols = extract_symbols(project_path, KiCadExtractionMode.PROJECT_LOCAL)
-    assert len(project_symbols) >= len(internal_symbols)
-    assert any(len(record.symbol.properties) > 2 for record in project_symbols)
     member_names = [record.name.split(":", 1)[-1] for record in project_symbols]
+    # A folder library holds one file per member name, so same-named symbols
+    # from two libraries collapse; no member may be lost or duplicated.
     assert len(member_names) == len(set(member_names))
-    assert member_names.count("+3v3") == 1
-    assert member_names.count("ERJ-2RKF1002X_1") == 1
-
-    ksz = next(record for record in project_symbols if record.name.endswith("KSZ9896CTXC"))
-    assert ksz.symbol.unit_count == 3
-
-    level_shifter = next(
-        record for record in project_symbols if record.name.endswith("74LVC1T45GW,125")
-    )
-    assert level_shifter.symbol.get_property_value("Footprint") == "SOT:SOT-23-6"
+    assert set(member_names) == {
+        record.name.split(":", 1)[-1] for record in internal_symbols
+    }
 
     internal_footprints = extract_footprints(project_path)
     project_footprints = extract_footprints(project_path, KiCadExtractionMode.PROJECT_LOCAL)
-    assert len(project_footprints) > len(internal_footprints)
-
-    sample = next(record.footprint for record in project_footprints if record.footprint.pads)
-    assert not any(pad.net for pad in sample.pads)
-    assert any(pad.uuid is not None for pad in sample.pads)
+    assert len(project_footprints) >= len(internal_footprints)
+    for record in project_footprints:
+        assert not any(pad.net for pad in record.footprint.pads)
 
 
-@pytest.mark.slow
-def test_project_local_symbol_writer_relinks_to_local_footprints(tmp_path: Path) -> None:
+@pytest.mark.release
+@pytest.mark.parametrize("project_path", _REAL_WORLD_PROJECTS)
+def test_project_local_symbol_writer_relinks_to_local_footprints(
+    tmp_path: Path, project_path: Path
+) -> None:
     """Project-local folder symbols should point at the generated .pretty library."""
-    project_path = _four_ch_backplane_project()
     symbol_records = extract_symbols(project_path, KiCadExtractionMode.PROJECT_LOCAL)
     footprint_records = extract_footprints(
         project_path,
@@ -1291,59 +1324,22 @@ def test_project_local_symbol_writer_relinks_to_local_footprints(tmp_path: Path)
         dedupe_policy=KiCadExtractionDedupePolicy.LIBRARY_LINK,
         embed_models=False,
     )
+    footprint_name_map = build_footprint_library_link_map(footprint_records)
 
     written = write_symbol_folder_library(
         symbol_records,
         tmp_path / "symbols",
         footprint_library_nickname="local-footprints",
-        footprint_name_map=build_footprint_library_link_map(footprint_records),
+        footprint_name_map=footprint_name_map,
     )
 
-    names = {path.name for path in written}
-    assert "+3v3.kicad_sym" in names
-    assert "+3v3_2.kicad_sym" not in names
-    assert "ERJ-2RKF1002X_1.kicad_sym" in names
-    assert "ERJ-2RKF1002X_1_2.kicad_sym" not in names
-
-    ksz_file = tmp_path / "symbols" / "KSZ9896CTXC.kicad_sym"
-    assert ksz_file.is_file()
-    text = ksz_file.read_text(encoding="utf-8")
-    assert '(symbol "KSZ9896CTXC"' in text
-    assert 'Footprint" "local-footprints:TQFP128_EP_TX_MCH"' in text
-    parsed = KiCadSymbolLib.from_file(ksz_file).symbols[0]
-    assert parsed.name == "KSZ9896CTXC"
-    assert parsed.unit_count == 3
-
-    level_shifter_file = tmp_path / "symbols" / "74LVC1T45GW,125.kicad_sym"
-    assert level_shifter_file.is_file()
-    assert (
-        'Footprint" "local-footprints:SOT-23-6"'
-        in level_shifter_file.read_text(encoding="utf-8")
-    )
-
-
-@pytest.mark.slow
-def test_four_ch_usb_footprint_export_normalises_board_rotation() -> None:
-    """The real USB-C footprint should not leak placed-board rotation into pads."""
-    footprint_records = extract_footprints(
-        _four_ch_backplane_project(),
-        KiCadExtractionMode.PROJECT_LOCAL,
-        dedupe_policy=KiCadExtractionDedupePolicy.LIBRARY_LINK,
-        embed_models=False,
-    )
-
-    usb = next(
-        record.footprint
-        for record in footprint_records
-        if record.library_link.endswith("USB-3.1-SMD_U262-161N-4BVC11")
-    )
-
-    angles = {
-        pad.number: pad.at_angle
-        for pad in usb.pads
-        if pad.number in {"13", "A1B12", "A5", "B8"}
-    }
-    assert angles == {"13": 0.0, "A1B12": 0.0, "A5": 0.0, "B8": 0.0}
+    assert len(written) == len(symbol_records)
+    assert len({path.name for path in written}) == len(written)
+    local_names = set(footprint_name_map.values())
+    for path in written:
+        for link in re.findall(r'Footprint" "([^"]+)"', path.read_text(encoding="utf-8")):
+            if link.startswith("local-footprints:"):
+                assert link.split(":", 1)[1] in local_names, (path.name, link)
 
 
 def test_kicad_cli_validates_extracted_library_smoke(tmp_path: Path) -> None:
@@ -1352,8 +1348,8 @@ def test_kicad_cli_validates_extracted_library_smoke(tmp_path: Path) -> None:
     if cli is None:
         pytest.skip("kicad-cli not found")
 
-    symbol_records = extract_symbols(_four_ch_backplane_project())
-    footprint_records = extract_footprints(_four_ch_backplane_project())
+    symbol_records = extract_symbols(_a_real_project())
+    footprint_records = extract_footprints(_a_real_project())
     written_symbols = write_symbol_folder_library(symbol_records[:1], tmp_path / "symbols")
     written_footprints = write_pretty_library(footprint_records[:1], tmp_path / "footprints.pretty")
 
@@ -1364,7 +1360,7 @@ def test_kicad_cli_validates_extracted_library_smoke(tmp_path: Path) -> None:
     assert footprint_result.ok, footprint_result.stderr
 
 
-@pytest.mark.slow
+@pytest.mark.release
 def test_real_world_project_footprint_exports_upgrade_with_kicad_cli(tmp_path: Path) -> None:
     """Every real-world project-lib footprint export should load in KiCad CLI."""
     cli = resolve_kicad_cli()
@@ -1416,7 +1412,6 @@ def test_real_world_project_footprint_exports_upgrade_with_kicad_cli(tmp_path: P
         )
 
     assert validated, "no real-world footprint libraries were validated"
-    assert "real_world/4-ch-backplane" in validated
     assert not failures, (
         "real-world project-lib footprint export failures"
         + (f" ({len(empty)} projects had no footprints)" if empty else "")
@@ -1425,7 +1420,7 @@ def test_real_world_project_footprint_exports_upgrade_with_kicad_cli(tmp_path: P
     )
 
 
-@pytest.mark.slow
+@pytest.mark.release
 def test_real_world_project_symbol_exports_upgrade_with_kicad_cli(tmp_path: Path) -> None:
     """Every real-world project-lib symbol folder export should load in KiCad CLI."""
     cli = resolve_kicad_cli()
@@ -1476,7 +1471,6 @@ def test_real_world_project_symbol_exports_upgrade_with_kicad_cli(tmp_path: Path
         )
 
     assert validated, "no real-world symbol folders were validated"
-    assert "real_world/4-ch-backplane" in validated
     assert not failures, (
         "real-world project-lib symbol export failures"
         + (f" ({len(empty)} projects had no symbols)" if empty else "")

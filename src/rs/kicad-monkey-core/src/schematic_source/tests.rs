@@ -1,34 +1,50 @@
 use super::{SchematicPinShape, parse_iu};
-use serde::Deserialize;
 
-#[derive(Deserialize)]
-struct CoordinateVectors {
-    cases: Vec<CoordinateCase>,
-}
-
-#[derive(Deserialize)]
-struct CoordinateCase {
-    name: String,
-    millimetres: String,
-    expected_iu: Option<String>,
-}
+const COORDINATE_CASES: &[(&str, &str, Option<&str>)] = &[
+    ("zero", "0", Some("0")),
+    ("positive_half_to_even_zero", "0.00005", Some("0")),
+    ("positive_half_to_even_two", "0.00015", Some("2")),
+    ("negative_half_to_even_two", "-0.00015", Some("-2")),
+    ("fraction_rounds_up", "1.23456", Some("12346")),
+    ("exponent_half_to_even", "1.5e-4", Some("2")),
+    (
+        "positive_upper_bound",
+        "922337203685477.5807",
+        Some("9223372036854775807"),
+    ),
+    (
+        "positive_rounds_to_upper_bound",
+        "922337203685477.58074",
+        Some("9223372036854775807"),
+    ),
+    ("positive_just_over_bound", "922337203685477.58075", None),
+    (
+        "negative_lower_bound",
+        "-922337203685477.5808",
+        Some("-9223372036854775808"),
+    ),
+    (
+        "negative_half_rounds_to_lower_bound",
+        "-922337203685477.58085",
+        Some("-9223372036854775808"),
+    ),
+    ("negative_just_over_bound", "-922337203685477.5809", None),
+    ("large_positive_exponent", "1e1000", None),
+    ("large_negative_exponent", "1e-1000", Some("0")),
+    ("malformed", "1.2.3", None),
+    ("missing_exponent", "1e", None),
+    ("non_finite_nan", "nan", None),
+    ("non_finite_positive", "inf", None),
+    ("non_finite_negative", "-inf", None),
+];
 
 #[test]
 fn exact_decimal_coordinates_match_shared_ties_even_and_range_vectors() {
-    let vectors: CoordinateVectors = serde_json::from_str(include_str!(
-        "../../../../../tests/parity/schematic_coordinate_iu_vectors.json"
-    ))
-    .expect("coordinate vectors");
-    for case in vectors.cases {
-        let actual = parse_iu(&case.millimetres, "vector");
-        match case.expected_iu {
-            Some(expected) => assert_eq!(
-                actual.expect(&case.name).to_string(),
-                expected,
-                "{}",
-                case.name
-            ),
-            None => assert!(actual.is_err(), "{} unexpectedly decoded", case.name),
+    for (name, millimetres, expected_iu) in COORDINATE_CASES {
+        let actual = parse_iu(millimetres, "vector");
+        match expected_iu {
+            Some(expected) => assert_eq!(actual.expect(name).to_string(), *expected, "{name}"),
+            None => assert!(actual.is_err(), "{name} unexpectedly decoded"),
         }
     }
 }

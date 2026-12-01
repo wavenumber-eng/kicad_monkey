@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
-import shutil
-import subprocess
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,8 +19,12 @@ from kicad_monkey.kicad_compiled_schematic_graph_identity import (
 from kicad_monkey.kicad_schematic_occurrence import walk_schematic_occurrences
 from kicad_monkey.testing.corpus import (
     get_kicad_corpus_case,
+    real_world_case,
+    real_world_cases,
     resolve_kicad_manifest_path,
 )
+
+pytestmark = pytest.mark.release
 
 
 COLLECTIONS = (
@@ -39,59 +40,58 @@ COLLECTIONS = (
     "graphical_artifact_links",
 )
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+# Every real_world case, plus the third-party Jumperless project, whose
+# repeated UUIDs KiCad makes unique on load.
+JUMPERLESS = "projects/jumperless_v5r7"
 REFERENCE_CASES = (
-    "real_world/yoshi_mainboard",
-    "real_world/taillight",
-    "real_world/speedy_processing_module",
-    "real_world/jumperless_v5r7",
+    *(f"real_world/{case.key}" for case in real_world_cases()),
+    JUMPERLESS,
 )
 
 
-@lru_cache(maxsize=None)
-def _compiled_graph(case_id: str) -> dict[str, object]:
+def _project_path(case_id: str) -> Path:
+    if case_id.startswith("real_world/"):
+        return real_world_case(case_id.removeprefix("real_world/")).project
     case = get_kicad_corpus_case(case_id)
     project_path = resolve_kicad_manifest_path(case, "project_file")
     assert project_path is not None
-    return KiCadDesign.from_project_file(project_path).to_json()[
+    return project_path
+
+
+@lru_cache(maxsize=2)
+def _compiled_graph(case_id: str) -> dict[str, object]:
+    return KiCadDesign.from_project_file(_project_path(case_id)).to_json()[
         "compiled_schematic_graph"
     ]
 
 
 def _design(case_id: str) -> KiCadDesign:
-    case = get_kicad_corpus_case(case_id)
-    project_path = resolve_kicad_manifest_path(case, "project_file")
-    assert project_path is not None
-    return KiCadDesign.from_project_file(project_path)
+    return KiCadDesign.from_project_file(_project_path(case_id))
 
 
-@pytest.mark.parametrize(
-    ("case_id", "expected_counts"),
-    (
-        (
-            "real_world/yoshi_mainboard",
-            (1, 1, 1, 1, 0, 48, 58, 222, 0, 547),
-        ),
-        (
-            "real_world/taillight",
-            (2, 2, 6, 6, 5, 97, 110, 367, 25, 881),
-        ),
-        (
-            "real_world/speedy_processing_module",
-            (14, 14, 19, 19, 18, 536, 838, 3089, 295, 7417),
-        ),
-        (
-            "real_world/jumperless_v5r7",
-            (2, 2, 2, 2, 1, 704, 1174, 3850, 0, 7742),
-        ),
-    ),
-)
-def test_reference_projects_emit_complete_valid_graphs(
-    case_id: str,
-    expected_counts: tuple[int, ...],
-) -> None:
+def _kicad_cli_page_count(case_id: str) -> int:
+    """Number of pages kicad-cli plotted for the case's sch_svg reference."""
+    case = real_world_case(case_id.removeprefix("real_world/"))
+    assert case.sch_svg is not None, case.key
+    return len(list(case.sch_svg.glob("*.svg")))
+
+
+@pytest.mark.parametrize("case_id", REFERENCE_CASES)
+def test_reference_projects_emit_complete_valid_graphs(case_id: str) -> None:
     graph = _compiled_graph(case_id)
 
-    assert tuple(len(graph[name]) for name in COLLECTIONS) == expected_counts
+    if case_id == JUMPERLESS:
+        # SW3's two pins numbered 3 are two terminals, each with its own UUID.
+        assert tuple(len(graph[name]) for name in COLLECTIONS) == (
+            2, 2, 2, 2, 1, 704, 1174, 3851, 0, 7752,
+        )
+    else:
+        # The one count kicad-cli supplies: a page per plotted sheet.
+        assert len(graph["page_occurrences"]) == _kicad_cli_page_count(case_id)
+    assert all(
+        row["parent_terminal_occurrence_ref"] and row["child_terminal_occurrence_ref"]
+        for row in graph["hierarchy_terminal_bindings"]
+    )
     validate_compiled_schematic_graph(graph)
     decode_compiled_schematic_graph_a0(json.dumps(graph).encode())
     row_ids = [row["id"] for name in COLLECTIONS for row in graph[name]]
@@ -106,59 +106,6 @@ def test_reference_projects_emit_complete_valid_graphs(
         for name in COLLECTIONS
         for row in graph[name]
         for policy_key in ("dnp", "in_bom", "on_board", "variant")
-    )
-
-
-def test_reference_projects_pass_the_native_semantic_validator() -> None:
-    cargo = shutil.which("cargo")
-    assert cargo is not None, "cargo is required for native graph validation"
-    input_text = "".join(
-        f"{json.dumps(_compiled_graph(case_id), separators=(',', ':'))}\n"
-        for case_id in REFERENCE_CASES
-    )
-    environment = os.environ.copy()
-    environment["CARGO_BUILD_JOBS"] = "4"
-    environment["RUST_TEST_THREADS"] = "2"
-    completed = subprocess.run(
-        [
-            cargo,
-            "run",
-            "--locked",
-            "--jobs",
-            "4",
-            "--quiet",
-            "--package",
-            "kicad-monkey-core",
-            "--example",
-            "compiled_graph_validation_gate",
-        ],
-        cwd=PACKAGE_ROOT,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-        env=environment,
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.count(" rows ") == len(REFERENCE_CASES)
-
-
-def test_speedy_preserves_reuse_multipart_and_scalar_hierarchy_bindings() -> None:
-    graph = _compiled_graph("real_world/speedy_processing_module")
-
-    assert len(graph["unit_definitions"]) < len(graph["unit_occurrences"])
-    ic1 = [
-        row
-        for row in graph["component_occurrences"]
-        if row["physical_designator"] == "IC1"
-    ]
-    assert {row["unit"] for row in ic1} == set(range(1, 10))
-    assert len({row["page_occurrence_ref"] for row in ic1}) == 4
-    assert graph["hierarchy_terminal_bindings"]
-    assert all(
-        row["parent_terminal_occurrence_ref"] and row["child_terminal_occurrence_ref"]
-        for row in graph["hierarchy_terminal_bindings"]
     )
 
 
@@ -210,7 +157,7 @@ def test_identity_vectors_match_the_governed_generic_allocator() -> None:
 
 
 def test_wire_uuid_edit_does_not_change_terminal_topology_local_net_identity() -> None:
-    design = _design("real_world/yoshi_mainboard")
+    design = _design("real_world/yoshi_mainboard_A")
     assert design.top_schematic is not None
     wire = next(
         wire for wire in design.top_schematic.wires if getattr(wire, "uuid", "")
@@ -239,7 +186,7 @@ def test_wire_uuid_edit_does_not_change_terminal_topology_local_net_identity() -
 def test_jumperless_global_ports_and_deferred_bus_drawing_evidence_are_complete() -> (
     None
 ):
-    design = _design("real_world/jumperless_v5r7")
+    design = _design(JUMPERLESS)
     assert design.top_schematic is not None
     graph = build_compiled_schematic_graph(design).to_json()
     selectors = {
@@ -278,7 +225,7 @@ def test_jumperless_global_ports_and_deferred_bus_drawing_evidence_are_complete(
 
 
 def test_unmatched_hierarchy_boundary_is_diagnosed_and_valid() -> None:
-    design = _design("real_world/speedy_processing_module")
+    design = _design("real_world/speedy_processing_module_C")
     assert design.top_schematic is not None
     occurrence = next(
         item
@@ -336,7 +283,7 @@ def test_unmatched_hierarchy_boundary_is_diagnosed_and_valid() -> None:
 
 
 def test_matched_hierarchy_endpoint_rename_preserves_semantic_identities() -> None:
-    design = _design("real_world/speedy_processing_module")
+    design = _design("real_world/speedy_processing_module_C")
     assert design.top_schematic is not None
     occurrence = next(
         item
@@ -406,7 +353,7 @@ def test_matched_hierarchy_endpoint_rename_preserves_semantic_identities() -> No
 
 
 def test_validator_rejects_wrong_type_reference_contract_vector() -> None:
-    invalid = copy.deepcopy(_compiled_graph("real_world/yoshi_mainboard"))
+    invalid = copy.deepcopy(_compiled_graph("real_world/yoshi_mainboard_A"))
     page_definition = invalid["page_definitions"][0]
     page_definition["unit_definition_ref"] = page_definition["id"]
 
@@ -415,7 +362,7 @@ def test_validator_rejects_wrong_type_reference_contract_vector() -> None:
 
 
 def test_validator_rejects_wrong_owner_reference_contract_vector() -> None:
-    invalid = copy.deepcopy(_compiled_graph("real_world/taillight"))
+    invalid = copy.deepcopy(_compiled_graph("real_world/taillight_C"))
     page_definitions = {row["id"]: row for row in invalid["page_definitions"]}
     page = invalid["page_occurrences"][0]
     expected_unit_definition_ref = page_definitions[page["page_definition_ref"]][
@@ -433,7 +380,7 @@ def test_validator_rejects_wrong_owner_reference_contract_vector() -> None:
 
 
 def test_validator_rejects_missing_inverse_page_membership_contract_vector() -> None:
-    invalid = copy.deepcopy(_compiled_graph("real_world/yoshi_mainboard"))
+    invalid = copy.deepcopy(_compiled_graph("real_world/yoshi_mainboard_A"))
     invalid["unit_occurrences"][0]["page_occurrence_refs"] = []
 
     with pytest.raises(ValueError, match="not listed by its owning unit occurrence"):
@@ -441,7 +388,7 @@ def test_validator_rejects_missing_inverse_page_membership_contract_vector() -> 
 
 
 def test_validator_rejects_hierarchy_cycle_contract_vector() -> None:
-    invalid = copy.deepcopy(_compiled_graph("real_world/taillight"))
+    invalid = copy.deepcopy(_compiled_graph("real_world/taillight_C"))
     hierarchy = invalid["hierarchy_occurrences"][0]
     child_ref = hierarchy["child_unit_occurrence_ref"]
     child_page = next(

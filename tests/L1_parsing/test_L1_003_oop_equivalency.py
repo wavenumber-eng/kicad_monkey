@@ -54,7 +54,9 @@ from kicad_monkey.kicad_pcb_other import (
 )
 from kicad_monkey.kicad_primitives import Stroke, Font, Effects, RenderCache
 
-from conftest import get_all_pcb_files, get_pcb_test_ids
+from conftest import get_all_pcb_files, get_pcb_test_ids, roundtrip_pcb
+
+pytestmark = pytest.mark.release
 
 
 # ============================================================================
@@ -882,14 +884,8 @@ class TestOOPEquivalency:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_oop_roundtrip_equivalency(self, pcb_path: Path):
         """Test that load -> serialize -> load produces equivalent objects."""
-        # Load original file
-        pcb1 = from_kicad_pcb(pcb_path)
-
-        # Serialize to string
-        serialized = pcb1.to_string()
-
-        # Parse back into new object
-        pcb2 = KiCadPcb.from_string(serialized)
+        # Load, serialize and parse back once per board (shared, read-only).
+        pcb1, _serialized, pcb2 = roundtrip_pcb(pcb_path)
 
         # Compare objects
         diffs = compare_pcb_objects(pcb1, pcb2)
@@ -904,64 +900,55 @@ class TestOOPEquivalency:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_layer_count_match(self, pcb_path: Path):
         """Test that layer count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.layers) == len(pcb2.layers)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_net_count_match(self, pcb_path: Path):
         """Test that net count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.nets) == len(pcb2.nets)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_footprint_count_match(self, pcb_path: Path):
         """Test that footprint count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.footprints) == len(pcb2.footprints)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_segment_count_match(self, pcb_path: Path):
         """Test that segment count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.segments) == len(pcb2.segments)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_via_count_match(self, pcb_path: Path):
         """Test that via count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.vias) == len(pcb2.vias)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_arc_count_match(self, pcb_path: Path):
         """Test that arc count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.arcs) == len(pcb2.arcs)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_zone_count_match(self, pcb_path: Path):
         """Test that zone count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.zones) == len(pcb2.zones)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_dimension_count_match(self, pcb_path: Path):
         """Test that dimension count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.dimensions) == len(pcb2.dimensions)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_group_count_match(self, pcb_path: Path):
         """Test that group count matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        pcb2 = KiCadPcb.from_string(pcb1.to_string())
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
         assert len(pcb1.groups) == len(pcb2.groups)
 
 

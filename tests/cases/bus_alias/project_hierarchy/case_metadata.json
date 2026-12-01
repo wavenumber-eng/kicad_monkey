@@ -1,0 +1,44 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "bus_alias",
+  "case": "project_hierarchy",
+  "origin": "generated_synthetic_project",
+  "root_project": "project_bus_alias_hierarchy.kicad_pro",
+  "purpose": "Project-level bus alias expansion across a hierarchical sheet using real buses, entries, member labels, and terminal-bearing nets.",
+  "generator": "scripts/generate_project_bus_alias_fixture.py",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/project_bus_alias_hierarchy.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "files": [
+    {
+      "path": "input/member_sheet.kicad_sch",
+      "sha256": "32af8f50c89fb4e365f824ce97ed29ca556537f6c6f388ddccea710944504b59"
+    },
+    {
+      "path": "input/project_bus_alias_hierarchy.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/project_bus_alias_hierarchy.kicad_pro",
+      "sha256": "98229e586c3374952302ac0e1496fd5e3ede164bba9cb1f3a8216e0f336aceec"
+    },
+    {
+      "path": "input/project_bus_alias_hierarchy.kicad_sch",
+      "sha256": "cc463f533c1e81cf68228ddb1ad243dc0af49094e5775ab287cdbe1c0ce24b7e"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/project_bus_alias_hierarchy.xml",
+        "kind": "netlist_kicadxml",
+        "command": "kicad-cli sch export netlist --format kicadxml --output project_bus_alias_hierarchy.xml project_bus_alias_hierarchy.kicad_sch",
+        "sha256": "fe1e787ac73dcc362b586f6835d2a8f9838bf4bb466c7e34ca25be025ceb20af"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-19"
+  }
+}

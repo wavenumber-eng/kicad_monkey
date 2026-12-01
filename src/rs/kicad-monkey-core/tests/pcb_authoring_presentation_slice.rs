@@ -2,15 +2,18 @@
 mod readback;
 
 use kicad_monkey_core::{
-    AuthoredBoardText, AuthoredColor, AuthoredFootprint, AuthoredFootprintOccurrence,
-    AuthoredFootprintProperty, AuthoredFootprintScalarProperty, AuthoredFootprintText,
-    AuthoredGraphic, AuthoredGraphicGeometry, AuthoredLayer, AuthoredNet, AuthoredNetRef,
-    AuthoredPcb, AuthoredPoint, AuthoredPolygonPoint, AuthoredStandaloneFootprint, AuthoredTextBox,
+    AuthoredBoardText, AuthoredColor, AuthoredDimension, AuthoredDimensionArrowDirection,
+    AuthoredDimensionFormat, AuthoredDimensionKind, AuthoredDimensionOrientation,
+    AuthoredDimensionStyle, AuthoredDimensionText, AuthoredDimensionTextFrame,
+    AuthoredDimensionTextPosition, AuthoredDimensionUnits, AuthoredDimensionUnitsFormat,
+    AuthoredFootprint, AuthoredFootprintOccurrence, AuthoredFootprintProperty,
+    AuthoredFootprintScalarProperty, AuthoredFootprintText, AuthoredGraphic,
+    AuthoredGraphicGeometry, AuthoredLayer, AuthoredNet, AuthoredNetRef, AuthoredPcb,
+    AuthoredPoint, AuthoredPolygonPoint, AuthoredStandaloneFootprint, AuthoredTextBox,
     AuthoredTextBoxGeometry, AuthoredTextEffects, AuthoredTextHorizontalJustification,
     AuthoredTextVerticalJustification, ErrorKind, FootprintLimits, FootprintView,
     PcbAuthoringLimits, PcbGraphicKind, PcbLimits, PcbPolygonPoint, PcbView, TextContour,
-    TextPoint, TextRenderCache, TextRenderCacheLimits, TextRenderCachePolygon,
-    read_text_render_cache_a0,
+    TextPoint, TextRenderCache, TextRenderCachePolygon, read_text_render_cache_a0,
 };
 
 fn point(x_mm: f64, y_mm: f64) -> AuthoredPoint {
@@ -212,6 +215,128 @@ fn curve_graphic() -> AuthoredGraphic {
     }
 }
 
+fn dimension_style(keep_text_aligned: bool) -> AuthoredDimensionStyle {
+    AuthoredDimensionStyle {
+        thickness_mm: 0.15,
+        arrow_length_mm: 1.27,
+        text_position: AuthoredDimensionTextPosition::Outside,
+        extension_offset_mm: 0.5,
+        keep_text_aligned,
+    }
+}
+
+fn dimension_text(text: &str, at: AuthoredPoint, angle_degrees: f64) -> AuthoredDimensionText {
+    AuthoredDimensionText {
+        text: text.to_owned(),
+        at,
+        angle_degrees,
+        knockout: false,
+        effects: newstroke_effects(),
+        render_cache: None,
+    }
+}
+
+/// One dimension of each kind KiCad 10 saves.
+fn dimensions() -> Vec<AuthoredDimension> {
+    vec![
+        AuthoredDimension {
+            kind: AuthoredDimensionKind::Aligned {
+                height_mm: 2.5,
+                extension_height_mm: 0.58642,
+                arrow_direction: AuthoredDimensionArrowDirection::Inward,
+            },
+            layer: "F.Fab".to_owned(),
+            locked: true,
+            uuid: uuid(501),
+            start: point(10.0, 10.0),
+            end: point(20.0, 15.0),
+            format: Some(AuthoredDimensionFormat {
+                prefix: "L=".to_owned(),
+                units_format: AuthoredDimensionUnitsFormat::ParenSuffix,
+                precision: 2,
+                suppress_zeroes: true,
+                ..AuthoredDimensionFormat::default()
+            }),
+            style: dimension_style(true),
+            text: Some(dimension_text("L=11.18 (mm)", point(14.0, 9.0), 0.0)),
+        },
+        AuthoredDimension {
+            kind: AuthoredDimensionKind::Orthogonal {
+                height_mm: -4.0,
+                extension_height_mm: 0.5,
+                arrow_direction: AuthoredDimensionArrowDirection::Outward,
+                orientation: AuthoredDimensionOrientation::Vertical,
+            },
+            layer: "F.Fab".to_owned(),
+            locked: false,
+            uuid: uuid(502),
+            start: point(0.0, 0.0),
+            end: point(30.0, -5.0),
+            format: Some(AuthoredDimensionFormat {
+                units: AuthoredDimensionUnits::Inch,
+                units_format: AuthoredDimensionUnitsFormat::NoSuffix,
+                precision: 7,
+                override_value: Some("REF".to_owned()),
+                ..AuthoredDimensionFormat::default()
+            }),
+            style: AuthoredDimensionStyle {
+                text_position: AuthoredDimensionTextPosition::Manual,
+                ..dimension_style(false)
+            },
+            text: Some(AuthoredDimensionText {
+                knockout: true,
+                effects: ttf_effects(),
+                render_cache: Some(cache("REF", 90.0)),
+                ..dimension_text("REF", point(34.0, -2.5), 90.0)
+            }),
+        },
+        AuthoredDimension {
+            kind: AuthoredDimensionKind::Leader {
+                text_frame: AuthoredDimensionTextFrame::Circle,
+            },
+            layer: "F.Fab".to_owned(),
+            locked: false,
+            uuid: uuid(503),
+            start: point(5.0, 5.0),
+            end: point(8.0, 2.0),
+            format: Some(AuthoredDimensionFormat::default()),
+            style: dimension_style(true),
+            text: Some(dimension_text("NOTE", point(12.0, 2.0), 0.0)),
+        },
+        AuthoredDimension {
+            kind: AuthoredDimensionKind::Center,
+            layer: "F.Fab".to_owned(),
+            locked: false,
+            uuid: uuid(504),
+            start: point(40.0, 40.0),
+            end: point(41.0, 41.0),
+            format: None,
+            style: dimension_style(true),
+            text: None,
+        },
+        AuthoredDimension {
+            kind: AuthoredDimensionKind::Radial {
+                leader_length_mm: 3.0,
+            },
+            layer: "F.Fab".to_owned(),
+            locked: true,
+            uuid: uuid(505),
+            start: point(40.0, 40.0),
+            end: point(43.0, 44.0),
+            format: Some(AuthoredDimensionFormat {
+                prefix: "R".to_owned(),
+                units: AuthoredDimensionUnits::Automatic,
+                ..AuthoredDimensionFormat::default()
+            }),
+            style: AuthoredDimensionStyle {
+                text_position: AuthoredDimensionTextPosition::Inline,
+                ..dimension_style(true)
+            },
+            text: Some(dimension_text("R5.0000 mm", point(46.0, 44.0), 0.0)),
+        },
+    ]
+}
+
 fn board() -> AuthoredPcb {
     let mut rotated_footprint = footprint();
     rotated_footprint.text_boxes.clear();
@@ -304,6 +429,7 @@ fn board() -> AuthoredPcb {
                 placement_sheet_file: None,
             },
         ],
+        dimensions: dimensions(),
         ..AuthoredPcb::default()
     }
 }
@@ -330,8 +456,7 @@ fn publish(name: &str, source: &str) {
 }
 
 fn cache_from_range(source: &str, range: std::ops::Range<usize>) -> TextRenderCache {
-    read_text_render_cache_a0(&source.as_bytes()[range], TextRenderCacheLimits::default())
-        .expect("typed cache readback")
+    read_text_render_cache_a0(&source.as_bytes()[range]).expect("typed cache readback")
 }
 
 fn assert_close(actual: f64, expected: f64) {
@@ -349,6 +474,7 @@ fn authored_board_and_footprint_presentation_round_trip_exactly() {
     publish("native-presentation.kicad_pcb", board_document.source());
     readback::assert_board_graphics(&board_document);
     readback::assert_placed_presentation(&board_document);
+    readback::assert_board_dimensions(&board_document, &dimensions());
     let footprint_document = standalone()
         .to_document(PcbAuthoringLimits::default())
         .expect("presentation footprint");
@@ -549,7 +675,6 @@ fn stale_or_newstroke_render_caches_and_invalid_effects_fail_before_emission() {
         invalid_color,
         unsupported_href,
         discarded_standalone_lock,
-        hidden_standalone_text,
     ] {
         let error = value
             .canonical_text(PcbAuthoringLimits::default())
@@ -560,10 +685,16 @@ fn stale_or_newstroke_render_caches_and_invalid_effects_fail_before_emission() {
         .canonical_text(PcbAuthoringLimits::default())
         .expect_err("overflowing occurrence cache transform");
     assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
-    let error = hidden_embedded_text
+    // Hidden user text is valid source (KiCad 10 shows it as a property when
+    // it loads the board): it is written hidden.
+    let written = hidden_standalone_text
         .canonical_text(PcbAuthoringLimits::default())
-        .expect_err("hidden embedded user text rewrite");
-    assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
+        .expect("hidden standalone user text");
+    assert!(written.contains("(hide yes)"), "{written}");
+    let written = hidden_embedded_text
+        .canonical_text(PcbAuthoringLimits::default())
+        .expect("hidden embedded user text");
+    assert!(written.contains("(hide yes)"), "{written}");
     let error = rotated_text_box
         .canonical_text(PcbAuthoringLimits::default())
         .expect_err("rotated embedded text-box loss");
@@ -622,6 +753,133 @@ fn footprint_cache_realization_uses_resolved_text_keep_upright_and_carrier_frame
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "integration test checks legacy footprint alias cache validation across fragment and board paths"
+)]
+fn whole_legacy_footprint_alias_caches_share_fragment_and_board_source_validation() {
+    for (alias, name) in [("%R", "Reference"), ("%V", "Value")] {
+        for display in ["U2", ""] {
+            let mut value = board();
+            let footprint = &mut value.footprints[0].footprint;
+            footprint.properties.clear();
+            footprint.graphics.clear();
+            footprint.scalar_properties = vec![AuthoredFootprintScalarProperty {
+                name: name.to_owned(),
+                value: display.to_owned(),
+            }];
+            let text = &mut footprint.texts[0];
+            text.text = alias.to_owned();
+            text.effects = ttf_effects();
+            text.render_cache = Some(cache(display, text.angle_degrees));
+            let before = value.clone();
+            let source = value.canonical_text(PcbAuthoringLimits::default()).unwrap();
+            let fragment = value.footprints[0]
+                .canonical_text(PcbAuthoringLimits::default())
+                .unwrap();
+            let row = PcbView::parse(&source, PcbLimits::default())
+                .unwrap()
+                .footprints()
+                .next()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                kicad_monkey_core::sexpr::parse(&fragment).unwrap(),
+                kicad_monkey_core::sexpr::parse(&source[row.source_range]).unwrap()
+            );
+            assert!(fragment.contains(&format!("(fp_text user \"{alias}\"")));
+            assert!(fragment.contains(&format!("(render_cache \"{display}\" -30")));
+            assert_eq!(value, before);
+
+            for damage in ["scalar", "cache", "missing", "angle"] {
+                let mut invalid = value.clone();
+                let footprint = &mut invalid.footprints[0].footprint;
+                match damage {
+                    "scalar" => footprint.scalar_properties[0].value = "changed".to_owned(),
+                    "cache" => {
+                        footprint.texts[0].render_cache.as_mut().unwrap().text = "stale".to_owned()
+                    }
+                    "missing" => footprint.scalar_properties.clear(),
+                    "angle" => {
+                        footprint.texts[0]
+                            .render_cache
+                            .as_mut()
+                            .unwrap()
+                            .angle_degrees += 1.0
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    invalid
+                        .canonical_text(PcbAuthoringLimits::default())
+                        .unwrap_err()
+                        .kind,
+                    ErrorKind::InvalidBuildValue,
+                    "{alias}/{display}/{damage}"
+                );
+                assert_eq!(
+                    invalid.footprints[0]
+                        .canonical_text(PcbAuthoringLimits::default())
+                        .unwrap_err()
+                        .kind,
+                    ErrorKind::InvalidBuildValue,
+                    "fragment {alias}/{display}/{damage}"
+                );
+            }
+            for literal in ["%r", "%v", "%R/%V", "prefix %R", "%X"] {
+                let mut literal_value = value.clone();
+                let text = &mut literal_value.footprints[0].footprint.texts[0];
+                text.text = literal.to_owned();
+                text.render_cache.as_mut().unwrap().text = literal.to_owned();
+                literal_value
+                    .canonical_text(PcbAuthoringLimits::default())
+                    .unwrap();
+                literal_value.footprints[0]
+                    .canonical_text(PcbAuthoringLimits::default())
+                    .unwrap();
+                literal_value.footprints[0].footprint.texts[0]
+                    .render_cache
+                    .as_mut()
+                    .unwrap()
+                    .text = "U2".to_owned();
+                assert!(
+                    literal_value
+                        .canonical_text(PcbAuthoringLimits::default())
+                        .is_err()
+                );
+                assert!(
+                    literal_value.footprints[0]
+                        .canonical_text(PcbAuthoringLimits::default())
+                        .is_err()
+                );
+            }
+        }
+    }
+    // The fp_text alias rule does not rewrite arbitrary graphical property values.
+    let mut property = board();
+    property.footprints[0].footprint.properties[1].effects = ttf_effects();
+    property.footprints[0].footprint.properties[1].value = "%R".to_owned();
+    property.footprints[0].footprint.properties[1].render_cache = Some(cache("%R", -20.0));
+    property
+        .canonical_text(PcbAuthoringLimits::default())
+        .unwrap();
+    property.footprints[0].footprint.properties[1]
+        .render_cache
+        .as_mut()
+        .unwrap()
+        .text = "R1".to_owned();
+    assert!(
+        property
+            .canonical_text(PcbAuthoringLimits::default())
+            .is_err()
+    );
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "integration test checks cache rejection across unresolved and mismatched realization contexts"
+)]
 fn footprint_cache_validation_rejects_unresolved_or_wrong_realization_context() {
     let mut unresolved = board();
     unresolved.footprints[0].footprint.properties[0].value = "${MISSING}".to_owned();
@@ -786,4 +1044,59 @@ fn scalar_footprint_properties_remain_non_graphical() {
     assert!(!graphical.graphical);
     assert!(!source.contains("(at "));
     assert!(!source.contains("(uuid "));
+}
+
+#[test]
+fn actual_board_text_fragment_keeps_catalogue_cache_identity_and_limits_guards() {
+    let input = board();
+    let before = input.clone();
+    let value = &input.texts[0];
+    let text = value
+        .canonical_text(&input.layers, PcbAuthoringLimits::default())
+        .unwrap();
+    let source = format!("(kicad_pcb {text})");
+    let view = PcbView::parse(&source, PcbLimits::default()).unwrap();
+    let parsed = view.graphics().next().unwrap().unwrap();
+    assert_eq!(parsed.text.as_deref(), Some("BOARD-TTF"));
+    assert!(text.contains("(render_cache \"BOARD-TTF\" 90"));
+    assert_eq!(parsed.layer.as_deref(), Some("F.SilkS"));
+    assert_eq!(parsed.uuid.as_deref(), Some(value.uuid.as_str()));
+    assert_eq!(input, before);
+    assert!(
+        value
+            .canonical_text(&[], PcbAuthoringLimits::default())
+            .is_err()
+    );
+    let mut invalid = value.clone();
+    invalid.uuid = "invalid".into();
+    assert!(
+        invalid
+            .canonical_text(&input.layers, PcbAuthoringLimits::default())
+            .is_err()
+    );
+    let mut invalid = value.clone();
+    invalid.at.x_mm = f64::NAN;
+    assert!(
+        invalid
+            .canonical_text(&input.layers, PcbAuthoringLimits::default())
+            .is_err()
+    );
+    let mut invalid = value.clone();
+    invalid.render_cache.as_mut().unwrap().angle_degrees += 1.;
+    assert!(
+        invalid
+            .canonical_text(&input.layers, PcbAuthoringLimits::default())
+            .is_err()
+    );
+    assert!(
+        value
+            .canonical_text(
+                &input.layers,
+                PcbAuthoringLimits {
+                    max_output_bytes: 1,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
 }

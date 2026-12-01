@@ -1,0 +1,46 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "text_placement",
+  "case": "pin_text",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "pin_text.kicad_pro",
+  "purpose": "Pin names and numbers where a KiCad 10.0.8 schematic plot puts them: one symbol with names beside its pins (pin_names offset 0) and one with names inside its body, each placed at every quarter turn and both mirrors, pins in all four directions, names with an overbar, lower case and capitals; the project draws with a 10 mil default line.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "Fields are hidden so that the page holds only pin text and the drawing sheet.",
+    "input/pin_text.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "files": [
+    {
+      "path": "input/pin_text.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/pin_text.kicad_pro",
+      "sha256": "369ad487039444bb62da464b87a5bfd57f3fe947f754fef7811f09709310f4c2"
+    },
+    {
+      "path": "input/pin_text.kicad_sch",
+      "sha256": "5b0667ab0add9c16bd7e294f9c855895417f6526b4da35db51f421c0df772554"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/pin_text.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg pin_text.kicad_sch",
+        "sha256": "7f7215bf54d0b647eb80fb25a11bdaf62a962bcb8ac388e55f77e0364b9e67bf"
+      },
+      {
+        "path": "reference_output/svg_bare/pin_text.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare pin_text.kicad_sch",
+        "sha256": "16ee3dcf8c21d39f328ffcbef89c2791fb74768f312b32c7ed17544af7e9a684"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-19"
+  }
+}

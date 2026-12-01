@@ -251,15 +251,27 @@ def test_expand_alias_chain_recursion():
     assert expand_bus_label("OUTER", aliases) == ["X0", "X1", "Y"]
 
 
-def test_expand_alias_cycle_fails_closed():
-    """Project-derived aliases must not recurse indefinitely when malformed."""
+def test_expand_alias_cycle_keeps_the_repeat_as_one_scalar_member():
+    """An alias met again inside its own expansion is one scalar member.
+
+    Twin of the Rust ``an_alias_met_again_in_its_own_expansion_is_one_scalar_member``.
+    """
     aliases = {
         "A": ["B"],
         "B": ["C"],
         "C": ["A"],
     }
-    with pytest.raises(ValueError, match="bus alias cycle includes 'A'"):
-        expand_bus_label("A", aliases)
+    repeated: list[str] = []
+    assert expand_bus_label("A", aliases, repeated_aliases=repeated) == ["A"]
+    assert repeated == ["A"]
+    aliases = {"CTRL": ["CTRL_A", "CTRL_B", "CYCLE"], "CYCLE": ["CTRL"]}
+    assert expand_bus_label("{CTRL}", aliases) == ["CTRL_A", "CTRL_B", "CTRL"]
+    assert expand_bus_label("BUS{CTRL}", aliases) == [
+        "BUS.CTRL_A",
+        "BUS.CTRL_B",
+        "BUS.CTRL",
+    ]
+    assert expand_bus_label("CYCLE", aliases) == ["CTRL_A", "CTRL_B", "CYCLE"]
 
 
 def test_expand_no_aliases_falls_through_for_unknown_name():

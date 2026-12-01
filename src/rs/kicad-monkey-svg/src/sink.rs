@@ -1,54 +1,28 @@
 use crate::{SvgError, SvgErrorKind};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct SvgSink {
     output: String,
-    max_bytes: usize,
-    max_elements: usize,
-    max_work: usize,
     elements: usize,
     work: usize,
-    ids: HashSet<String>,
+    /// Each nonempty id in document order, with the output offset just after
+    /// its value, where a repeat's suffix goes.
+    ids: Vec<(usize, String)>,
 }
 
 impl SvgSink {
-    pub(crate) fn new(max_bytes: usize, max_elements: usize, max_work: usize) -> Self {
+    /// KiCad writes plots of any size, so the sink has no ceilings (#612).
+    pub(crate) fn new() -> Self {
         Self {
             output: String::new(),
-            max_bytes,
-            max_elements,
-            max_work,
             elements: 0,
             work: 0,
-            ids: HashSet::new(),
+            ids: Vec::new(),
         }
     }
 
     pub(crate) fn raw(&mut self, value: &str) -> Result<(), SvgError> {
-        self.work = self.work.checked_add(value.len()).ok_or_else(|| {
-            SvgError::new(
-                SvgErrorKind::ArithmeticOverflow,
-                "SVG render work overflowed",
-            )
-        })?;
-        if self.work > self.max_work {
-            return Err(SvgError::new(
-                SvgErrorKind::ResourceLimit,
-                "SVG render work exceeds the configured limit",
-            ));
-        }
-        let length = self.output.len().checked_add(value.len()).ok_or_else(|| {
-            SvgError::new(
-                SvgErrorKind::ArithmeticOverflow,
-                "SVG byte count overflowed",
-            )
-        })?;
-        if length > self.max_bytes {
-            return Err(SvgError::new(
-                SvgErrorKind::ResourceLimit,
-                "SVG bytes exceed the configured limit",
-            ));
-        }
+        self.work += value.len();
         self.output.push_str(value);
         Ok(())
     }
@@ -85,37 +59,78 @@ impl SvgSink {
         self.raw("\"")
     }
 
+    /// A nonempty `id`. A repeat (a source that repeats a uuid) is written as
+    /// is and renamed by `finish`, never refused.
     pub(crate) fn id_attribute(&mut self, value: &str) -> Result<(), SvgError> {
         if value.is_empty() {
             return Ok(());
         }
-        if !self.ids.insert(value.to_owned()) {
-            return Err(SvgError::new(
-                SvgErrorKind::Serialization,
-                format!("duplicate nonempty SVG id {value}"),
-            ));
+        self.raw(" id=\"")?;
+        self.escaped(value)?;
+        self.ids.push((self.output.len(), value.to_owned()));
+        self.raw("\"")
+    }
+
+    /// The ids `finish` renames, one entry per later repeat, in document order.
+    pub(crate) fn repeated_ids(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.ids
+            .iter()
+            .filter(|(_, id)| !seen.insert(id.as_str()))
+            .map(|(_, id)| id.clone())
+            .collect()
+    }
+
+    /// Rename each later element that repeats an id `<id>-2`, `<id>-3`, ...
+    /// in document order, skipping a suffix another id in the document
+    /// already uses. Nothing the renderer writes refers to these ids.
+    fn suffix_repeated_ids(&mut self) {
+        let mut taken = self
+            .ids
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<HashSet<_>>();
+        if taken.len() == self.ids.len() {
+            return;
         }
-        self.attribute("id", value)
+        let mut seen = HashSet::new();
+        let mut last = HashMap::<&str, usize>::new();
+        let mut inserts = Vec::new();
+        for (at, id) in &self.ids {
+            if seen.insert(id.as_str()) {
+                continue;
+            }
+            let mut number = last.get(id.as_str()).copied().unwrap_or(1) + 1;
+            while taken.contains(&format!("{id}-{number}")) {
+                number += 1;
+            }
+            last.insert(id, number);
+            taken.insert(format!("{id}-{number}"));
+            inserts.push((*at, format!("-{number}")));
+        }
+        // One pass: the ids are in document order, so their offsets ascend.
+        let extra = inserts
+            .iter()
+            .map(|(_, suffix)| suffix.len())
+            .sum::<usize>();
+        let mut output = String::with_capacity(self.output.len() + extra);
+        let mut copied = 0;
+        for (at, suffix) in inserts {
+            output.push_str(&self.output[copied..at]);
+            output.push_str(&suffix);
+            copied = at;
+        }
+        output.push_str(&self.output[copied..]);
+        self.output = output;
     }
 
     pub(crate) fn element(&mut self) -> Result<(), SvgError> {
-        self.elements = self.elements.checked_add(1).ok_or_else(|| {
-            SvgError::new(
-                SvgErrorKind::ArithmeticOverflow,
-                "SVG element count overflowed",
-            )
-        })?;
-        if self.elements > self.max_elements {
-            Err(SvgError::new(
-                SvgErrorKind::ResourceLimit,
-                "SVG elements exceed the configured limit",
-            ))
-        } else {
-            Ok(())
-        }
+        self.elements += 1;
+        Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<(String, usize, usize), SvgError> {
+    pub(crate) fn finish(mut self) -> Result<(String, usize, usize), SvgError> {
+        self.suffix_repeated_ids();
         if self.output.is_empty() {
             Err(SvgError::new(
                 SvgErrorKind::Serialization,
@@ -146,19 +161,27 @@ mod tests {
     use super::SvgSink;
 
     #[test]
-    fn ids_are_nonempty_unique_and_xml_noncharacters_fail_closed() {
-        let mut sink = SvgSink::new(1024, 10, 1024);
-        sink.raw("<g").expect("group");
-        sink.id_attribute("").expect("empty id omitted");
-        sink.id_attribute("owned").expect("first id");
-        assert!(sink.id_attribute("owned").is_err());
+    fn repeated_ids_take_free_suffixes_and_xml_noncharacters_fail_closed() {
+        let mut sink = SvgSink::new();
+        for id in ["", "owned", "owned", "owned-2", "owned"] {
+            sink.raw("<g").expect("group");
+            sink.id_attribute(id).expect("an id is never refused");
+            sink.raw("/>").expect("group end");
+        }
+        assert_eq!(sink.repeated_ids(), ["owned", "owned"]);
         assert!(sink.escaped("\u{fffe}").is_err());
         assert!(sink.escaped("\u{ffff}").is_err());
+        let (output, _, _) = sink.finish().expect("finished output");
+        // The second element skips -2, which another element already uses.
+        assert_eq!(
+            output,
+            r#"<g/><g id="owned"/><g id="owned-3"/><g id="owned-2"/><g id="owned-4"/>"#
+        );
     }
 
     #[test]
     fn escaped_writes_utf8_spans_and_exact_xml_entities() {
-        let mut sink = SvgSink::new(1024, 10, 1024);
+        let mut sink = SvgSink::new();
         sink.escaped("café & <tag attr=\"x\">'ok'")
             .expect("escaped text");
         let (output, _, _) = sink.finish().expect("finished output");

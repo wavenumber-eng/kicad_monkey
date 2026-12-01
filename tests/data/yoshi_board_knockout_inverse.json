@@ -1,0 +1,95 @@
+{
+  "source_packet_sha256": "916b9b079e4ec5ec9f6bb4523d8a0c2fd2b6cb7215fd0f15c9901d7e44ffe432",
+  "source_owner_uuid": "53fe9523-8d82-45be-83b6-2c53550d9ca9",
+  "raw_text": "${PCB_MIXDOWN}",
+  "resolved_text": "A",
+  "angle": 0.0,
+  "size_y_nm": 1750000,
+  "thickness_nm": 200000,
+  "margin_nm": 194444,
+  "source_at_mm": [
+    137.34,
+    129.1775
+  ],
+  "polygons_nm": [
+    [
+      [
+        [
+          136270272,
+          130371944
+        ],
+        [
+          138417694,
+          130371944
+        ],
+        [
+          138417694,
+          128225484
+        ],
+        [
+          136270272,
+          128225484
+        ]
+      ],
+      [
+        [
+          136464716,
+          130177500
+        ],
+        [
+          136740491,
+          129486781
+        ],
+        [
+          137166441,
+          128419928
+        ],
+        [
+          137540652,
+          128419928
+        ],
+        [
+          138223250,
+          130177500
+        ],
+        [
+          137847864,
+          130177500
+        ],
+        [
+          137703180,
+          129780849
+        ],
+        [
+          137002737,
+          129780849
+        ],
+        [
+          136849719,
+          130177500
+        ]
+      ]
+    ],
+    [
+      [
+        [
+          137116219,
+          129486781
+        ],
+        [
+          137594400,
+          129486781
+        ],
+        [
+          137357714,
+          128830256
+        ]
+      ]
+    ]
+  ],
+  "public_source_path": "kicad/projects/yoshi_mainboard/input/11-10080__yoshi-mainboard__A.kicad_pcb",
+  "public_source_sha256": "0ac51320e2cfa4fe54954e32b85a8eba650d1d0fc372323eabef4f242331d2dc",
+  "source_family": "board gr_text knockout, ${PCB_MIXDOWN} resolved A",
+  "extraction_operation": "Original selected canonical board-text/source-render-cache acquisition; existing final board-space planar regions projected to source-space nm; no coordinate change",
+  "fixture_role": "Owning Source inverse numerical/topology control only; no canonical metadata fields"
+}

@@ -173,6 +173,23 @@ pub(super) fn is_footprint_profile_head(head: &str) -> bool {
     )
 }
 
+/// A pad's shape offset from its position, `(drill ... (offset x y))`. pcbnew
+/// reads it with or without a drill size: an SMD pad saved as
+/// `(drill (offset 1.7 0.85))` moves its copper, mask and paste by it
+/// (kicad-cli 10.0.5, JumperlessV5r7 TP18/TP28).
+pub(super) fn pad_offset_from_children(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<PcbPoint, Error> {
+    let Some(drill) = child(children, "drill") else {
+        return Ok(PcbPoint { x: 0.0, y: 0.0 });
+    };
+    let drill_children = direct_children(source, drill, 4, limits)?;
+    let [x, y] = optional_pair(source, &drill_children, "offset", [0.0, 0.0])?;
+    Ok(PcbPoint { x, y })
+}
+
 pub(super) fn pad_drill_from_children(
     source: &str,
     children: &[FormSpan],

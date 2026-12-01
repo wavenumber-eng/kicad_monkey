@@ -1,33 +1,12 @@
 //! Bounded KiCad outline-font text-box line breaking.
 
 use crate::text_block_layout::{
-    AggregateWork, LineBuildInputs, TextBlockLayoutLimits, TextBlockLayoutRequest, build_line,
-    shaping_metadata_bytes, validate_request,
+    AggregateWork, LineBuildInputs, TextBlockLayoutRequest, build_line, shaping_metadata_bytes,
+    validate_request,
 };
 use crate::text_contours::HintedTextContourSession;
 use crate::{TextContourError, TextContourErrorKind};
 use std::ops::Range;
-
-/// Independent ceilings for KiCad outline-font text-box line breaking.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextLinebreakLimits {
-    /// Shared shaping, outline, markup, and work ceilings for measuring words.
-    pub layout: TextBlockLayoutLimits,
-    /// Maximum word/space tokens retained while breaking one request.
-    pub max_tokens: usize,
-    /// Maximum UTF-8 bytes retained in the line-broken result.
-    pub max_output_bytes: usize,
-}
-
-impl Default for TextLinebreakLimits {
-    fn default() -> Self {
-        Self {
-            layout: TextBlockLayoutLimits::default(),
-            max_tokens: 2 * 1024 * 1024,
-            max_output_bytes: 16 * 1024 * 1024,
-        }
-    }
-}
 
 /// Insert KiCad-compatible outline-font text-box line breaks with one bounded
 /// hinted face session. Markup groups remain atomic words, normal text keeps
@@ -37,40 +16,30 @@ pub fn linebreak_text_block_hinted_a0(
     font_bytes: &[u8],
     request: TextBlockLayoutRequest<'_>,
     column_width: f64,
-    limits: TextLinebreakLimits,
 ) -> Result<String, TextContourError> {
-    validate_request(request, limits.layout)?;
+    validate_request(request)?;
     if !column_width.is_finite() {
         return Err(invalid("$.column_width", "column width must be finite"));
     }
     if column_width <= 0.0 || request.shaping.text.is_empty() {
-        return bounded_linebreak_output(request.shaping.text.to_owned(), limits);
+        return bounded_linebreak_output(request.shaping.text.to_owned());
     }
     if !request.shaping.text.contains(' ') {
-        return bounded_linebreak_output(request.shaping.text.to_owned(), limits);
+        return bounded_linebreak_output(request.shaping.text.to_owned());
     }
 
-    let session =
-        HintedTextContourSession::new(font_bytes, request.shaping, limits.layout.contours)?;
+    let session = HintedTextContourSession::new(font_bytes, request.shaping)?;
     let run_metadata_bytes = shaping_metadata_bytes(request.shaping)?;
     let inputs = LineBuildInputs {
         session: &session,
         request,
-        limits: limits.layout,
         run_metadata_bytes,
     };
     let mut state = LinebreakWork {
         markup_budget: 0,
         layout: AggregateWork::default(),
         token_count: 0,
-        output: String::with_capacity(
-            request
-                .shaping
-                .text
-                .len()
-                .min(limits.max_output_bytes)
-                .min(4096),
-        ),
+        output: String::with_capacity(request.shaping.text.len().min(4096)),
     };
 
     for line_span in request.shaping.text.split_inclusive('\n') {
@@ -84,11 +53,10 @@ pub fn linebreak_text_block_hinted_a0(
             has_newline,
             &inputs,
             column_width,
-            limits,
             &mut state,
         )?;
     }
-    bounded_linebreak_output(state.output, limits)
+    bounded_linebreak_output(state.output)
 }
 
 struct LinebreakWork {
@@ -104,10 +72,9 @@ fn linebreak_one_line(
     has_newline: bool,
     inputs: &LineBuildInputs<'_>,
     column_width: f64,
-    limits: TextLinebreakLimits,
     state: &mut LinebreakWork,
 ) -> Result<(), TextContourError> {
-    let tokens = linebreak_tokens(source, line, &mut state.token_count, limits.max_tokens)?;
+    let tokens = linebreak_tokens(source, line, &mut state.token_count)?;
     let space_span = tokens
         .iter()
         .flat_map(|token| token.parts.iter())
@@ -129,7 +96,7 @@ fn linebreak_one_line(
         let overflow =
             line_width + pending_width + word_width > column_width - inputs.request.stroke_width;
         if overflow && pending_spaces > 0 {
-            push_linebreak_text(&mut state.output, "\n", limits.max_output_bytes)?;
+            push_linebreak_text(&mut state.output, "\n")?;
             line_width = 0.0;
             pending_spaces = 0;
             bury_mode = true;
@@ -144,17 +111,17 @@ fn linebreak_one_line(
             bury_mode = false;
         } else {
             for _ in 0..pending_spaces {
-                push_linebreak_text(&mut state.output, " ", limits.max_output_bytes)?;
+                push_linebreak_text(&mut state.output, " ")?;
             }
             line_width += pending_spaces as f64 * space_width;
         }
         let trailing_space = token.ends_with_space(source);
-        append_linebreak_token(source, &token, trailing_space, limits, state)?;
+        append_linebreak_token(source, &token, trailing_space, state)?;
         pending_spaces = usize::from(trailing_space);
         line_width += word_width;
     }
     if has_newline {
-        push_linebreak_text(&mut state.output, "\n", limits.max_output_bytes)?;
+        push_linebreak_text(&mut state.output, "\n")?;
     }
     Ok(())
 }
@@ -181,7 +148,6 @@ fn append_linebreak_token(
     source: &str,
     token: &LinebreakToken,
     trailing_space: bool,
-    limits: TextLinebreakLimits,
     state: &mut LinebreakWork,
 ) -> Result<(), TextContourError> {
     for part in &token.parts {
@@ -191,7 +157,7 @@ fn append_linebreak_token(
         } else {
             value
         };
-        push_linebreak_text(&mut state.output, value, limits.max_output_bytes)?;
+        push_linebreak_text(&mut state.output, value)?;
     }
     Ok(())
 }
@@ -217,17 +183,13 @@ fn linebreak_tokens(
     source: &str,
     line: Range<usize>,
     token_count: &mut usize,
-    max_tokens: usize,
 ) -> Result<Vec<LinebreakToken>, TextContourError> {
     let mut tokens: Vec<LinebreakToken> = Vec::new();
     let bytes = source.as_bytes();
     let mut index = line.start;
     while index < line.end {
         let part = next_linebreak_part(bytes, line.end, &mut index);
-        *token_count = token_count
-            .checked_add(1)
-            .filter(|count| *count <= max_tokens)
-            .ok_or_else(|| resource("$.tokens", "linebreak token limit exceeded"))?;
+        *token_count += 1;
         let joins_previous = tokens
             .last()
             .is_some_and(|token| !token.ends_with_space(source));
@@ -300,27 +262,16 @@ fn measure_line_span(
     Ok(build_line(inputs, span, markup_budget, work)?.width)
 }
 
-fn push_linebreak_text(
-    output: &mut String,
-    value: &str,
-    max_output_bytes: usize,
-) -> Result<(), TextContourError> {
+fn push_linebreak_text(output: &mut String, value: &str) -> Result<(), TextContourError> {
     output
         .len()
         .checked_add(value.len())
-        .filter(|length| *length <= max_output_bytes)
         .ok_or_else(|| resource("$.output", "linebreak output byte limit exceeded"))?;
     output.push_str(value);
     Ok(())
 }
 
-fn bounded_linebreak_output(
-    output: String,
-    limits: TextLinebreakLimits,
-) -> Result<String, TextContourError> {
-    if output.len() > limits.max_output_bytes {
-        return Err(resource("$.output", "linebreak output byte limit exceeded"));
-    }
+fn bounded_linebreak_output(output: String) -> Result<String, TextContourError> {
     Ok(output)
 }
 

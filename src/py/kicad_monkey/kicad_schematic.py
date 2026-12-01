@@ -6,7 +6,7 @@ Top-level parser for .kicad_sch schematic files.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, TYPE_CHECKING, cast
 
@@ -17,7 +17,8 @@ from .kicad_defaults import (
     KICAD_SCHEMATIC_GENERATOR,
 )
 from .kicad_sexpr import parse_sexp, build_sexp, format_sexp, QuotedString
-from .kicad_base import find_element, find_all_elements, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import unquote_string
 from .kicad_model import EmbeddedFile
 
 if TYPE_CHECKING:
@@ -28,69 +29,79 @@ if TYPE_CHECKING:
 
 @dataclass
 class SheetInstancePath:
-    """Sheet instance path data (for hierarchical designs).
-
-    S-expression format (inside sheet_instances):
-        (path "/UUID"
-            (page "1")
-        )
-    """
+    """Sheet instance path data (for hierarchical designs)."""
     path: str = ""
     page: str = ""
+    _has_empty_page: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SheetInstancePath':
         """Parse from (path "/UUID" (page "1"))."""
         path = unquote_string(sexp[1]) if len(sexp) > 1 else ""
-        page = unquote_string(get_value(sexp, 'page', ''))
-        return cls(path=path, page=page)
+        reader = SexpReader(sexp, start_index=2)
+        page_raw = reader.take_value('page')
+        page = unquote_string(page_raw) if page_raw is not None else ""
+        has_empty_page = page_raw is not None and page == ""
+        return cls(
+            path=path, page=page,
+            _has_empty_page=has_empty_page,
+            _unknown_sexp=reader.remaining(),
+        )
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
         result = ['path', QuotedString(self.path)]
-        if self.page:
+        if self.page or self._has_empty_page:
             result.append(['page', QuotedString(self.page)])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SymbolInstancePath:
-    """Symbol instance path data (for hierarchical designs).
-
-    S-expression format (inside symbol_instances):
-        (path "/UUID/UUID"
-            (reference "R1")
-            (unit 1)
-            (value "10k")
-            (footprint "...")
-        )
-    """
+    """Symbol instance path data (for hierarchical designs)."""
     path: str = ""
     reference: str = ""
     unit: int = 1
     value: str = ""
     footprint: str = ""
+    _has_empty_reference: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_value: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_footprint: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymbolInstancePath':
         """Parse from (path "/UUID" (reference "R1") ...)."""
         path = unquote_string(sexp[1]) if len(sexp) > 1 else ""
-        reference = unquote_string(get_value(sexp, 'reference', ''))
-        unit = int(get_value(sexp, 'unit', 1))
-        value = unquote_string(get_value(sexp, 'value', ''))
-        footprint = unquote_string(get_value(sexp, 'footprint', ''))
-        return cls(path=path, reference=reference, unit=unit, value=value, footprint=footprint)
+        reader = SexpReader(sexp, start_index=2)
+        ref_raw = reader.take_value('reference')
+        reference = unquote_string(ref_raw) if ref_raw is not None else ""
+        unit = int(reader.take_value('unit', 1))
+        val_raw = reader.take_value('value')
+        value = unquote_string(val_raw) if val_raw is not None else ""
+        fp_raw = reader.take_value('footprint')
+        footprint = unquote_string(fp_raw) if fp_raw is not None else ""
+        return cls(
+            path=path, reference=reference, unit=unit, value=value, footprint=footprint,
+            _has_empty_reference=ref_raw is not None and reference == "",
+            _has_empty_value=val_raw is not None and value == "",
+            _has_empty_footprint=fp_raw is not None and footprint == "",
+            _unknown_sexp=reader.remaining(),
+        )
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
         result = ['path', QuotedString(self.path)]
-        if self.reference:
+        if self.reference or self._has_empty_reference:
             result.append(['reference', QuotedString(self.reference)])
         result.append(['unit', self.unit])
-        if self.value:
+        if self.value or self._has_empty_value:
             result.append(['value', QuotedString(self.value)])
-        if self.footprint:
+        if self.footprint or self._has_empty_footprint:
             result.append(['footprint', QuotedString(self.footprint)])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -171,6 +182,21 @@ def _append_schematic_lib_symbols(result: list, lib_symbols: Iterable[Any]) -> N
     lib_syms = ['lib_symbols']
     _append_serialized_items(lib_syms, lib_symbols)
     result.append(lib_syms)
+
+
+
+
+def empty_page(path: Path, code: str = "", message: str = "") -> "KiCadSchematic":
+    """The empty A4 page KiCad shows for a sheet whose content is left out."""
+    page = KiCadSchematic()
+    try:
+        page.source_path = Path(path).resolve()
+    except (OSError, ValueError):
+        page.source_path = Path(path)
+    page.placeholder = True
+    page.placeholder_code = code
+    page.placeholder_message = message
+    return page
 
 
 @public_api
@@ -260,12 +286,34 @@ class KiCadSchematic:
         # file — they share a single cached entry.
         self.source_path: Optional[Path] = None
         self.sub_schematics: Dict[str, "KiCadSchematic"] = {}
+        # What loading repaired instead of stopping: repeated UUIDs made
+        # unique, and sheets whose page is empty because their file is
+        # missing, unreadable or repeats an ancestor. See kicad_diagnostics.
+        self.load_diagnostics: list = []
+        # True for the empty page that stands in for such a sheet, with the
+        # diagnostic code and message its sheets are reported with.
+        self.placeholder: bool = False
+        self.placeholder_code: str = ""
+        self.placeholder_message: str = ""
+        # Sheet indices KiCad removes because they repeat an ancestor
+        # (eeschema/sch_sheet_path.cpp:1116-1144); not drawn and no page.
+        self.removed_sheets: set[int] = set()
 
         # KiCad 9 features
         self.embedded_fonts: bool = False
         # Embedded files (worksheet/drawing sheet, fonts, models, …), keyed by
         # ``kicad-embed://<name>`` references elsewhere in the project.
         self.embedded_files: list[EmbeddedFile] = []
+
+        # Round-trip preservation for unknown / future-version S-expression nodes
+        self.unknown_elements: List[Any] = []
+        self._lib_symbols_unknown: List[Any] = []
+        self._has_sheet_instances: bool = False
+        self._sheet_instances_unknown: List[Any] = []
+        self._has_symbol_instances: bool = False
+        self._symbol_instances_unknown: List[Any] = []
+        self._has_embedded_files: bool = False
+        self._embedded_files_unknown: List[Any] = []
 
         self._raw_sexp = None
 
@@ -284,15 +332,37 @@ class KiCadSchematic:
         pathological hierarchies. ``_cache`` allows the same schematic file to
         be instantiated under multiple parent sheets.
         """
+        from .kicad_diagnostics import KiCadDiagnostic, effective_uuid_text
+
         try:
             resolved_path = path.resolve()
         except (OSError, ValueError):
             resolved_path = path
         text = path.read_text(encoding='utf-8')
-        parsed = self.from_text(text)
+        # KiCad makes a UUID repeated within one file unique while loading.
+        text, repeats = effective_uuid_text(text)
+        sexp = parse_sexp(text)
+        if not sexp or sexp[0] != "kicad_sch":
+            # KiCad reads a schematic file only when it opens with
+            # ``(kicad_sch`` (eeschema/sch_io/kicad_sexpr/
+            # sch_io_kicad_sexpr_parser.cpp:3214-3218); the caller gives the
+            # page an empty sheet, as KiCad does.
+            raise ValueError("file does not open with (kicad_sch")
+        parsed = self.from_sexp(sexp)
         # Copy all fields from the parsed instance
         self.__dict__.update(parsed.__dict__)
         self.source_path = resolved_path
+        self.load_diagnostics = [
+            KiCadDiagnostic.of(
+                "uuid_repeated",
+                source_path=str(resolved_path),
+                object_kind=repeat.owner,
+                object_uuid=repeat.original,
+                message=f"repeated UUID {repeat.original} is read as {repeat.replacement}",
+            )
+            for repeat in repeats
+        ]
+        self.placeholder = False
         # sub_schematics is an instance attribute on self by now (the
         # update above replaced it with parsed's empty dict); ensure
         # we have a fresh dict before recursing.
@@ -315,11 +385,28 @@ class KiCadSchematic:
     ) -> None:
         """Walk ``self.sheets`` and load each ``Sheetfile`` reference.
 
-        Missing files and cycles are skipped silently — KiCad itself
-        tolerates dangling sheet references at parse time. Errors during
-        sub-sheet parsing surface as a warning so the caller still gets
-        a usable parent schematic.
+        As KiCad loads them, a sheet whose file is missing or cannot be
+        parsed keeps its sheet symbol and gets an empty page, with an error
+        diagnostic on the sheet in ``load_diagnostics``
+        (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:264-296). A sheet
+        that repeats one of its direct ancestors gets no page and is removed
+        from this page, with an info diagnostic
+        (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:217-237;
+        eeschema/sch_sheet_path.cpp:1116-1144).
         """
+        from .kicad_diagnostics import KiCadDiagnostic
+
+        def report(sheet, code: str, message: str) -> None:
+            self.load_diagnostics.append(
+                KiCadDiagnostic.of(
+                    code,
+                    source_path=str(self.source_path),
+                    object_kind="sheet",
+                    object_uuid=str(getattr(sheet, "uuid", "") or "") or None,
+                    message=message,
+                )
+            )
+
         if self.source_path is None:
             return
         if _seen is None:
@@ -328,33 +415,75 @@ class KiCadSchematic:
             _cache = {}
         _cache.setdefault(self.source_path, self)
         base_dir = self.source_path.parent
-        for sheet in self.sheets:
+        for sheet_index, sheet in enumerate(self.sheets):
             sf = sheet.sheet_file
-            if not sf or sf in self.sub_schematics:
+            if not sf:
+                continue
+            if sf in self.sub_schematics:
+                shared = self.sub_schematics[sf]
+                if shared.placeholder and shared.placeholder_code:
+                    # Each sheet that uses the same missing file is reported.
+                    report(sheet, shared.placeholder_code, shared.placeholder_message)
                 continue
             try:
-                child_path = (base_dir / sf).resolve()
+                child_path = (base_dir / sf.replace("\\", "/")).resolve()
             except (OSError, ValueError):
-                continue
-            if not child_path.exists():
+                child_path = base_dir / sf
+            if not child_path.is_file():
+                message = f"sheet file {sf!r} is missing; its page is empty"
+                report(sheet, "sheet_file_missing", message)
+                self.sub_schematics[sf] = empty_page(child_path, "sheet_file_missing", message)
                 continue
             if child_path in _seen:
+                report(
+                    sheet,
+                    "sheet_recursion",
+                    f"sheet file {sf!r} already appears as a direct ancestor; "
+                    "KiCad leaves the sheet out",
+                )
+                self.removed_sheets.add(sheet_index)
                 continue
             child = _cache.get(child_path)
             if child is not None:
+                if child.placeholder and child.placeholder_code:
+                    report(sheet, child.placeholder_code, child.placeholder_message)
                 self.sub_schematics[sf] = child
                 continue
             child = KiCadSchematic()
             _cache[child_path] = child
             try:
                 child._load_from_file(child_path, _seen=_seen, _cache=_cache)
-            except Exception:  # pragma: no cover — defensive
-                # Don't let a malformed sub-sheet break parent load;
-                # callers that need strict loading can re-parse the
-                # child explicitly and surface the error themselves.
-                _cache.pop(child_path, None)
-                continue
+            except Exception as error:  # noqa: BLE001 - an unreadable sheet is an empty page
+                reason = f"sheet file {sf!r} could not be read ({error}); its page is empty"
+                report(sheet, "sheet_file_unreadable", reason)
+                child = empty_page(child_path, "sheet_file_unreadable", reason)
+                _cache[child_path] = child
             self.sub_schematics[sf] = child
+
+    @classmethod
+    @public_api
+    def load_page(cls, path: Path | str) -> 'KiCadSchematic':
+        """Load a root schematic and its sheets without ever stopping.
+
+        A root file that cannot be read or parsed gives an empty page with a
+        ``sheet_file_unreadable`` error in ``load_diagnostics``, the twin of
+        the Rust index.
+        """
+        from .kicad_diagnostics import KiCadDiagnostic
+
+        try:
+            return cls(Path(path))
+        except Exception as error:  # noqa: BLE001 - never stop the project
+            page = empty_page(Path(path))
+            page.load_diagnostics = [
+                KiCadDiagnostic.of(
+                    "sheet_file_unreadable",
+                    source_path=str(page.source_path),
+                    object_kind="schematic",
+                    message=f"root schematic could not be read ({error}); its page is empty",
+                )
+            ]
+            return page
 
     @classmethod
     @public_api
@@ -387,96 +516,108 @@ class KiCadSchematic:
         from .kicad_sch_rule_area import SchRuleArea
         from .kicad_sch_table import SchTable
 
-        version = int(get_value(sexp, 'version', KICAD_SCHEMATIC_FILE_VERSION))
-        generator = unquote_string(get_value(sexp, 'generator', KICAD_SCHEMATIC_GENERATOR))
-        generator_version = unquote_string(get_value(sexp, 'generator_version', KICAD_GENERATOR_VERSION))
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        reader = SexpReader(sexp, start_index=1)
+        version = int(reader.take_value('version', KICAD_SCHEMATIC_FILE_VERSION))
+        generator = unquote_string(reader.take_value('generator', KICAD_SCHEMATIC_GENERATOR))
+        generator_version = unquote_string(reader.take_value('generator_version', KICAD_GENERATOR_VERSION))
+        uuid = unquote_string(reader.take_value('uuid', ''))
 
         # Paper size
-        paper_elem = find_element(sexp, 'paper')
+        paper_elem = reader.take_last('paper')
         paper = PaperSize.from_sexp(paper_elem) if paper_elem else PaperSize()
 
         # Title block
-        title_block_elem = find_element(sexp, 'title_block')
+        title_block_elem = reader.take_last('title_block')
         title_block = TitleBlock.from_sexp(title_block_elem) if title_block_elem else None
 
         # lib_symbols section
         lib_symbols = []
-        lib_symbols_elem = find_element(sexp, 'lib_symbols')
+        lib_symbols_unknown: List[Any] = []
+        lib_symbols_elem = reader.take_last('lib_symbols')
         if lib_symbols_elem:
-            for sym_elem in find_all_elements(lib_symbols_elem, 'symbol'):
+            lsr = SexpReader(lib_symbols_elem, start_index=1)
+            for sym_elem in lsr.take_all('symbol'):
                 lib_symbols.append(LibSymbol.from_sexp(sym_elem))
+            lib_symbols_unknown = lsr.remaining()
 
         # Placed symbols
-        symbols = [SchSymbol.from_sexp(e) for e in find_all_elements(sexp, 'symbol')]
+        symbols = [SchSymbol.from_sexp(e) for e in reader.take_all('symbol')]
 
         # Wires and connectivity
-        wires = [SchWire.from_sexp(e) for e in find_all_elements(sexp, 'wire')]
-        buses = [SchBus.from_sexp(e) for e in find_all_elements(sexp, 'bus')]
-        bus_entries = [SchBusEntry.from_sexp(e) for e in find_all_elements(sexp, 'bus_entry')]
-        bus_aliases = [SchBusAlias.from_sexp(e) for e in find_all_elements(sexp, 'bus_alias')]
-        junctions = [SchJunction.from_sexp(e) for e in find_all_elements(sexp, 'junction')]
-        no_connects = [SchNoConnect.from_sexp(e) for e in find_all_elements(sexp, 'no_connect')]
+        wires = [SchWire.from_sexp(e) for e in reader.take_all('wire')]
+        buses = [SchBus.from_sexp(e) for e in reader.take_all('bus')]
+        bus_entries = [SchBusEntry.from_sexp(e) for e in reader.take_all('bus_entry')]
+        bus_aliases = [SchBusAlias.from_sexp(e) for e in reader.take_all('bus_alias')]
+        junctions = [SchJunction.from_sexp(e) for e in reader.take_all('junction')]
+        no_connects = [SchNoConnect.from_sexp(e) for e in reader.take_all('no_connect')]
 
         # Labels
-        labels = [SchLabel.from_sexp(e) for e in find_all_elements(sexp, 'label')]
-        global_labels = [SchGlobalLabel.from_sexp(e) for e in find_all_elements(sexp, 'global_label')]
-        hierarchical_labels = [SchHierarchicalLabel.from_sexp(e) for e in find_all_elements(sexp, 'hierarchical_label')]
-        netclass_flags = [SchNetclassFlag.from_sexp(e) for e in find_all_elements(sexp, 'netclass_flag')]
+        labels = [SchLabel.from_sexp(e) for e in reader.take_all('label')]
+        global_labels = [SchGlobalLabel.from_sexp(e) for e in reader.take_all('global_label')]
+        hierarchical_labels = [SchHierarchicalLabel.from_sexp(e) for e in reader.take_all('hierarchical_label')]
+        netclass_flags = [SchNetclassFlag.from_sexp(e) for e in reader.take_all('netclass_flag')]
 
-        # Top-level text annotations (SCH_TEXT_T, distinct from SCH_TEXTBOX_T
-        # `text_box` and from labels). saveText in
-        # eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:1431.
-        texts = [SchText.from_sexp(e) for e in find_all_elements(sexp, 'text')]
-        text_boxes = [SchTextBox.from_sexp(e) for e in find_all_elements(sexp, 'text_box')]
+        # Top-level text annotations
+        texts = [SchText.from_sexp(e) for e in reader.take_all('text')]
+        text_boxes = [SchTextBox.from_sexp(e) for e in reader.take_all('text_box')]
 
-        # Top-level graphic shapes drawn on the notes layer (saveShape in
-        # eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:1332).
-        polylines = [SchPolyline.from_sexp(e) for e in find_all_elements(sexp, 'polyline')]
-        rectangles = [SchRectangle.from_sexp(e) for e in find_all_elements(sexp, 'rectangle')]
-        arcs = [SchArc.from_sexp(e) for e in find_all_elements(sexp, 'arc')]
-        circles = [SchCircle.from_sexp(e) for e in find_all_elements(sexp, 'circle')]
-        beziers = [SchBezier.from_sexp(e) for e in find_all_elements(sexp, 'bezier')]
+        # Top-level graphic shapes
+        polylines = [SchPolyline.from_sexp(e) for e in reader.take_all('polyline')]
+        rectangles = [SchRectangle.from_sexp(e) for e in reader.take_all('rectangle')]
+        arcs = [SchArc.from_sexp(e) for e in reader.take_all('arc')]
+        circles = [SchCircle.from_sexp(e) for e in reader.take_all('circle')]
+        beziers = [SchBezier.from_sexp(e) for e in reader.take_all('bezier')]
 
-        # Top-level grouping annotations (saveGroup,
-        # eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:1656).
-        groups = [SchGroup.from_sexp(e) for e in find_all_elements(sexp, 'group')]
+        # Top-level grouping annotations
+        groups = [SchGroup.from_sexp(e) for e in reader.take_all('group')]
 
-        # Embedded bitmap images (saveBitmap, sch_io_kicad_sexpr.cpp:1035).
-        images = [SchImage.from_sexp(e) for e in find_all_elements(sexp, 'image')]
+        # Embedded bitmap images
+        images = [SchImage.from_sexp(e) for e in reader.take_all('image')]
 
-        # Rule areas (saveRuleArea, sch_io_kicad_sexpr.cpp:1373).
-        rule_areas = [SchRuleArea.from_sexp(e) for e in find_all_elements(sexp, 'rule_area')]
+        # Rule areas
+        rule_areas = [SchRuleArea.from_sexp(e) for e in reader.take_all('rule_area')]
 
-        # Tables (saveTable, sch_io_kicad_sexpr.cpp:1549).
-        tables = [SchTable.from_sexp(e) for e in find_all_elements(sexp, 'table')]
+        # Tables
+        tables = [SchTable.from_sexp(e) for e in reader.take_all('table')]
 
         # Sheets
-        sheets = [SchSheet.from_sexp(e) for e in find_all_elements(sexp, 'sheet')]
+        sheets = [SchSheet.from_sexp(e) for e in reader.take_all('sheet')]
 
         # Instance sections
         sheet_instances = []
-        si_elem = find_element(sexp, 'sheet_instances')
+        sheet_instances_unknown: List[Any] = []
+        si_elem = reader.take_last('sheet_instances')
+        has_sheet_instances = si_elem is not None
         if si_elem:
-            for path_elem in find_all_elements(si_elem, 'path'):
+            sir = SexpReader(si_elem, start_index=1)
+            for path_elem in sir.take_all('path'):
                 sheet_instances.append(SheetInstancePath.from_sexp(path_elem))
+            sheet_instances_unknown = sir.remaining()
 
         symbol_instances = []
-        symi_elem = find_element(sexp, 'symbol_instances')
+        symbol_instances_unknown: List[Any] = []
+        symi_elem = reader.take_last('symbol_instances')
+        has_symbol_instances = symi_elem is not None
         if symi_elem:
-            for path_elem in find_all_elements(symi_elem, 'path'):
+            symir = SexpReader(symi_elem, start_index=1)
+            for path_elem in symir.take_all('path'):
                 symbol_instances.append(SymbolInstancePath.from_sexp(path_elem))
+            symbol_instances_unknown = symir.remaining()
 
         # Embedded fonts flag
-        embedded_fonts_val = get_value(sexp, 'embedded_fonts', 'no')
+        embedded_fonts_val = reader.take_value('embedded_fonts', 'no')
         embedded_fonts = embedded_fonts_val == 'yes'
 
-        # Embedded files (worksheet, fonts, models, …)
+        # Embedded files
         embedded_files: list[EmbeddedFile] = []
-        ef_elem = find_element(sexp, 'embedded_files')
+        embedded_files_unknown: List[Any] = []
+        ef_elem = reader.take_last('embedded_files')
+        has_embedded_files = ef_elem is not None
         if ef_elem:
-            for file_elem in find_all_elements(ef_elem, 'file'):
+            efr = SexpReader(ef_elem, start_index=1)
+            for file_elem in efr.take_all('file'):
                 embedded_files.append(EmbeddedFile.from_sexp(file_elem))
+            embedded_files_unknown = efr.remaining()
 
         sch = cls()
         sch.version = version
@@ -513,6 +654,14 @@ class KiCadSchematic:
         sch.symbol_instances = symbol_instances
         sch.embedded_fonts = embedded_fonts
         sch.embedded_files = embedded_files
+        sch.unknown_elements = reader.remaining()
+        sch._lib_symbols_unknown = lib_symbols_unknown
+        sch._has_sheet_instances = has_sheet_instances
+        sch._sheet_instances_unknown = sheet_instances_unknown
+        sch._has_symbol_instances = has_symbol_instances
+        sch._symbol_instances_unknown = symbol_instances_unknown
+        sch._has_embedded_files = has_embedded_files
+        sch._embedded_files_unknown = embedded_files_unknown
         sch._raw_sexp = sexp
         return sch
 
@@ -581,9 +730,10 @@ class KiCadSchematic:
             result.append(self.title_block.to_sexp())
 
         # lib_symbols — KiCad always emits this block, even when empty.
-        # See ``CADSTAR_SCH_ARCHIVE_LOADER`` / ``SCH_IO_KICAD_SEXPR_PARSER``: the
-        # block is mandatory on round-trip; dropping it is data-loss.
-        _append_schematic_lib_symbols(result, self.lib_symbols)
+        lib_syms = ['lib_symbols']
+        _append_serialized_items(lib_syms, self.lib_symbols)
+        append_unclaimed(lib_syms, self._lib_symbols_unknown)
+        result.append(lib_syms)
 
         # Bus aliases
         _append_serialized_items(result, self.bus_aliases)
@@ -633,26 +783,28 @@ class KiCadSchematic:
         _append_serialized_items(result, self.symbols)
 
         # Instance sections
-        _append_serialized_group_if_present(
-            result,
-            'sheet_instances',
-            self.sheet_instances,
-        )
-        _append_serialized_group_if_present(
-            result,
-            'symbol_instances',
-            self.symbol_instances,
-        )
+        if self.sheet_instances or self._has_sheet_instances or self._sheet_instances_unknown:
+            si_block: list[Any] = ['sheet_instances']
+            _append_serialized_items(si_block, self.sheet_instances)
+            append_unclaimed(si_block, self._sheet_instances_unknown)
+            result.append(si_block)
+        if self.symbol_instances or self._has_symbol_instances or self._symbol_instances_unknown:
+            symi_block: list[Any] = ['symbol_instances']
+            _append_serialized_items(symi_block, self.symbol_instances)
+            append_unclaimed(symi_block, self._symbol_instances_unknown)
+            result.append(symi_block)
 
         # Embedded fonts
         result.append(['embedded_fonts', 'yes' if self.embedded_fonts else 'no'])
 
         # Embedded files (worksheet/fonts/models) — KiCad emits these after fonts.
-        if self.embedded_files:
+        if self.embedded_files or self._has_embedded_files or self._embedded_files_unknown:
             block: list[Any] = ['embedded_files']
             block.extend(ef.to_sexp() for ef in self.embedded_files)
+            append_unclaimed(block, self._embedded_files_unknown)
             result.append(block)
 
+        append_unclaimed(result, self.unknown_elements)
         return result
 
     # Convenience methods

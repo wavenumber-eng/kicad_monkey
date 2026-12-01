@@ -17,7 +17,6 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -26,7 +25,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from svg.svg_diff_helpers import compare_svg_bounds, create_overlay_diff
 
 
@@ -479,16 +478,14 @@ def _run_kicad_cli_export(
         cmd[4:4] = ["--theme", theme_name]
     if default_font:
         cmd[4:4] = ["--default-font", default_font]
-    env = os.environ.copy()
-    if config_home is not None:
-        env["KICAD_CONFIG_HOME"] = str(config_home)
-    result = subprocess.run(
+    # A staged scratch config (the theme only), else a fresh empty one: never the real one.
+    result = run_kicad_cli(
         cmd,
+        config_home=config_home,
         capture_output=True,
         text=True,
         timeout=timeout_s,
         check=False,
-        env=env,
     )
     combined_output = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
@@ -1821,7 +1818,7 @@ def main() -> int:
         "--kicad-root",
         type=Path,
         default=None,
-        help="KiCad corpus root. Defaults to the resolved KM_CORPUS archive.",
+        help="KiCad corpus root. Defaults to WN_TEST_CORPUS/kicad.",
     )
     parser.add_argument(
         "--output",

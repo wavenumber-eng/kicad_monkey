@@ -1,0 +1,28 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "toon",
+  "case": "projection",
+  "origin": "converted_synthetic_board",
+  "root_project": "projection_test.kicad_pro",
+  "purpose": "Toon visibility of imported connector STEP bodies that cross the board, through apertures and the board surface, top and bottom; its folder also holds the shared Toon visibility and B0 geometry vectors.",
+  "construction": "fixture.json",
+  "notes": [
+    "input/projection_test.kicad_pro is KiCad 10.0.8's new-project template (share/kicad/template/kicad.kicad_pro) with its meta.filename set.",
+    "input/projection_test.kicad_sch is blank: what kicad-cli 10.0.8 `sch upgrade --force` saves from a header-only schematic."
+  ],
+  "files": [
+    {
+      "path": "input/projection_test.kicad_pcb",
+      "sha256": "214bb94324e4923f363579b7593368ce743ce4acd30b0b162b865827d559f37b"
+    },
+    {
+      "path": "input/projection_test.kicad_pro",
+      "sha256": "0d18ab0044a65ea34252ac85d98995e0f07240a5146b8f424d8d1f1896cce0f4"
+    },
+    {
+      "path": "input/projection_test.kicad_sch",
+      "sha256": "9aa15b5a0bd89fcab525db83e8c9b6e8291615f6eb6fc552027e08679e41a829"
+    }
+  ],
+  "references": {}
+}

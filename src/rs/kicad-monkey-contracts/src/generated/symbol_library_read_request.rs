@@ -35,44 +35,10 @@ pub mod error {
 ///  "description": "Controls a typed symbol-library summary read; source bytes are out of band.",
 ///  "type": "object",
 ///  "required": [
-///    "max_depth",
-///    "max_metadata_forms",
-///    "max_pins",
-///    "max_source_bytes",
-///    "max_subsymbols",
-///    "max_symbols",
 ///    "type",
 ///    "version"
 ///  ],
 ///  "properties": {
-///    "max_depth": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_metadata_forms": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_pins": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_source_bytes": {
-///      "type": "string"
-///    },
-///    "max_subsymbols": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_symbols": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
 ///    "type": {
 ///      "type": "string",
 ///      "const": "kicad_monkey.symbol_library_read.request"
@@ -89,12 +55,6 @@ pub mod error {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SymbolLibraryReadRequestA0 {
-    pub max_depth: u32,
-    pub max_metadata_forms: u32,
-    pub max_pins: u32,
-    pub max_source_bytes: ::std::string::String,
-    pub max_subsymbols: u32,
-    pub max_symbols: u32,
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
     pub version: ::std::string::String,

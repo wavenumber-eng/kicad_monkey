@@ -134,6 +134,45 @@ def test_compute_drift_each_state_kind_excluded_from_geometric(state_kind):
     assert rep.recorder_geometric_ops == 0
 
 
+@pytest.mark.parametrize(
+    "metadata_kind",
+    [
+        "SetColorMode",
+        "SetNegative",
+        "SetCreator",
+        "SetTitle",
+        "SetAuthor",
+        "SetSubject",
+        "SetTextMode",
+        "SetSvgCoordinatesFormat",
+        "SetGerberCoordinatesFormat",
+        "SetLayerPolarity",
+        "ClearAllAttributes",
+        "StartPage",
+        "ClosePage",
+        "HyperlinkBox",
+        "HyperlinkMenu",
+        "Bookmark",
+    ],
+)
+def test_compute_drift_each_recorder_metadata_kind_excluded_from_geometric(metadata_kind):
+    rec = _doc(
+        [
+            _record(
+                "recorder_dump",
+                [
+                    KiCadPlotterOp(kind=metadata_kind, payload={}),
+                    _op("Circle", x=0, y=0, diameter_nm=100),
+                ],
+            )
+        ]
+    )
+    mk = _doc([])
+    rep = compute_recorder_drift(rec, mk)
+    assert rep.recorder_total_ops == 2
+    assert rep.recorder_geometric_ops == 1
+
+
 def test_compute_drift_coverage_ratio_zero_when_no_geometric():
     rec = _doc([_record("recorder_dump", [_op("StartPlot"), _op("EndPlot")])])
     mk = _doc([])

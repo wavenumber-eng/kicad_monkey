@@ -52,11 +52,9 @@ fn frozen_requests_reject_explicit_null_for_optional_identifiers() {
 
     let mut symbol = serde_json::json!({
         "type": "kicad_monkey.symbol_plot.request", "version": "a0",
-        "symbol_name": "Demo", "style": 0,
-        "max_source_bytes": "4096", "max_output_bytes": "4096",
-        "max_depth": 32, "max_symbols": 32, "max_subsymbols": 32,
-        "max_operations": 32, "max_points": 32
+        "symbol_name": "Demo", "unit": 1, "style": 0
     });
+    assert!(serde_json::from_value::<SymbolPlotRequestA0>(symbol.clone()).is_ok());
     symbol["source_path"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<SymbolPlotRequestA0>(symbol).is_err());
 }

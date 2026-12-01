@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 
-import msgspec
 import pytest
 
 from kicad_monkey import KiCadDesign
@@ -221,91 +220,6 @@ class TestTopSchematic:
         assert d.top_schematic is d.schematics[0]
 
 
-class TestDesignJsonCompiledGraphInjection:
-    def test_prevalidated_graph_bypasses_graph_rebuild(self, tmp_path, monkeypatch):
-        sch = tmp_path / "demo.kicad_sch"
-        _write_min_sch(sch)
-        design = KiCadDesign.from_schematic_file(sch)
-
-        from kicad_monkey.kicad_compiled_schematic_graph import (
-            build_compiled_schematic_graph,
-        )
-        from kicad_monkey.kicad_native import (
-            KiCadNativeDesignFacts,
-            _design_fingerprint,
-        )
-
-        graph = build_compiled_schematic_graph(design).to_json()
-        facts = KiCadNativeDesignFacts(
-            engine_version="0.1.0",
-            compiled_schematic_graph=graph,
-            kicad_netlist="(export (version \"E\"))",
-            design_fingerprint=_design_fingerprint(design),
-        )
-
-        def unexpected_rebuild(_design):
-            raise AssertionError("the injected compiled graph must be reused")
-
-        monkeypatch.setattr(
-            "kicad_monkey.kicad_design_json.build_compiled_schematic_graph",
-            unexpected_rebuild,
-        )
-        payload = design.to_json(compiled_schematic_graph=facts)
-
-        assert payload["compiled_schematic_graph"] == graph
-        assert payload["compiled_schematic_graph"] is not graph
-
-    def test_injected_graph_must_match_current_design_state(self, tmp_path):
-        sch = tmp_path / "demo.kicad_sch"
-        _write_min_sch(sch)
-        design = KiCadDesign.from_schematic_file(sch)
-
-        from kicad_monkey.kicad_compiled_schematic_graph import (
-            build_compiled_schematic_graph,
-        )
-        from kicad_monkey.kicad_native import (
-            KiCadNativeDesignFacts,
-            _design_fingerprint,
-        )
-
-        facts = KiCadNativeDesignFacts(
-            engine_version="0.1.0",
-            compiled_schematic_graph=build_compiled_schematic_graph(design).to_json(),
-            kicad_netlist="(export (version \"E\"))",
-            design_fingerprint=_design_fingerprint(design),
-        )
-        assert design.top_schematic is not None
-        design.top_schematic.title_block.title = "mutated"
-
-        with pytest.raises(ValueError, match="current design state"):
-            design.to_json(compiled_schematic_graph=facts)
-
-    def test_injected_graph_is_structurally_strict(self, tmp_path):
-        sch = tmp_path / "demo.kicad_sch"
-        _write_min_sch(sch)
-        design = KiCadDesign.from_schematic_file(sch)
-
-        from kicad_monkey.kicad_compiled_schematic_graph import (
-            build_compiled_schematic_graph,
-        )
-        from kicad_monkey.kicad_native import (
-            KiCadNativeDesignFacts,
-            _design_fingerprint,
-        )
-
-        graph = build_compiled_schematic_graph(design).to_json()
-        graph["unexpected"] = True
-        facts = KiCadNativeDesignFacts(
-            engine_version="0.1.0",
-            compiled_schematic_graph=graph,
-            kicad_netlist="(export (version \"E\"))",
-            design_fingerprint=_design_fingerprint(design),
-        )
-
-        with pytest.raises(msgspec.ValidationError, match="unknown field"):
-            design.to_json(compiled_schematic_graph=facts)
-
-
 # ---------------------------------------------------------------------------
 # Cross-document ${VAR} resolution — the motivating use case
 # ---------------------------------------------------------------------------
@@ -369,6 +283,45 @@ class TestToSchematicIr:
 
         assert _find_title_substituted(doc, "OverrideTitle")
         assert not _find_title_substituted(doc, "ProjTitle")
+
+    def test_root_page_title_block_shows_kicad_root_sheet_name(self, tmp_path):
+        # KiCad 10.0.8 names the root sheet as it loads the project
+        # (eeschema/eeschema_helpers.cpp:188-195) and ${SHEETNAME} shows it
+        # on the root page. Twin of the Rust
+        # ``root_page_title_block_shows_kicad_root_sheet_name``.
+        (tmp_path / "names.kicad_wks").write_text(
+            '(kicad_wks (setup (left_margin 0) (right_margin 0) (top_margin 0)'
+            ' (bottom_margin 0)) (tbtext "name=${SHEETNAME}" (pos 0 0 ltcorner)))',
+            encoding="utf-8",
+        )
+        pro = tmp_path / "demo.kicad_pro"
+        sch = tmp_path / "demo.kicad_sch"
+        pro.write_text(
+            json.dumps(
+                {
+                    "schematic": {
+                        "page_layout_descr_file": "names.kicad_wks",
+                        "top_level_sheets": [{"filename": "demo.kicad_sch", "name": "Main"}],
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        _write_min_sch(sch)
+
+        d = KiCadDesign.from_project_file(pro)
+        assert d.root_sheet_name == "Main"
+        assert _find_title_substituted(d.to_schematic_ir(), "name=Main")
+        root = d.schematic_instances()[0]
+        assert root.is_top_level and root.sheet_name == "demo"
+        assert _find_title_substituted(d.to_schematic_instance_ir(root), "name=Main")
+        # An explicit name still wins.
+        assert _find_title_substituted(d.to_schematic_ir(sheet_name="Given"), "name=Given")
+
+        pro.write_text(json.dumps({"schematic": {"page_layout_descr_file": "names.kicad_wks"}}), encoding="utf-8")
+        assert KiCadDesign.from_project_file(pro).root_sheet_name == "demo"
+        pro.unlink()
+        assert KiCadDesign.from_schematic_file(sch).root_sheet_name == "Root"
 
     def test_to_schematic_ir_no_schematic_raises(self):
         d = KiCadDesign()

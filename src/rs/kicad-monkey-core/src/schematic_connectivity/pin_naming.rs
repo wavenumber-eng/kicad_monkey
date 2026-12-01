@@ -2,7 +2,7 @@ use crate::{
     SchematicDefinition, SchematicEffectiveSymbol, SchematicSymbolTerminal, SourceBundleError,
     SourceBundleErrorKind,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SchematicSubpartSettings {
@@ -47,19 +47,6 @@ pub(super) fn build_pin_namings(
             })
             .or_insert((terminal.pin_number.as_str(), false));
     }
-    let active_symbols = terminals
-        .iter()
-        .map(|terminal| terminal.symbol_index)
-        .collect::<HashSet<_>>();
-    let mut source_pin_uuids = HashMap::new();
-    for symbol_index in active_symbols {
-        let Some(symbol) = definition.symbols.get(symbol_index) else {
-            continue;
-        };
-        for pin in &symbol.pins {
-            source_pin_uuids.insert((symbol_index, pin.number.as_str()), pin.uuid.as_str());
-        }
-    }
     let mut retained_string_bytes = 0_usize;
     let mut namings = Vec::with_capacity(terminals.len());
     for &terminal in terminals {
@@ -70,10 +57,8 @@ pub(super) fn build_pin_namings(
                 "terminal effective symbol is missing",
             )
         })?;
-        let source_pin_uuid = source_pin_uuids
-            .get(&(terminal.symbol_index, terminal.pin_number.as_str()))
-            .copied()
-            .unwrap_or_default();
+        // Pins sharing a number are separate placed pins with their own UUIDs.
+        let source_pin_uuid = terminal.source_pin_uuid.as_str();
         let designator_with_unit =
             designator_with_unit(definition, terminal, symbol, settings, max_string_bytes)?;
         let pin_svg_id =
@@ -148,7 +133,7 @@ fn designator_with_unit(
     Ok(value)
 }
 
-fn subpart_reference(
+pub(crate) fn subpart_reference(
     unit: i64,
     settings: SchematicSubpartSettings,
 ) -> Result<String, &'static str> {

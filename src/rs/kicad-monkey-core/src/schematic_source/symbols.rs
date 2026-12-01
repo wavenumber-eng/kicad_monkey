@@ -2,7 +2,6 @@ use super::{
     SchematicPoint, carrier_form_spans, child_point, child_scalar, direct_scalars, limit_error,
     parse_symbol_instances, source_error,
 };
-use crate::schematic_bundle::SchematicBundleLimits;
 use crate::sexpr_projection::FormSpan;
 use crate::source_bundle::SourceBundleError;
 use std::collections::HashMap;
@@ -11,11 +10,13 @@ use std::sync::Arc;
 
 use super::SchematicSymbolInstance;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicPlacedSymbol {
     pub lib_id: String,
     pub lib_name: String,
     pub at: SchematicPoint,
+    #[serde(with = "angle_bits")]
     pub angle_degrees: f64,
     pub mirror: Option<String>,
     pub unit: i64,
@@ -30,13 +31,50 @@ pub struct SchematicPlacedSymbol {
     pub properties: Vec<SchematicSymbolProperty>,
     pub pins: Vec<SchematicSymbolPin>,
     pub instances: Vec<SchematicSymbolInstance>,
+    #[serde(skip)]
     instance_by_project_path: HashMap<Arc<str>, HashMap<Arc<str>, InstanceIndexEntry>>,
+    #[serde(skip)]
     instance_by_path: HashMap<Arc<str>, InstanceIndexEntry>,
+    #[serde(skip)]
     suffix_index: InstanceSuffixIndex,
+    #[serde(skip)]
     first_instance_by_project: HashMap<Arc<str>, usize>,
 }
 
+mod angle_bits {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub(super) fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(value.to_bits())
+    }
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        let value = f64::from_bits(u64::deserialize(deserializer)?);
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(serde::de::Error::custom(
+                "cached Source angle is not finite",
+            ))
+        }
+    }
+}
+
 impl SchematicPlacedSymbol {
+    pub(crate) fn rebuild_instance_indexes(
+        &mut self,
+        retained_bytes: &mut usize,
+        source_path: &str,
+    ) -> Result<(), SourceBundleError> {
+        for instance in &mut self.instances {
+            instance.rebuild_variant_index();
+        }
+        let indexes =
+            index_symbol_instances(&self.instances, usize::MAX, retained_bytes, source_path)?;
+        self.instance_by_project_path = indexes.by_project_path;
+        self.instance_by_path = indexes.by_path;
+        self.suffix_index = indexes.suffix_index;
+        self.first_instance_by_project = indexes.first_by_project;
+        Ok(())
+    }
     pub fn instance_for_project(
         &self,
         project: &str,
@@ -346,13 +384,15 @@ fn merge_index_entry(target: &mut Option<InstanceIndexEntry>, entry: InstanceInd
     *target = Some(target.map_or(entry, |current| current.merge(entry)));
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicSymbolProperty {
     pub key: String,
     pub value: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicSymbolPin {
     pub number: String,
     pub uuid: String,
@@ -363,7 +403,6 @@ pub(crate) fn parse_placed_symbols(
     source: &str,
     source_path: &str,
     spans: &[FormSpan],
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<SchematicPlacedSymbol>, SourceBundleError> {
     let mut symbols = Vec::new();
     let mut retained_instance_index_bytes = 0_usize;
@@ -371,19 +410,12 @@ pub(crate) fn parse_placed_symbols(
         .iter()
         .filter(|span| span.depth == 1 && span.head.as_deref() == Some("symbol"))
     {
-        if symbols.len() >= limits.max_symbols_per_source {
-            return Err(limit_error(
-                source_path,
-                "placed symbol count exceeds its limit",
-            ));
-        }
         let text = span
             .text(source)
             .map_err(|error| source_error(source_path, error.to_string()))?;
         symbols.push(parse_symbol(
             text,
             source_path,
-            limits,
             &mut retained_instance_index_bytes,
         )?);
     }
@@ -393,14 +425,8 @@ pub(crate) fn parse_placed_symbols(
 fn parse_symbol(
     source: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
     retained_instance_index_bytes: &mut usize,
 ) -> Result<SchematicPlacedSymbol, SourceBundleError> {
-    let selected_limit = limits
-        .max_symbol_properties_per_symbol
-        .saturating_mul(2)
-        .saturating_add(limits.max_symbol_pins_per_symbol.saturating_mul(3))
-        .saturating_add(20);
     let spans = carrier_form_spans(
         source,
         &[
@@ -411,6 +437,7 @@ fn parse_symbol(
             "mirror",
             "unit",
             "convert",
+            "body_style",
             "exclude_from_sim",
             "in_bom",
             "on_board",
@@ -423,57 +450,41 @@ fn parse_symbol(
             "instances",
         ],
         source_path,
-        limits,
-        selected_limit,
     )?;
     let at_span = child(&spans, "at");
     let at = at_span.map_or(Ok(SchematicPoint { x_iu: 0, y_iu: 0 }), |span| {
-        child_point_from_span(source, span, source_path, limits)
+        child_point_from_span(source, span, source_path)
     })?;
     let angle_degrees = at_span.map_or(Ok(0.0), |span| {
-        let values = direct_scalars(source, span, 3, source_path, limits)?;
+        let values = direct_scalars(source, span, 3, source_path)?;
         values
             .get(2)
             .map_or(Ok(0.0), |value| finite_f64(value, source_path))
     })?;
-    let instances =
-        parse_symbol_instances(source, child(&spans, "instances"), source_path, limits)?;
+    let instances = parse_symbol_instances(source, child(&spans, "instances"), source_path)?;
     let indexes = index_symbol_instances(
         &instances,
-        limits.max_symbol_instance_index_bytes_per_source,
+        usize::MAX,
         retained_instance_index_bytes,
         source_path,
     )?;
     Ok(SchematicPlacedSymbol {
-        lib_id: scalar(source, &spans, "lib_id", source_path, limits)?.unwrap_or_default(),
-        lib_name: scalar(source, &spans, "lib_name", source_path, limits)?.unwrap_or_default(),
+        lib_id: scalar(source, &spans, "lib_id", source_path)?.unwrap_or_default(),
+        lib_name: scalar(source, &spans, "lib_name", source_path)?.unwrap_or_default(),
         at,
         angle_degrees,
-        mirror: scalar(source, &spans, "mirror", source_path, limits)?,
-        unit: integer(source, &spans, "unit", 1, source_path, limits)?,
-        convert: integer(source, &spans, "convert", 1, source_path, limits)?,
-        exclude_from_sim: boolean(
-            source,
-            &spans,
-            "exclude_from_sim",
-            false,
-            source_path,
-            limits,
-        )?,
-        in_bom: boolean(source, &spans, "in_bom", true, source_path, limits)?,
-        on_board: boolean(source, &spans, "on_board", true, source_path, limits)?,
-        in_pos_files: boolean(source, &spans, "in_pos_files", true, source_path, limits)?,
-        dnp: boolean(source, &spans, "dnp", false, source_path, limits)?,
-        fields_autoplaced: maybe_absent_boolean(
-            source,
-            &spans,
-            "fields_autoplaced",
-            source_path,
-            limits,
-        )?,
-        uuid: scalar(source, &spans, "uuid", source_path, limits)?.unwrap_or_default(),
-        properties: parse_properties(source, &spans, source_path, limits)?,
-        pins: parse_pins(source, &spans, source_path, limits)?,
+        mirror: scalar(source, &spans, "mirror", source_path)?,
+        unit: integer(source, &spans, "unit", 1, source_path)?,
+        convert: body_style(source, &spans, source_path)?,
+        exclude_from_sim: boolean(source, &spans, "exclude_from_sim", false, source_path)?,
+        in_bom: boolean(source, &spans, "in_bom", true, source_path)?,
+        on_board: boolean(source, &spans, "on_board", true, source_path)?,
+        in_pos_files: boolean(source, &spans, "in_pos_files", true, source_path)?,
+        dnp: boolean(source, &spans, "dnp", false, source_path)?,
+        fields_autoplaced: maybe_absent_boolean(source, &spans, "fields_autoplaced", source_path)?,
+        uuid: scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
+        properties: parse_properties(source, &spans, source_path)?,
+        pins: parse_pins(source, &spans, source_path)?,
         instances,
         instance_by_project_path: indexes.by_project_path,
         instance_by_path: indexes.by_path,
@@ -482,9 +493,29 @@ fn parse_symbol(
     })
 }
 
+fn body_style(
+    source: &str,
+    spans: &[FormSpan],
+    source_path: &str,
+) -> Result<i64, SourceBundleError> {
+    // KiCad 10.0.5 parseSYMBOL accepts these as aliases to SetBodyStyle.
+    // Setters run in authored order, so the last declaration wins.
+    let mut value = 1;
+    for span in spans.iter().filter(|span| {
+        span.depth == 1 && matches!(span.head.as_deref(), Some("convert" | "body_style"))
+    }) {
+        value = direct_scalars(source, span, 1, source_path)?
+            .first()
+            .ok_or_else(|| source_error(source_path, "body style integer is missing"))?
+            .parse::<i64>()
+            .map_err(|_| source_error(source_path, "invalid body style integer"))?;
+    }
+    Ok(value)
+}
+
 fn index_symbol_instances(
     instances: &[SchematicSymbolInstance],
-    max_index_bytes: usize,
+    _max_index_bytes: usize,
     retained_bytes: &mut usize,
     source_path: &str,
 ) -> Result<SchematicSymbolInstanceIndexes, SourceBundleError> {
@@ -500,12 +531,6 @@ fn index_symbol_instances(
         let candidate_bytes = retained_bytes.checked_add(required).ok_or_else(|| {
             limit_error(source_path, "symbol instance index byte count overflows")
         })?;
-        if candidate_bytes > max_index_bytes {
-            return Err(limit_error(
-                source_path,
-                "symbol instance index bytes exceed their limit",
-            ));
-        }
         *retained_bytes = candidate_bytes;
         let path_key = indexes
             .by_path
@@ -567,20 +592,24 @@ fn parse_properties(
     source: &str,
     spans: &[FormSpan],
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<SchematicSymbolProperty>, SourceBundleError> {
     let mut properties = Vec::new();
     for span in direct_children(spans, "property") {
-        if properties.len() >= limits.max_symbol_properties_per_symbol {
-            return Err(limit_error(
-                source_path,
-                "symbol property count exceeds its limit",
-            ));
-        }
-        let values = direct_scalars(source, span, 2, source_path, limits)?;
+        let text = span
+            .text(source)
+            .map_err(|error| source_error(source_path, error.to_string()))?;
+        let private = crate::sexpr::Lexer::new(text)
+            .nth(2)
+            .transpose()
+            .map_err(|error| source_error(source_path, error.to_string()))?
+            .is_some_and(|token| {
+                token.kind == crate::sexpr::TokenKind::Atom && token.lexeme == "private"
+            });
+        let offset = usize::from(private);
+        let values = direct_scalars(source, span, 2 + offset, source_path)?;
         properties.push(SchematicSymbolProperty {
-            key: values.first().cloned().unwrap_or_default(),
-            value: values.get(1).cloned().unwrap_or_default(),
+            key: values.get(offset).cloned().unwrap_or_default(),
+            value: values.get(offset + 1).cloned().unwrap_or_default(),
         });
     }
     Ok(properties)
@@ -590,33 +619,25 @@ fn parse_pins(
     source: &str,
     spans: &[FormSpan],
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<SchematicSymbolPin>, SourceBundleError> {
     let mut pins = Vec::new();
     for span in direct_children(spans, "pin") {
-        if pins.len() >= limits.max_symbol_pins_per_symbol {
-            return Err(limit_error(
-                source_path,
-                "symbol pin count exceeds its limit",
-            ));
-        }
         let text = span
             .text(source)
             .map_err(|error| source_error(source_path, error.to_string()))?;
-        let nested =
-            carrier_form_spans(text, &["pin", "uuid", "alternate"], source_path, limits, 4)?;
+        let nested = carrier_form_spans(text, &["pin", "uuid", "alternate"], source_path)?;
         let root = nested
             .iter()
             .find(|selected| selected.depth == 0)
             .ok_or_else(|| source_error(source_path, "symbol pin root is missing"))?;
-        let number = direct_scalars(text, root, 1, source_path, limits)?
+        let number = direct_scalars(text, root, 1, source_path)?
             .into_iter()
             .next()
             .unwrap_or_default();
         pins.push(SchematicSymbolPin {
             number,
-            uuid: child_scalar(text, &nested, "uuid", source_path, limits)?.unwrap_or_default(),
-            alternate: child_scalar(text, &nested, "alternate", source_path, limits)?,
+            uuid: child_scalar(text, &nested, "uuid", source_path)?.unwrap_or_default(),
+            alternate: child_scalar(text, &nested, "alternate", source_path)?,
         });
     }
     Ok(pins)
@@ -626,7 +647,6 @@ fn child_point_from_span(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicPoint, SourceBundleError> {
     let local = [span.clone()];
     child_point(
@@ -635,7 +655,6 @@ fn child_point_from_span(
         span.head.as_deref().unwrap_or("at"),
         SchematicPoint { x_iu: 0, y_iu: 0 },
         source_path,
-        limits,
     )
 }
 
@@ -656,9 +675,8 @@ fn scalar(
     spans: &[FormSpan],
     head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Option<String>, SourceBundleError> {
-    child_scalar(source, spans, head, source_path, limits)
+    child_scalar(source, spans, head, source_path)
 }
 
 fn integer(
@@ -667,9 +685,8 @@ fn integer(
     head: &str,
     default: i64,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<i64, SourceBundleError> {
-    scalar(source, spans, head, source_path, limits)?.map_or(Ok(default), |value| {
+    scalar(source, spans, head, source_path)?.map_or(Ok(default), |value| {
         value
             .parse::<i64>()
             .map_err(|_| source_error(source_path, format!("invalid {head} integer")))
@@ -682,9 +699,8 @@ fn boolean(
     head: &str,
     default: bool,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<bool, SourceBundleError> {
-    Ok(scalar(source, spans, head, source_path, limits)?.map_or(default, |value| value == "yes"))
+    Ok(scalar(source, spans, head, source_path)?.map_or(default, |value| value == "yes"))
 }
 
 fn maybe_absent_boolean(
@@ -692,12 +708,11 @@ fn maybe_absent_boolean(
     spans: &[FormSpan],
     head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<bool, SourceBundleError> {
     let Some(span) = child(spans, head) else {
         return Ok(false);
     };
-    Ok(direct_scalars(source, span, 1, source_path, limits)?
+    Ok(direct_scalars(source, span, 1, source_path)?
         .first()
         .is_none_or(|value| value == "yes"))
 }

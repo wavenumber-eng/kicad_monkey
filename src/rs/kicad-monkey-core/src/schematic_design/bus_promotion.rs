@@ -1,11 +1,9 @@
 use super::CompiledOccurrence;
-use super::types::SchematicDesignNetLimits;
 use super::union_find::UnionFind;
 use crate::{
-    SchematicBundleIndex, SchematicBusDriverKind, SchematicBusExpansionLimits,
-    SchematicBusSubgraph, SchematicDriverPriority, SchematicPoint, SchematicWireDriverKind,
-    SchematicWireSubgraph, SourceBundleError, SourceBundleErrorKind, canonical_bus_member_name,
-    is_schematic_bus_label,
+    SchematicBundleIndex, SchematicBusDriverKind, SchematicBusSubgraph, SchematicDriverPriority,
+    SchematicPoint, SchematicWireDriverKind, SchematicWireSubgraph, SourceBundleError,
+    SourceBundleErrorKind, canonical_bus_member_name, is_schematic_bus_label,
 };
 use std::collections::HashMap;
 
@@ -27,13 +25,12 @@ impl BusCompilationBudget {
     pub(super) fn add_occurrence(
         &mut self,
         bus_subgraphs: &[SchematicBusSubgraph],
-        limits: SchematicDesignNetLimits,
         source_path: &str,
     ) -> Result<(), SourceBundleError> {
         self.subgraphs = checked_total(
             self.subgraphs,
             bus_subgraphs.len(),
-            limits.max_bus_subgraphs,
+            usize::MAX,
             source_path,
             "design bus subgraph count",
         )?;
@@ -41,14 +38,14 @@ impl BusCompilationBudget {
             self.members = checked_total(
                 self.members,
                 bus.members.len(),
-                limits.max_bus_members,
+                usize::MAX,
                 source_path,
                 "design bus member count",
             )?;
             self.indexed_coords = checked_total(
                 self.indexed_coords,
                 bus.coords.len(),
-                limits.max_bus_indexed_coords,
+                usize::MAX,
                 source_path,
                 "design bus indexed coordinate count",
             )?;
@@ -59,7 +56,6 @@ impl BusCompilationBudget {
 
 pub(super) fn collect_design_bus_aliases(
     index: &SchematicBundleIndex,
-    limits: SchematicDesignNetLimits,
 ) -> Result<HashMap<&str, &[String]>, SourceBundleError> {
     let mut aliases = HashMap::new();
     for occurrence in index.occurrences() {
@@ -70,28 +66,12 @@ pub(super) fn collect_design_bus_aliases(
             )
         })?;
         for alias in &definition.bus_aliases {
-            if !aliases.contains_key(alias.name.as_str())
-                && aliases.len() >= limits.max_design_bus_aliases
-            {
-                return Err(limit_error(
-                    Some(&occurrence.source_path),
-                    "design bus alias count exceeds its limit",
-                ));
-            }
             aliases.insert(alias.name.as_str(), alias.members.as_slice());
         }
     }
     // KiCad 10 project aliases are authoritative over same-name legacy
     // schematic declarations, including aliases with no surviving members.
     for alias in index.project_bus_aliases() {
-        if !aliases.contains_key(alias.name.as_str())
-            && aliases.len() >= limits.max_design_bus_aliases
-        {
-            return Err(limit_error(
-                None,
-                "design bus alias count exceeds its limit",
-            ));
-        }
         aliases.insert(alias.name.as_str(), alias.members.as_slice());
     }
     Ok(aliases)
@@ -101,17 +81,14 @@ pub(super) fn index_bus_member_wires(
     wire_subgraphs: &[SchematicWireSubgraph],
     bus_subgraphs: &[SchematicBusSubgraph],
     coord_to_subgraph: &HashMap<SchematicPoint, usize>,
-    limits: SchematicDesignNetLimits,
     source_path: &str,
 ) -> Result<Vec<Vec<Option<usize>>>, SourceBundleError> {
-    let (label_to_subgraph, label_key_bytes) =
-        index_wire_labels(wire_subgraphs, limits, source_path)?;
+    let (label_to_subgraph, label_key_bytes) = index_wire_labels(wire_subgraphs, source_path)?;
     let context = BusWireIndexContext {
         wire_subgraphs,
         coord_to_subgraph,
         label_to_subgraph: &label_to_subgraph,
         label_key_bytes,
-        limits,
         source_path,
     };
     bus_subgraphs
@@ -122,7 +99,6 @@ pub(super) fn index_bus_member_wires(
 
 fn index_wire_labels(
     wire_subgraphs: &[SchematicWireSubgraph],
-    limits: SchematicDesignNetLimits,
     source_path: &str,
 ) -> Result<(HashMap<String, usize>, usize), SourceBundleError> {
     let mut label_to_subgraph = HashMap::<String, usize>::new();
@@ -140,8 +116,7 @@ fn index_wire_labels(
             if label_to_subgraph.contains_key(canonical.as_str()) {
                 continue;
             }
-            label_key_bytes =
-                checked_work_bytes(label_key_bytes, canonical.len(), limits, source_path)?;
+            label_key_bytes = checked_work_bytes(label_key_bytes, canonical.len(), source_path)?;
             label_to_subgraph.insert(canonical, subgraph_index);
         }
     }
@@ -153,7 +128,6 @@ struct BusWireIndexContext<'a> {
     coord_to_subgraph: &'a HashMap<SchematicPoint, usize>,
     label_to_subgraph: &'a HashMap<String, usize>,
     label_key_bytes: usize,
-    limits: SchematicDesignNetLimits,
     source_path: &'a str,
 }
 
@@ -235,7 +209,7 @@ impl BusWireIndexContext<'_> {
     }
 
     fn checked_work(&self, current: usize, added: usize) -> Result<usize, SourceBundleError> {
-        checked_work_bytes(current, added, self.limits, self.source_path)
+        checked_work_bytes(current, added, self.source_path)
     }
 }
 
@@ -306,7 +280,6 @@ struct PromotionBuilder<'a> {
     compiled: &'a [CompiledOccurrence],
     offsets: &'a [usize],
     selected_drivers: &'a [Vec<Option<usize>>],
-    limits: SchematicDesignNetLimits,
     source_path: Option<&'a str>,
     output: BusPromotion,
     union_work: usize,
@@ -317,13 +290,12 @@ struct PromotionBuilder<'a> {
 struct MemberUnionContext<'a> {
     union: &'a mut UnionFind,
     work: &'a mut usize,
-    limits: SchematicDesignNetLimits,
     source_path: Option<&'a str>,
 }
 
 impl MemberUnionContext<'_> {
     fn union(&mut self, left: usize, right: usize) -> Result<(), SourceBundleError> {
-        increment_union_work(self.work, self.limits, self.source_path)?;
+        increment_union_work(self.work, self.source_path)?;
         self.union.union(left, right);
         Ok(())
     }
@@ -352,7 +324,6 @@ pub(super) fn promote_bus_members(
     index: &SchematicBundleIndex,
     offsets: &[usize],
     aliases: &HashMap<&str, &[String]>,
-    limits: SchematicDesignNetLimits,
 ) -> Result<BusPromotion, SourceBundleError> {
     let source_path = compiled.first().map(|value| value.source_path.as_str());
     let mut flat = Vec::new();
@@ -362,12 +333,6 @@ pub(super) fn promote_bus_members(
         for (bus, subgraph) in compiled_occurrence.bus_subgraphs.iter().enumerate() {
             bus_offsets.push(flat.len());
             for position in 0..subgraph.members.len() {
-                if flat.len() >= limits.max_bus_members {
-                    return Err(limit_error(
-                        source_path,
-                        "design bus member count exceeds its limit",
-                    ));
-                }
                 flat.push(BusMemberKey {
                     occurrence,
                     bus,
@@ -387,7 +352,6 @@ pub(super) fn promote_bus_members(
         let mut context = MemberUnionContext {
             union: &mut union,
             work: &mut union_work,
-            limits,
             source_path,
         };
         union_within_occurrences(compiled, &member_offsets, &mut context)?;
@@ -404,13 +368,12 @@ pub(super) fn promote_bus_members(
         });
         groups[group_index].push(member_index);
     }
-    let selected_drivers = selected_bus_drivers(compiled, aliases, limits)?;
+    let selected_drivers = selected_bus_drivers(compiled, aliases)?;
     let mut builder = PromotionBuilder {
         flat: &flat,
         compiled,
         offsets,
         selected_drivers: &selected_drivers,
-        limits,
         source_path,
         output: BusPromotion::default(),
         union_work,
@@ -435,18 +398,12 @@ fn union_within_occurrences(
             for (position, member) in subgraph.members.iter().enumerate() {
                 let canonical = canonical_bus_member_name(member);
                 if let Some(first) = first_by_name.get(canonical.as_str()).copied() {
-                    checked_optional_work_bytes(
-                        work_bytes,
-                        canonical.len(),
-                        context.limits,
-                        context.source_path,
-                    )?;
+                    checked_optional_work_bytes(work_bytes, canonical.len(), context.source_path)?;
                     context.union(first, offsets[occurrence][bus] + position)?;
                 } else {
                     work_bytes = checked_optional_work_bytes(
                         work_bytes,
                         canonical.len(),
-                        context.limits,
                         context.source_path,
                     )?;
                     first_by_name.insert(canonical, offsets[occurrence][bus] + position);
@@ -490,11 +447,7 @@ fn union_across_hierarchy(
         for (bus_index, bus) in child.bus_subgraphs.iter().enumerate() {
             for driver in &bus.drivers {
                 if driver.kind == SchematicBusDriverKind::HierarchicalLabel
-                    && is_bus_form(
-                        driver.text.as_str(),
-                        aliases,
-                        context.limits.connectivity.bus.expansion,
-                    )?
+                    && is_bus_form(driver.text.as_str(), aliases)?
                 {
                     child_bus_by_name
                         .entry(driver.text.as_str())
@@ -503,11 +456,7 @@ fn union_across_hierarchy(
             }
         }
         for pin in &sheet.pins {
-            if !is_bus_form(
-                pin.name.as_str(),
-                aliases,
-                context.limits.connectivity.bus.expansion,
-            )? {
+            if !is_bus_form(pin.name.as_str(), aliases)? {
                 continue;
             }
             let Some(parent_bus) = parent.bus_coord_to_subgraph.get(&pin.at).copied() else {
@@ -542,24 +491,14 @@ fn union_bus_pair(
         if child_by_name.contains_key(canonical.as_str()) {
             continue;
         }
-        work_bytes = checked_optional_work_bytes(
-            work_bytes,
-            canonical.len(),
-            context.limits,
-            context.source_path,
-        )?;
+        work_bytes = checked_optional_work_bytes(work_bytes, canonical.len(), context.source_path)?;
         child_by_name.insert(canonical, position);
     }
     let mut matched_parent = vec![false; parent.members.len()];
     let mut matched_child = vec![false; child.members.len()];
     for (parent_position, member) in parent.members.iter().enumerate() {
         let canonical = canonical_bus_member_name(member);
-        checked_optional_work_bytes(
-            work_bytes,
-            canonical.len(),
-            context.limits,
-            context.source_path,
-        )?;
+        checked_optional_work_bytes(work_bytes, canonical.len(), context.source_path)?;
         let Some(child_position) = child_by_name.get(canonical.as_str()).copied() else {
             continue;
         };
@@ -674,12 +613,6 @@ impl PromotionBuilder<'_> {
         winner: BusWinner,
         wire_count: usize,
     ) -> Result<(), SourceBundleError> {
-        if self.output.overrides.len() >= self.limits.max_bus_overrides {
-            return Err(limit_error(
-                self.source_path,
-                "design bus override count exceeds its limit",
-            ));
-        }
         let occurrence = &self.compiled[winner.member.occurrence];
         let bus = &occurrence.bus_subgraphs[winner.member.bus];
         let text = &bus.members[winner.member.position];
@@ -701,33 +634,15 @@ impl PromotionBuilder<'_> {
                     "design bus override string bytes overflow",
                 )
             })?;
-        if self.override_string_bytes > self.limits.max_bus_override_string_bytes {
-            return Err(limit_error(
-                self.source_path,
-                "design bus override string bytes exceed their limit",
-            ));
-        }
         self.override_refs = self
             .override_refs
             .checked_add(wire_count)
             .ok_or_else(|| limit_error(self.source_path, "design bus override refs overflow"))?;
-        if self.override_refs > self.limits.max_bus_override_refs {
-            return Err(limit_error(
-                self.source_path,
-                "design bus override refs exceed their limit",
-            ));
-        }
         let added_unions = wire_count - 1;
         self.union_work = self
             .union_work
             .checked_add(added_unions)
             .ok_or_else(|| limit_error(self.source_path, "design bus union work overflows"))?;
-        if self.union_work > self.limits.max_bus_member_union_work {
-            return Err(limit_error(
-                self.source_path,
-                "design bus union work exceeds its limit",
-            ));
-        }
         Ok(())
     }
 
@@ -757,7 +672,6 @@ impl PromotionBuilder<'_> {
 fn selected_bus_drivers(
     compiled: &[CompiledOccurrence],
     aliases: &HashMap<&str, &[String]>,
-    limits: SchematicDesignNetLimits,
 ) -> Result<Vec<Vec<Option<usize>>>, SourceBundleError> {
     let mut result = Vec::with_capacity(compiled.len());
     for occurrence in compiled {
@@ -765,11 +679,7 @@ fn selected_bus_drivers(
         for bus in &occurrence.bus_subgraphs {
             let mut best: Option<usize> = None;
             for (driver_index, driver) in bus.drivers.iter().enumerate() {
-                if !is_bus_form(
-                    driver.text.as_str(),
-                    aliases,
-                    limits.connectivity.bus.expansion,
-                )? {
+                if !is_bus_form(driver.text.as_str(), aliases)? {
                     continue;
                 }
                 if best.is_none_or(|current_index| {
@@ -796,35 +706,23 @@ fn selected_bus_drivers(
 
 fn increment_union_work(
     work: &mut usize,
-    limits: SchematicDesignNetLimits,
     source_path: Option<&str>,
 ) -> Result<(), SourceBundleError> {
     *work = work
         .checked_add(1)
         .ok_or_else(|| limit_error(source_path, "design bus union work overflows"))?;
-    if *work > limits.max_bus_member_union_work {
-        return Err(limit_error(
-            source_path,
-            "design bus union work exceeds its limit",
-        ));
-    }
     Ok(())
 }
 
-fn is_bus_form(
-    text: &str,
-    aliases: &HashMap<&str, &[String]>,
-    limits: SchematicBusExpansionLimits,
-) -> Result<bool, SourceBundleError> {
+fn is_bus_form(text: &str, aliases: &HashMap<&str, &[String]>) -> Result<bool, SourceBundleError> {
     if aliases.contains_key(text) {
         return Ok(true);
     }
-    is_schematic_bus_label(text, limits).map_err(|error| {
+    is_schematic_bus_label(text).map_err(|error| {
         let kind = match error.kind {
             crate::SchematicBusExpansionErrorKind::ResourceLimit => {
                 SourceBundleErrorKind::ResourceLimit
             }
-            crate::SchematicBusExpansionErrorKind::AliasCycle => SourceBundleErrorKind::Schematic,
         };
         SourceBundleError::new(kind, None, error.message)
     })
@@ -833,46 +731,32 @@ fn is_bus_form(
 fn checked_total(
     current: usize,
     added: usize,
-    maximum: usize,
+    _maximum: usize,
     source_path: &str,
     family: &str,
 ) -> Result<usize, SourceBundleError> {
     let total = current
         .checked_add(added)
         .ok_or_else(|| limit_error(Some(source_path), &format!("{family} overflows")))?;
-    if total > maximum {
-        return Err(limit_error(
-            Some(source_path),
-            &format!("{family} exceeds its limit"),
-        ));
-    }
     Ok(total)
 }
 
 fn checked_work_bytes(
     current: usize,
     added: usize,
-    limits: SchematicDesignNetLimits,
     source_path: &str,
 ) -> Result<usize, SourceBundleError> {
-    checked_optional_work_bytes(current, added, limits, Some(source_path))
+    checked_optional_work_bytes(current, added, Some(source_path))
 }
 
 fn checked_optional_work_bytes(
     current: usize,
     added: usize,
-    limits: SchematicDesignNetLimits,
     source_path: Option<&str>,
 ) -> Result<usize, SourceBundleError> {
     let total = current
         .checked_add(added)
         .ok_or_else(|| limit_error(source_path, "design bus mapping work bytes overflow"))?;
-    if total > limits.max_bus_mapping_work_bytes {
-        return Err(limit_error(
-            source_path,
-            "design bus mapping work bytes exceed their limit",
-        ));
-    }
     Ok(total)
 }
 

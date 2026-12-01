@@ -11,7 +11,7 @@ use serde_json::Value;
 fn vectors() -> Value {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/compiled_schematic_graph_a0_vectors.json"
+        "/../../../tests/L0_foundation/vectors/compiled_schematic_graph_a0_vectors.json"
     )))
     .expect("compiled graph vectors")
 }

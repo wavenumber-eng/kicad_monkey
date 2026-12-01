@@ -1,11 +1,18 @@
 # KiCad Monkey Tests
 
-This suite follows the package-local corpus model:
-- persistent file-backed fixtures resolve from the archive selected by `KM_CORPUS`
-- the default public-repo carrier is `tests/corpus/kicad.zip`
-- synthetic tests may stay local
+This suite follows the shared corpus model (ADR-002, 2026-11-15 amendment):
+- persistent file-backed fixtures come from `WN_TEST_CORPUS/kicad`; there is no
+  package archive or fallback, and an unset `WN_TEST_CORPUS` is an error
+- real-world projects are the `kicad/real_world/<key>/` case folders, collected
+  through `kicad_monkey.testing.corpus.real_world_cases()`
+- synthetic cases are in git at `tests/cases/<topic>/<case>/`, found through
+  `WN_KICAD_SYNTHETICS` (default: that folder) with
+  `kicad_monkey.testing.synthetics.synthetic_case()`; see
+  [docs/testing.md](../docs/testing.md)
 - `input/`, `reference_output/`, and `output/` are the standard case buckets
 - `output/` is transient
+- the corpus is read-only; copy inputs to a temporary folder before kicad-cli
+  or anything else writes next to them
 
 `tests/rack.py` is a thin delegating wrapper to the installed `wn-rack` CLI. It
 is not a local fork of the rack framework.
@@ -15,14 +22,12 @@ is not a local fork of the rack framework.
 ```powershell
 cd kicad_monkey
 uv sync --group dev
-uv run --extra test python scripts/kicad_corpus_archive.py restore --check-zip
+$env:WN_TEST_CORPUS = 'C:\path\to\wn_test_corpus'
 uv run python tests/rack.py list
 ```
 
-The harness safely extracts the selected archive and publishes its directory
-internally as `KM_CORPUS_ROOT`. Set `KM_CORPUS` to another reviewed
-`kicad.zip` when a bot or developer needs to override the package archive. A
-directory containing `kicad/` is accepted only for fixture authoring.
+Moving the corpus, for example to a network share, changes only
+`WN_TEST_CORPUS`.
 
 Run a stratum:
 
@@ -62,20 +67,20 @@ The early KiCad strata are still converging on how much data each lane should co
 ## Corpus Layout
 
 Examples:
-- `${KM_CORPUS_ROOT}/kicad/common/board/input`
-- `${KM_CORPUS_ROOT}/kicad/common/footprints/input`
-- `${KM_CORPUS_ROOT}/kicad/common/reference_symbols/input`
-- `${KM_CORPUS_ROOT}/kicad/common/reference_schematics/input`
-- `${KM_CORPUS_ROOT}/kicad/common/reference_worksheets/input`
-- `${KM_CORPUS_ROOT}/kicad/pcb_roundtrip_features/input`
+- `${WN_TEST_CORPUS}/kicad/real_world/<key>/{input,reference_output}`
+- `${WN_TEST_CORPUS}/kicad/common/board/input`
+- `${WN_TEST_CORPUS}/kicad/common/footprints/input`
+- `${WN_TEST_CORPUS}/kicad/common/reference_symbols/input`
+- `${WN_TEST_CORPUS}/kicad/common/reference_schematics/input`
+- `${WN_TEST_CORPUS}/kicad/common/reference_worksheets/input`
+- `${WN_TEST_CORPUS}/kicad/pcb_roundtrip_features/input`
 
-Keep new persistent assets under `tests/corpus/kicad/...` with the mirrored
-corpus layout unless they are synthetic/local-only by design.
+Whole-board tests over real-world cases run over every case (or every case
+with the file they need) and assert only what holds for any board; a pinned
+count survives only when kicad-cli's references supply it.
 
 Generated visual-review outputs belong under the owning stratum's ignored
-`output/<domain>/` tree. The extracted `KM_CORPUS_ROOT` is immutable runtime
-input. Persistent reference updates must target an explicit writable fixture-
-authoring tree and then rebuild the reviewed ZIP.
+`output/<domain>/` tree. The corpus is read-only runtime input.
 
 Real-world `projects/*_assembly` entries are assembly-procedure documentation
 projects. They are valid schematic SVG/IR cases, but their PCB files are

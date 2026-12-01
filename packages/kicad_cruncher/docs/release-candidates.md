@@ -1,5 +1,10 @@
 # Release candidate construction
 
+> **2026-11-22 (owner):** KiCad Monkey's GitHub workflows (`ci.yml`,
+> `release.yml`, `pr-hygiene.yml`) and their release scripts are deleted, to be
+> rebuilt later. The CI candidates and publish workflow described below no
+> longer exist; nothing here can run until they are rebuilt.
+
 One successful full `CI` run constructs the reviewed release set from an exact
 source commit. The Linux Python-provider job produces Monkey's universal wheel.
 The consolidated Windows job produces:
@@ -11,10 +16,13 @@ The consolidated Windows job produces:
 - a Windows x64 Rust archive containing `kicad-cruncher.exe`, `kcr.exe`, and
   the qualified `geometer.exe` sidecar with its attestation and licenses.
 
-The Windows job restores the reviewed `KM_CORPUS` ZIP and builds the native
-helper once. It then runs the native SVG, physical-provider, design-facts,
-installed Python CLI, and Rust CLI migration gates sequentially against that
-shared setup. The Python distributions and Rust archive have separate
+The Windows job builds the native helper once. The reviewed corpus ZIP and
+every corpus-backed gate were removed on 2026-11-15 (owner: no GitHub tests for
+KiCad for now; the corpus lives only in the shared `WN_TEST_CORPUS`). The job
+now lints and unit-tests the Rust CLI but no longer builds, smokes or uploads
+the Rust archive, whose install smoke needs a corpus project, so the publish
+workflow's Rust archive download has no producer until that gate returns.
+Python commands do not select native providers. The Python distributions and Rust archive have separate
 manifests binding workflow run, commit, versions, filenames, sizes, and
 SHA-256 values. The Linux universal wheel has the same binding.
 

@@ -1,6 +1,9 @@
 #[path = "support/source_authoring/footprint_parity.rs"]
 mod parity;
 
+#[path = "support/footprint_rename.rs"]
+mod rename;
+
 use kicad_monkey_core::{
     ErrorKind, FootprintLimits, FootprintView, PcbFootprintMemberOwner, PcbLimits, PcbView, parse,
 };
@@ -15,6 +18,136 @@ const SOURCE: &str = r#"# header retained
   (future_extension (nested "must survive"))
 )
 "#;
+
+#[test]
+fn source_name_inventory_accepts_modern_and_legacy_declared_names() {
+    use kicad_monkey_core::footprint::source_footprint_name;
+
+    for (source, expected) in [
+        (r#"(footprint "Modern:Declared")"#, "Modern:Declared"),
+        ("(footprint ModernAtom)", "ModernAtom"),
+        (r#"(module "Legacy:Declared")"#, "Legacy:Declared"),
+        ("(module LegacyAtom)", "LegacyAtom"),
+        (r#"(module "Escaped\"name")"#, "Escaped\"name"),
+        (r#"(footprint "" (pad unparsed))"#, ""),
+    ] {
+        assert_eq!(source_footprint_name(source).unwrap(), expected, "{source}");
+    }
+    let source = format!("{}(module \"After a long prefix\")", " ".repeat(10_000));
+    assert_eq!(
+        source_footprint_name(&source).unwrap(),
+        "After a long prefix"
+    );
+    assert!(FootprintView::parse("(module LegacyAtom)", FootprintLimits::default()).is_err());
+}
+
+#[test]
+fn source_name_inventory_preserves_structure_and_error_locations() {
+    use kicad_monkey_core::footprint::source_footprint_name;
+
+    for source in [
+        "",
+        "(footprint)",
+        "(module)",
+        "(symbol Wrong)",
+        "(footprint A) (module B)",
+        "(module A",
+        "(module A))",
+        "(module (not-a-name))",
+    ] {
+        assert!(source_footprint_name(source).is_err(), "{source}");
+    }
+    let source = "\n# comment\n  (module)\n";
+    let error = source_footprint_name(source).unwrap_err();
+    let position = error.position.expect("source location");
+    assert_eq!(position.offset, source.find(')').unwrap());
+    assert_eq!(position.line, 3);
+    assert_eq!(position.column, 10);
+}
+
+#[test]
+fn model_visibility_legacy_offsets_and_resource_data_states_match_python_source() {
+    use kicad_monkey_core::EmbeddedDataPresence;
+    for (spelling, expected) in [
+        ("", None),
+        ("hide", Some(true)),
+        ("(hide)", Some(true)),
+        ("(hide yes)", Some(true)),
+        ("(hide no)", Some(false)),
+    ] {
+        let source = format!(
+            r#"(footprint "models" (layer "F.Cu")
+          (model "body.wrl" {spelling} (opacity .25) (at (xyz 1 -2 3))))"#
+        );
+        let view = FootprintView::parse(&source, FootprintLimits::default()).unwrap();
+        let model = view.models().next().unwrap().unwrap();
+        assert_eq!(model.hidden, expected);
+        assert_eq!(model.opacity, Some(0.25));
+        assert_eq!(model.offset, [25.4, -50.8, 3.0 * 25.4]);
+    }
+    for fields in [
+        "(hide yes) (hide no)",
+        "hide (hide yes)",
+        "(hide invalid)",
+        "(at (xyz 1 0 0)) (offset (xyz 1 0 0))",
+        "(offset (xyz nan 1 1))",
+        "(opacity inf)",
+    ] {
+        let source = format!(r#"(footprint "bad" (layer "F.Cu") (model "body.step" {fields}))"#);
+        let view = FootprintView::parse(&source, FootprintLimits::default()).unwrap();
+        assert!(view.models().next().unwrap().is_err(), "{fields}");
+    }
+    for (data, expected) in [
+        ("", EmbeddedDataPresence::Absent),
+        ("(data)", EmbeddedDataPresence::Empty),
+        (r#"(data "encoded")"#, EmbeddedDataPresence::Encoded),
+    ] {
+        let source = format!(
+            r#"(footprint "resources" (layer "F.Cu")
+          (embedded_files (file (name "body.step") (type model) {data})))"#
+        );
+        let view = FootprintView::parse(&source, FootprintLimits::default()).unwrap();
+        assert_eq!(
+            view.embedded_files().next().unwrap().unwrap().data_presence,
+            expected
+        );
+    }
+}
+
+#[test]
+fn authored_graphic_options_and_curves_are_visible_to_downstream_mapping() {
+    use kicad_monkey_core::PcbGraphicKind;
+    let source = r#"(footprint "facts" (layer "F.Cu")
+      (fp_rect (start 0 0) (end 1 1) (radius .2) (solder_mask_margin 0)
+        (locked yes) (layers "F.SilkS" "B.SilkS"))
+      (fp_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 2 1)) (layer "F.SilkS")))"#;
+    let view = FootprintView::parse(source, FootprintLimits::default()).unwrap();
+    let graphics = view.graphics().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(graphics.len(), 2);
+    assert_eq!(graphics[0].radius, Some(0.2));
+    assert_eq!(graphics[0].solder_mask_margin, Some(0.0));
+    assert!(graphics[0].locked && !graphics[0].layers.as_ref().unwrap().is_empty());
+    assert_eq!(graphics[0].stroke_width, None);
+    assert_eq!(graphics[0].effective_fill_for_layer("F.SilkS"), "solid");
+    assert_eq!(graphics[1].kind, PcbGraphicKind::Curve);
+}
+
+#[test]
+fn polygon_xy_does_not_silently_drop_extra_or_missing_coordinates() {
+    for record in [
+        "(xy 1)",
+        "(xy 1 2 extra)",
+        "(xy 1 2 (extra 3))",
+        "(unknown 1 2)",
+    ] {
+        let source = format!(
+            r#"(footprint "points" (layer "F.Cu")
+          (fp_poly (pts (xy 0 0) {record} (xy 2 0)) (layer "F.SilkS")))"#
+        );
+        let view = FootprintView::parse(&source, FootprintLimits::default()).unwrap();
+        assert!(view.graphics().next().unwrap().is_err(), "{record}");
+    }
+}
 
 #[test]
 fn typed_view_reads_name_properties_and_pads_without_a_generic_tree() {
@@ -401,24 +534,6 @@ fn standalone_object_limit_bounds_scalar_and_policy_fanout() {
         )
         .expect("exact pad view");
         exact.pads().next().expect("pad").expect("exact pad limit");
-
-        let one_under = FootprintView::parse(
-            source,
-            FootprintLimits {
-                max_object_nodes: 3,
-                ..FootprintLimits::default()
-            },
-        )
-        .expect("one-under pad view");
-        assert_eq!(
-            one_under
-                .pads()
-                .next()
-                .expect("pad")
-                .expect_err("nested pad scalar or policy limit")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
     }
 
     let model_source = r#"(footprint "Limited"

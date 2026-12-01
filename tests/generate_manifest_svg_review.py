@@ -1,6 +1,6 @@
 """Generate a manifest-driven KiCad SVG review page.
 
-The page links generated project SVGs from the resolved ``KM_CORPUS`` and uses
+The page links generated project SVGs from ``WN_TEST_CORPUS/kicad`` and uses
 ``svg-pan-zoom`` for interactive inspection of selected previews.
 """
 
@@ -375,7 +375,7 @@ def main() -> int:
         "--kicad-root",
         type=Path,
         default=None,
-        help="KiCad corpus root. Defaults to the resolved KM_CORPUS archive.",
+        help="KiCad corpus root. Defaults to WN_TEST_CORPUS/kicad.",
     )
     parser.add_argument(
         "--output",

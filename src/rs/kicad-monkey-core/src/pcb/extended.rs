@@ -144,6 +144,29 @@ impl<'a> PcbView<'a> {
             .transpose()
     }
 
+    /// Exact authored nominal board thickness, without the effective metadata default.
+    pub fn declared_board_thickness(&self) -> Result<Option<f64>, Error> {
+        let Some(general) = self.first_top_level("general") else {
+            return Ok(None);
+        };
+        let children = direct_children(
+            self.source,
+            general,
+            self.limits.max_object_children,
+            self.limits,
+        )?;
+        let Some(declaration) = child(&children, "thickness") else {
+            return Ok(None);
+        };
+        let [value] = exact_finite_values(
+            self.source,
+            declaration,
+            self.limits,
+            "thickness requires exactly one finite numeric value",
+        )?;
+        Ok(Some(value))
+    }
+
     pub fn metadata(&self) -> Result<PcbBoardMetadata, Error> {
         let general = self.first_top_level("general");
         let setup = self.first_top_level("setup");

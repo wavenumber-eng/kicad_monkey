@@ -7,15 +7,13 @@ Placed symbol instances in schematic documents.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from ._api_markers import public_api
 from .kicad_sexpr import QuotedString
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import (
-    find_element,
     find_all_elements,
-    get_value,
-    parse_maybe_absent_bool,
     unquote_string,
 )
 from .kicad_sch_enums import (
@@ -40,25 +38,33 @@ class SchSymbolPin:
     number: str = ""
     uuid: str = ""
     alternate: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchSymbolPin':
         """Parse from (pin "NUMBER" (uuid "...") (alternate "..."))."""
         number = unquote_string(sexp[1]) if len(sexp) > 1 else ""
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        reader = SexpReader(sexp, start_index=2)
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
-        alternate_elem = find_element(sexp, 'alternate')
+        alternate_elem = reader.take_last('alternate')
         alternate = unquote_string(alternate_elem[1]) if alternate_elem and len(alternate_elem) > 1 else None
 
-        return cls(number=number, uuid=uuid, alternate=alternate)
+        return cls(
+            number=number, uuid=uuid, alternate=alternate,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+        )
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
         result = ['pin', QuotedString(self.number)]
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.alternate:
             result.append(['alternate', QuotedString(self.alternate)])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -70,17 +76,6 @@ class SchSymbolInstanceVariant:
     ``sch_io_kicad_sexpr.cpp:953`` (saveSymbol). Each scalar bool is
     elided when the variant value matches the parent symbol's default,
     so ``Optional[bool]`` round-trips an absent token as ``None``.
-
-    S-expression form::
-
-        (variant (name "VariantName")
-            [(dnp yes/no)]
-            [(exclude_from_sim yes/no)]
-            [(in_bom yes/no)]
-            [(on_board yes/no)]
-            [(in_pos_files yes/no)]
-            [(field (name "...") (value "..."))]*
-        )
     """
     name: str = ""
     dnp: Optional[bool] = None
@@ -90,22 +85,25 @@ class SchSymbolInstanceVariant:
     in_pos_files: Optional[bool] = None
     # Ordered list of (field-name, field-value) overrides.
     fields: List[tuple] = field(default_factory=list)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchSymbolInstanceVariant':
-        name_elem = find_element(sexp, 'name')
+        reader = SexpReader(sexp, start_index=1)
+        name_elem = reader.take_last('name')
         name = unquote_string(name_elem[1]) if name_elem and len(name_elem) > 1 else ""
 
         def _opt_bool(tag: str) -> Optional[bool]:
-            elem = find_element(sexp, tag)
+            elem = reader.take_last(tag)
             if elem is None or len(elem) <= 1:
                 return None
             return elem[1] == 'yes'
 
         fields: List[tuple] = []
-        for f_elem in find_all_elements(sexp, 'field'):
-            fname_elem = find_element(f_elem, 'name')
-            fvalue_elem = find_element(f_elem, 'value')
+        for f_elem in reader.take_all('field'):
+            fr = SexpReader(f_elem, start_index=1)
+            fname_elem = fr.take_last('name')
+            fvalue_elem = fr.take_last('value')
             fname = unquote_string(fname_elem[1]) if fname_elem and len(fname_elem) > 1 else ""
             fvalue = unquote_string(fvalue_elem[1]) if fvalue_elem and len(fvalue_elem) > 1 else ""
             fields.append((fname, fvalue))
@@ -118,12 +116,11 @@ class SchSymbolInstanceVariant:
             on_board=_opt_bool('on_board'),
             in_pos_files=_opt_bool('in_pos_files'),
             fields=fields,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
         result: list = ['variant', ['name', QuotedString(self.name)]]
-        # Order matches saveSymbol (sch_io_kicad_sexpr.cpp:959-972):
-        # dnp, exclude_from_sim, in_bom, on_board, in_pos_files, then fields.
         for tag, value in (
             ('dnp', self.dnp),
             ('exclude_from_sim', self.exclude_from_sim),
@@ -137,41 +134,35 @@ class SchSymbolInstanceVariant:
             result.append(['field',
                            ['name', QuotedString(fname)],
                            ['value', QuotedString(fvalue)]])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchSymbolInstance:
-    """Instance path data for a symbol (project/path specific reference/value).
-
-    S-expression format (inside symbol element):
-        (instances
-            (project "ProjectName"
-                (path "/UUID"
-                    (reference "R1")
-                    (unit 1)
-                    [(variant ...)]*
-                )
-            )
-        )
-    """
+    """Instance path data for a symbol (project/path specific reference/value)."""
     project: str = ""
     path: str = ""
     reference: str = ""
     unit: int = 1
     variants: List[SchSymbolInstanceVariant] = field(default_factory=list)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, project_name: str, path_elem: list) -> 'SchSymbolInstance':
         """Parse from path element inside instances/project."""
         path = unquote_string(path_elem[1]) if len(path_elem) > 1 else ""
-        reference = unquote_string(get_value(path_elem, 'reference', ''))
-        unit = int(get_value(path_elem, 'unit', 1))
+        reader = SexpReader(path_elem, start_index=2)
+        reference = unquote_string(reader.take_value('reference', ''))
+        unit = int(reader.take_value('unit', 1))
         variants = [SchSymbolInstanceVariant.from_sexp(v)
-                    for v in find_all_elements(path_elem, 'variant')]
+                    for v in reader.take_all('variant')]
 
-        return cls(project=project_name, path=path, reference=reference,
-                   unit=unit, variants=variants)
+        return cls(
+            project=project_name, path=path, reference=reference,
+            unit=unit, variants=variants,
+            _unknown_sexp=reader.remaining(),
+        )
 
 
 @public_api
@@ -181,31 +172,6 @@ class SchSymbol:
 
     This is NOT the symbol definition - it's a placed instance that references
     a symbol from lib_symbols via lib_id.
-
-    S-expression format:
-        (symbol
-            (lib_id "Library:SymbolName")
-            (lib_name "Library")
-            (at X Y ANGLE)
-            (mirror x)
-            (unit N)
-            (convert N)
-            (exclude_from_sim no)
-            (in_bom yes)
-            (on_board yes)
-            (in_pos_files yes)
-            (dnp no)
-            (fields_autoplaced)
-            (uuid "...")
-            (property "Reference" "R1" (at X Y A) (effects ...))
-            (property "Value" "10k" ...)
-            ...
-            (pin "1" (uuid "..."))
-            (pin "2" (uuid "..."))
-            (instances
-                (project "..." (path "..." (reference "R1") (unit 1)))
-            )
-        )
     """
     lib_id: str = ""  # e.g., "Device:R" or "vendor_parts:ERJ-2RKF1002X"
     lib_name: str = ""  # Explicit library name (optional, KiCad 9)
@@ -217,6 +183,7 @@ class SchSymbol:
 
     unit: int = 1
     convert: int = 1  # Style variant (1=normal, 2=De Morgan)
+    body_style: Optional[int] = field(default=None, kw_only=True)  # KiCad 10
 
     # Flags
     exclude_from_sim: bool = False
@@ -237,6 +204,10 @@ class SchSymbol:
 
     uuid: str = ""
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_instances: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _instances_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -244,75 +215,79 @@ class SchSymbol:
         """Parse from (symbol (lib_id "...") (at X Y A) ...)."""
         from .kicad_sym_property import SymProperty
 
-        lib_id = unquote_string(get_value(sexp, 'lib_id', ''))
-        lib_name = unquote_string(get_value(sexp, 'lib_name', ''))
+        reader = SexpReader(sexp, start_index=1)
+        lib_id = unquote_string(reader.take_value('lib_id', ''))
+        lib_name = unquote_string(reader.take_value('lib_name', ''))
 
         # Position
-        at_elem = find_element(sexp, 'at')
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
         # Mirror
-        mirror_elem = find_element(sexp, 'mirror')
+        mirror_elem = reader.take_last('mirror')
         mirror = mirror_elem[1] if mirror_elem and len(mirror_elem) > 1 else None
 
-        unit = int(get_value(sexp, 'unit', 1))
-        convert = int(get_value(sexp, 'convert', 1))
+        unit = int(reader.take_value('unit', 1))
+        convert = int(reader.take_value('convert', 1))
+        body_style_val = reader.take_value('body_style')
+        body_style = int(body_style_val) if body_style_val is not None else None
 
-        # Flags - handle both keyword flags and value-based flags
-        exclude_from_sim_val = get_value(sexp, 'exclude_from_sim', 'no')
-        exclude_from_sim = exclude_from_sim_val == 'yes' if exclude_from_sim_val else False
+        # Flags
+        efs_val = reader.take_value('exclude_from_sim', 'no')
+        exclude_from_sim = efs_val == 'yes' if efs_val else False
 
-        in_bom_val = get_value(sexp, 'in_bom', 'yes')
+        in_bom_val = reader.take_value('in_bom', 'yes')
         in_bom = in_bom_val == 'yes' if in_bom_val else True
 
-        on_board_val = get_value(sexp, 'on_board', 'yes')
+        on_board_val = reader.take_value('on_board', 'yes')
         on_board = on_board_val == 'yes' if on_board_val else True
 
-        # `in_pos_files` is emitted by saveSymbol (sch_io_kicad_sexpr.cpp:774)
-        # between on_board and dnp; default true when absent.
-        in_pos_files_val = get_value(sexp, 'in_pos_files', 'yes')
+        in_pos_files_val = reader.take_value('in_pos_files', 'yes')
         in_pos_files = in_pos_files_val == 'yes' if in_pos_files_val else True
 
-        dnp_val = get_value(sexp, 'dnp', 'no')
+        dnp_val = reader.take_value('dnp', 'no')
         dnp = dnp_val == 'yes' if dnp_val else False
 
-        # KiCad 10 emits `(fields_autoplaced yes)` via KICAD_FORMAT::FormatBool;
-        # the parser at sch_io_kicad_sexpr_parser.cpp:3270 uses parseMaybeAbsentBool(true)
-        # so the empty `(fields_autoplaced)` form means True.
-        fields_autoplaced = parse_maybe_absent_bool(sexp, 'fields_autoplaced') or False
+        fa_present, fa_val, _ = reader.take_flag('fields_autoplaced')
+        fields_autoplaced = bool(fa_val) if fa_present else False
 
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         # Properties
-        properties = []
-        for prop_elem in find_all_elements(sexp, 'property'):
-            properties.append(SymProperty.from_sexp(prop_elem))
+        properties = [SymProperty.from_sexp(prop_elem) for prop_elem in reader.take_all('property')]
 
         # Pins
-        pins = []
-        for pin_elem in find_all_elements(sexp, 'pin'):
-            pins.append(SchSymbolPin.from_sexp(pin_elem))
+        pins = [SchSymbolPin.from_sexp(pin_elem) for pin_elem in reader.take_all('pin')]
 
         # Instances
         instances = []
-        instances_elem = find_element(sexp, 'instances')
+        instances_elem = reader.take_last('instances')
+        has_instances = instances_elem is not None
+        instances_unknown: List[Any] = []
         if instances_elem:
-            for project_elem in find_all_elements(instances_elem, 'project'):
+            ir = SexpReader(instances_elem, start_index=1)
+            for project_elem in ir.take_all('project'):
                 project_name = unquote_string(project_elem[1]) if len(project_elem) > 1 else ""
                 for path_elem in find_all_elements(project_elem, 'path'):
                     instances.append(SchSymbolInstance.from_sexp(project_name, path_elem))
+            instances_unknown = ir.remaining()
 
         return cls(
             lib_id=lib_id, lib_name=lib_name,
             at_x=at_x, at_y=at_y, at_angle=at_angle, mirror=mirror,
-            unit=unit, convert=convert,
+            unit=unit, convert=convert, body_style=body_style,
             exclude_from_sim=exclude_from_sim,
             in_bom=in_bom, on_board=on_board, in_pos_files=in_pos_files, dnp=dnp,
             fields_autoplaced=fields_autoplaced,
             properties=properties, pins=pins, instances=instances,
-            uuid=uuid, _raw_sexp=sexp
+            uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _has_instances=has_instances,
+            _instances_unknown=instances_unknown,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
@@ -330,6 +305,9 @@ class SchSymbol:
 
         result.append(['unit', self.unit])
 
+        if self.body_style is not None:
+            result.append(['body_style', self.body_style])
+
         if self.convert != 1:
             result.append(['convert', self.convert])
 
@@ -342,7 +320,7 @@ class SchSymbol:
         if self.fields_autoplaced:
             result.append(['fields_autoplaced', 'yes'])
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         for prop in self.properties:
@@ -352,9 +330,8 @@ class SchSymbol:
             result.append(pin.to_sexp())
 
         # Instances
-        if self.instances:
+        if self.instances or self._has_instances or self._instances_unknown:
             instances_elem: list = ['instances']
-            # Group by project
             by_project: Dict[str, list] = {}
             for inst in self.instances:
                 if inst.project not in by_project:
@@ -369,11 +346,14 @@ class SchSymbol:
                     path_elem.append(['unit', inst.unit])
                     for variant in inst.variants:
                         path_elem.append(variant.to_sexp())
+                    append_unclaimed(path_elem, inst._unknown_sexp)
                     project_elem.append(path_elem)
                 instances_elem.append(project_elem)
 
+            append_unclaimed(instances_elem, self._instances_unknown)
             result.append(instances_elem)
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     # Convenience properties

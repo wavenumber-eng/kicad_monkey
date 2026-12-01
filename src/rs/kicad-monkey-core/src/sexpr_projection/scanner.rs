@@ -3,16 +3,9 @@ use super::*;
 pub(super) fn scan_form_spans_unsorted(
     source: &str,
     selector: &Selector,
-    limits: ProjectionLimits,
 ) -> Result<Vec<FormSpan>, Error> {
     selector.validate()?;
-    if source.len() > limits.max_source_bytes {
-        return Err(resource_error(
-            "Projection source exceeds max_source_bytes",
-            Position::START,
-        ));
-    }
-    let mut scanner = FormScanner::new(selector, limits);
+    let mut scanner = FormScanner::new(selector);
     for token in Lexer::new(source) {
         scanner.consume(token?)?;
     }
@@ -21,17 +14,15 @@ pub(super) fn scan_form_spans_unsorted(
 
 struct FormScanner<'selector, 'source> {
     selector: &'selector Selector,
-    limits: ProjectionLimits,
     stack: Vec<Frame<Cow<'source, str>>>,
     spans: Vec<FormSpan>,
     saw_root: bool,
 }
 
 impl<'selector, 'source> FormScanner<'selector, 'source> {
-    fn new(selector: &'selector Selector, limits: ProjectionLimits) -> Self {
+    fn new(selector: &'selector Selector) -> Self {
         Self {
             selector,
-            limits,
             stack: Vec::new(),
             spans: Vec::new(),
             saw_root: false,
@@ -47,12 +38,7 @@ impl<'selector, 'source> FormScanner<'selector, 'source> {
     }
 
     fn open(&mut self, position: Position) -> Result<(), Error> {
-        if self.stack.len() > self.limits.max_depth {
-            return Err(resource_error(
-                "Projection nesting exceeds max_depth",
-                position,
-            ));
-        }
+        // The scanner keeps an explicit stack, so nesting has no ceiling.
         self.finish_missing_parent_head();
         let visible = self.stack.last().is_none_or(|parent| parent.scan_children);
         self.stack.push(Frame {
@@ -116,7 +102,7 @@ impl<'selector, 'source> FormScanner<'selector, 'source> {
             path.push(head.to_string());
         }
         let span = closed_span(frame, path, position);
-        self.retain_selected_span(span, position)
+        self.retain_selected_span(span)
     }
 
     fn consume_teardrop_close(&mut self) -> bool {
@@ -132,14 +118,8 @@ impl<'selector, 'source> FormScanner<'selector, 'source> {
         true
     }
 
-    fn retain_selected_span(&mut self, span: FormSpan, position: Position) -> Result<(), Error> {
+    fn retain_selected_span(&mut self, span: FormSpan) -> Result<(), Error> {
         self.spans.push(span);
-        if self.spans.len() > self.limits.max_selected_forms {
-            return Err(resource_error(
-                "Projection selection exceeds max_selected_forms",
-                position,
-            ));
-        }
         Ok(())
     }
 
@@ -182,12 +162,6 @@ impl<'selector, 'source> FormScanner<'selector, 'source> {
     }
 
     fn set_frame_head(&mut self, token: Token<'source>) -> Result<(), Error> {
-        if token.lexeme.len() > self.limits.max_head_bytes {
-            return Err(resource_error(
-                "Projection form head exceeds max_head_bytes",
-                token.position,
-            ));
-        }
         let head = token_head(&token);
         let (visible, depth) = {
             let frame = self.stack.last_mut().expect("head has an active frame");

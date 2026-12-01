@@ -4,12 +4,14 @@ from pathlib import Path
 
 import pytest
 
+from kicad_monkey.kicad_pcb import KiCadPcb, from_kicad_pcb
 from kicad_monkey.testing.corpus import (
     get_kicad_common_boards_dir,
     get_kicad_common_footprints_dir,
     get_kicad_common_reference_schematics_dir,
     get_kicad_common_reference_symbols_dir,
     get_kicad_common_reference_worksheets_dir,
+    real_world_cases,
 )
 from _suite_paths import KICAD_MODULE_ROOT, KICAD_PACKAGE_ROOT
 
@@ -35,14 +37,89 @@ def footprint_test_cases_dir() -> Path:
     return get_kicad_common_footprints_dir()
 
 
+def _pcb_cases() -> list[tuple[str, Path]]:
+    """Shared-corpus boards plus the board of every real_world case."""
+    cases = [
+        (path.parent.name, path)
+        for path in sorted(get_kicad_common_boards_dir().glob("**/*.kicad_pcb"))
+    ]
+    cases.extend(
+        (f"real_world/{case.key}", case.board)
+        for case in real_world_cases()
+        if case.board is not None
+    )
+    return cases
+
+
 def get_all_pcb_files() -> list[Path]:
-    """Discover all .kicad_pcb files in the shared KiCad board corpus."""
-    return sorted(get_kicad_common_boards_dir().glob("**/*.kicad_pcb"))
+    """Discover every board the whole-board parser sweeps run over."""
+    return [path for _case_id, path in _pcb_cases()]
 
 
 def get_pcb_test_ids() -> list[str]:
     """Get human-readable test case IDs for PCB files."""
-    return [p.parent.name for p in get_all_pcb_files()]
+    return [case_id for case_id, _path in _pcb_cases()]
+
+
+# =============================================================================
+# One parsed board at a time
+# =============================================================================
+#
+# The real_world boards are large, and the whole-board sweeps check many
+# read-only properties of each one. ``pytest_collection_modifyitems`` runs a
+# module's board-parametrized tests board by board, so this one-entry cache
+# parses and round-trips each board once per module and holds only one board.
+
+_BOARD_CACHE: dict[str, object] = {}
+
+
+def parsed_pcb(pcb_path: Path) -> KiCadPcb:
+    """Return the board parsed from ``pcb_path``; treat it as read-only."""
+    key = str(pcb_path)
+    if _BOARD_CACHE.get("path") != key:
+        _BOARD_CACHE.clear()
+        _BOARD_CACHE["path"] = key
+        _BOARD_CACHE["pcb"] = from_kicad_pcb(pcb_path)
+    return _BOARD_CACHE["pcb"]  # type: ignore[return-value]
+
+
+def roundtrip_pcb(pcb_path: Path) -> tuple[KiCadPcb, str, KiCadPcb]:
+    """Return ``(parsed, serialized, reparsed)`` for ``pcb_path``; read-only."""
+    pcb1 = parsed_pcb(pcb_path)
+    if "roundtrip" not in _BOARD_CACHE:
+        output = pcb1.to_string()
+        _BOARD_CACHE["roundtrip"] = (output, KiCadPcb.from_string(output))
+    output, pcb2 = _BOARD_CACHE["roundtrip"]  # type: ignore[misc]
+    return pcb1, output, pcb2
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Run each module's ``pcb_path`` tests board by board, keeping module order."""
+    def params(item: pytest.Item) -> dict[str, object]:
+        return getattr(getattr(item, "callspec", None), "params", {})
+
+    board_order: dict[str, int] | None = None
+    start = 0
+    while start < len(items):
+        module = getattr(items[start], "module", None)
+        end = start + 1
+        while end < len(items) and getattr(items[end], "module", None) is module:
+            end += 1
+        block = items[start:end]
+        in_stratum = Path(str(items[start].path)).parent == STRATUM_DIR
+        if in_stratum and any("pcb_path" in params(item) for item in block):
+            if board_order is None:
+                board_order = {
+                    str(path): index for index, path in enumerate(get_all_pcb_files())
+                }
+            order = board_order
+
+            def board_rank(item: pytest.Item) -> int:
+                path = params(item).get("pcb_path")
+                return order.get(str(path), -1) if path is not None else -1
+
+            items[start:end] = sorted(block, key=board_rank)
+        start = end
 
 
 def get_all_footprint_files() -> list[Path]:

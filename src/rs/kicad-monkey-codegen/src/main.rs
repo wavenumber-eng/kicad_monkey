@@ -12,8 +12,9 @@ use std::process::{Command, Stdio};
 use typify::{TypeSpace, TypeSpaceSettings};
 
 mod config_projection;
+mod text_contract;
 
-const SCHEMAS: [(&str, &str); 40] = [
+const SCHEMAS: [(&str, &str); 30] = [
     ("BoardPlotDocument.json", "board_plot_document.rs"),
     ("BoardPlotRequest.json", "board_plot_request.rs"),
     ("BoardPlotResult.json", "board_plot_result.rs"),
@@ -56,31 +57,6 @@ const SCHEMAS: [(&str, &str); 40] = [
     ("FontResolutionRequest.json", "font_resolution_request.rs"),
     ("ShapingRecord.json", "shaping_record.rs"),
     ("OutlineVector.json", "outline_vector.rs"),
-    ("NativeHandshake.json", "native_handshake.rs"),
-    ("NativeHandshakeA1.json", "native_handshake_a1.rs"),
-    ("NativeHandshakeA2.json", "native_handshake_a2.rs"),
-    (
-        "NativeDesignFactsRequest.json",
-        "native_design_facts_request.rs",
-    ),
-    (
-        "NativeDesignFactsResult.json",
-        "native_design_facts_result.rs",
-    ),
-    (
-        "NativeDesignFactsRequestA1.json",
-        "native_design_facts_request_a1.rs",
-    ),
-    (
-        "NativeDesignFactsResultA1.json",
-        "native_design_facts_result_a1.rs",
-    ),
-    (
-        "NativeSvgRenderRequest.json",
-        "native_svg_render_request.rs",
-    ),
-    ("NativeSvgRenderResult.json", "native_svg_render_result.rs"),
-    ("NativeError.json", "native_error.rs"),
 ];
 
 const PLOTTER_OPERATION_KINDS: [(&str, &str, &str); 14] = [
@@ -436,24 +412,6 @@ const SCHEMATIC_SHEET_OPERATION_KINDS: [(&str, &str, &str); 6] = [
     ),
 ];
 
-const SCHEMATIC_REQUEST_U64_FIELDS: [&str; 15] = [
-    "max_source_bytes",
-    "max_worksheet_bytes",
-    "max_output_bytes",
-    "max_text_bytes",
-    "max_metadata_bytes",
-    "max_image_encoded_bytes",
-    "max_image_decoded_bytes",
-    "max_image_pixels",
-    "max_image_decode_work",
-    "max_symbol_overlap_checks",
-    "max_text_variable_bytes",
-    "max_worksheet_bitmap_encoded_bytes",
-    "max_worksheet_bitmap_decoded_bytes",
-    "max_worksheet_bitmap_pixels",
-    "max_worksheet_bitmap_decode_work",
-];
-
 fn main() -> Result<()> {
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments
@@ -478,8 +436,6 @@ fn main() -> Result<()> {
         validate_plotter_operation_kinds(schema_name, &schema)?;
         flatten_board_footprint_operation_extensions(schema_name, &mut schema)?;
         project_schematic_request_fields(schema_name, &mut schema)?;
-        project_native_external_references(schema_name, &mut schema)?;
-        project_native_handshake_tuple(schema_name, &mut schema)?;
         project_for_typify(&mut schema);
         promote_disjoint_record_unions(&mut schema);
         project_tri_state_via_drill_layers(&mut schema);
@@ -701,9 +657,6 @@ fn project_generated_presence(
         return Ok(source);
     }
     let mut projected = source;
-    if schema_name == "SchematicPlotRequest.json" {
-        projected = project_schematic_request_u64_strings(projected)?;
-    }
     let is_document = matches!(
         schema_name,
         "BoardPlotDocument.json"
@@ -1111,19 +1064,6 @@ fn schema_allows_null(schema: &Value) -> bool {
     })
 }
 
-fn project_schematic_request_u64_strings(mut source: String) -> Result<String> {
-    for field_name in SCHEMATIC_REQUEST_U64_FIELDS {
-        let field = format!("    pub {field_name}: ::std::string::String,");
-        if source.matches(&field).count() != 1 {
-            bail!("SchematicPlotRequest.json {field_name} uint64 projection changed");
-        }
-        let replacement =
-            format!("    #[serde(deserialize_with = \"crate::deserialize_u64_string\")]\n{field}");
-        source = source.replacen(&field, &replacement, 1);
-    }
-    rustfmt(&source)
-}
-
 fn project_schematic_junction_color(mut source: String) -> Result<String> {
     let structure = "SchematicJunctionPlotRecord";
     let structure_marker = format!("pub struct {structure} {{");
@@ -1194,11 +1134,13 @@ fn generate(schema_name: &str, value: Value) -> Result<String> {
         "crate::JavaScriptSafeInteger",
         [].into_iter(),
     );
-    settings.with_replacement(
-        "TextSafeInteger",
-        "crate::JavaScriptSafeInteger",
-        [].into_iter(),
-    );
+    if !text_contract::replace_text_contract_types(schema_name, &mut settings) {
+        settings.with_replacement(
+            "TextSafeInteger",
+            "crate::JavaScriptSafeInteger",
+            [].into_iter(),
+        );
+    }
     settings.with_replacement(
         "NonNegativeFiniteFloat",
         "crate::NonNegativeFiniteFloat",
@@ -1223,48 +1165,6 @@ fn generate(schema_name: &str, value: Value) -> Result<String> {
     );
     settings.with_replacement("StableTextId", "crate::StableTextId", [].into_iter());
     settings.with_replacement("NonEmptyText", "::std::string::String", [].into_iter());
-    if matches!(
-        schema_name,
-        "NativeDesignFactsRequest.json" | "NativeDesignFactsRequestA1.json"
-    ) {
-        settings.with_replacement(
-            "NativeSourceBundleManifestProjection",
-            "crate::generated::source_bundle_manifest::SourceBundleManifestA0",
-            [].into_iter(),
-        );
-    }
-    if matches!(
-        schema_name,
-        "NativeDesignFactsResult.json" | "NativeDesignFactsResultA1.json"
-    ) {
-        settings.with_replacement(
-            "NativeCompiledSchematicGraphProjection",
-            "crate::generated::compiled_schematic_graph::CompiledSchematicGraphA0",
-            [].into_iter(),
-        );
-    }
-    if schema_name == "NativeSvgRenderRequest.json" {
-        settings.with_replacement(
-            "NativeFootprintPlotDocumentProjection",
-            "::serde_json::Value",
-            [].into_iter(),
-        );
-        settings.with_replacement(
-            "NativeSymbolPlotDocumentProjection",
-            "::serde_json::Value",
-            [].into_iter(),
-        );
-        settings.with_replacement(
-            "NativeBoardPlotDocumentProjection",
-            "::serde_json::Value",
-            [].into_iter(),
-        );
-        settings.with_replacement(
-            "NativeSchematicPlotDocumentProjection",
-            "::serde_json::Value",
-            [].into_iter(),
-        );
-    }
     let mut type_space = TypeSpace::new(&settings);
     type_space.add_root_schema(schema)?;
     let body = type_space.to_stream().to_string();
@@ -1272,110 +1172,6 @@ fn generate(schema_name: &str, value: Value) -> Result<String> {
         format!("// Generated from TypeSpec JSON Schema through typify. Do not edit.\n\n{body}\n");
     let syntax = syn::parse_file(&source).context("parse generated Rust")?;
     rustfmt(&prettyplease::unparse(&syntax))
-}
-
-fn project_native_handshake_tuple(schema_name: &str, schema: &mut Value) -> Result<()> {
-    let expected: &[&str] = match schema_name {
-        "NativeHandshakeA1.json" => &["design-facts", "render-svg"],
-        "NativeHandshakeA2.json" => &["design-facts", "render-svg", "design-facts-a1"],
-        _ => return Ok(()),
-    };
-    let operations = schema
-        .pointer_mut("/properties/operations")
-        .and_then(Value::as_object_mut)
-        .context("NativeHandshakeA1.json missing operations schema")?;
-    if operations.get("minItems") != Some(&Value::from(expected.len()))
-        || operations.get("maxItems") != Some(&Value::from(expected.len()))
-    {
-        bail!("{schema_name} operations tuple length changed");
-    }
-    let prefix_items = operations
-        .remove("prefixItems")
-        .and_then(|value| value.as_array().cloned())
-        .with_context(|| format!("{schema_name} operations tuple projection changed"))?;
-    if prefix_items.len() != expected.len()
-        || prefix_items
-            .iter()
-            .zip(expected.iter().copied())
-            .any(|(item, expected)| item.get("const").and_then(Value::as_str) != Some(expected))
-    {
-        bail!("{schema_name} operations tuple order changed");
-    }
-    operations.insert(
-        "items".to_owned(),
-        serde_json::json!({ "anyOf": prefix_items }),
-    );
-    Ok(())
-}
-
-fn project_native_external_references(schema_name: &str, schema: &mut Value) -> Result<()> {
-    if schema_name == "NativeSvgRenderRequest.json" {
-        let references = [
-            (
-                "/$defs/NativeFootprintSvgDocument/properties/value/$ref",
-                "urn:wavenumber:schema:kicad_monkey.footprint_plot.document:a0",
-                "NativeFootprintPlotDocumentProjection",
-            ),
-            (
-                "/$defs/NativeSymbolSvgDocument/properties/value/$ref",
-                "urn:wavenumber:schema:kicad_monkey.symbol_plot.document:a0",
-                "NativeSymbolPlotDocumentProjection",
-            ),
-            (
-                "/$defs/NativeBoardSvgDocument/properties/value/$ref",
-                "urn:wavenumber:schema:kicad_monkey.board_plot.document:a0",
-                "NativeBoardPlotDocumentProjection",
-            ),
-            (
-                "/$defs/NativeSchematicSvgDocument/properties/value/$ref",
-                "urn:wavenumber:schema:kicad_monkey.schematic_plot.document:a0",
-                "NativeSchematicPlotDocumentProjection",
-            ),
-        ];
-        for (pointer, external, projection) in references {
-            project_native_reference(schema_name, schema, pointer, external, projection)?;
-        }
-        return Ok(());
-    }
-    let (pointer, external, projection) = match schema_name {
-        "NativeDesignFactsRequest.json" | "NativeDesignFactsRequestA1.json" => (
-            "/properties/manifest/$ref",
-            "urn:wavenumber:schema:kicad_monkey.source_bundle_manifest:a0",
-            "NativeSourceBundleManifestProjection",
-        ),
-        "NativeDesignFactsResult.json" | "NativeDesignFactsResultA1.json" => (
-            "/properties/compiled_schematic_graph/$ref",
-            "urn:wavenumber:schema:kicad_monkey.compiled_schematic_graph:a0",
-            "NativeCompiledSchematicGraphProjection",
-        ),
-        _ => return Ok(()),
-    };
-    project_native_reference(schema_name, schema, pointer, external, projection)
-}
-
-fn project_native_reference(
-    schema_name: &str,
-    schema: &mut Value,
-    pointer: &str,
-    external: &str,
-    projection: &str,
-) -> Result<()> {
-    let reference = schema
-        .pointer_mut(pointer)
-        .with_context(|| format!("missing {schema_name} external contract reference"))?;
-    if reference.as_str() != Some(external) {
-        bail!("{schema_name} external contract reference changed");
-    }
-    *reference = Value::String(format!("#/$defs/{projection}"));
-    let definitions = schema
-        .as_object_mut()
-        .context("native transport schema root must be an object")?
-        .entry("$defs")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-        .with_context(|| format!("invalid {schema_name} definitions"))?;
-    definitions.insert(projection.to_owned(), serde_json::json!({"type": "object"}));
-    Ok(())
 }
 
 fn rustfmt(source: &str) -> Result<String> {

@@ -12,7 +12,7 @@ Represents text on PCB layers with full support for:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
@@ -23,7 +23,8 @@ from .kicad_base import (
     has_flag,
     unquote_string,
 )
-from .kicad_primitives import RenderCache
+from .kicad_primitives import Effects, Font, RenderCache
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
 from .kicad_pcb_polygon_ops import PolygonSet, DEFAULT_ERROR_MM
 from .kicad_sexpr import SexpList
 
@@ -31,126 +32,6 @@ from .kicad_sexpr import SexpList
 if TYPE_CHECKING:
     from .kicad_geometry import TextParams, RenderedGeometry
     from .kicad_text import KiCadTextRenderer
-
-
-# =============================================================================
-# Supporting Data Classes
-# =============================================================================
-
-@dataclass(slots=True)
-class Font:
-    """Font parameters for text elements.
-
-    `thickness` is `None` when the source omitted `(thickness ...)` —
-    KiCad's "auto thickness" form, elided on canonical emit per
-    ``EDA_TEXT::Format`` in `kicad/common/eda_text.cpp`.
-
-    KiCad serializes ``(size height width)`` even though the in-memory
-    ``TEXT_ATTRIBUTES`` vector stores ``x=width`` and ``y=height``
-    (``parseEDA_TEXT`` reads height then width), so ``size_x`` holds the
-    second file value and ``size_y`` the first.
-    """
-    face: Optional[str] = None
-    size_x: float = 1.27
-    size_y: float = 1.27
-    thickness: Optional[float] = None
-    bold: bool = False
-    italic: bool = False
-    line_spacing: Optional[float] = None
-
-    @classmethod
-    def from_sexp(cls, sexp: list) -> 'Font':
-        """Parse from s-expression."""
-        font_elem = find_element(sexp, 'font')
-        if not font_elem:
-            return cls()
-
-        face = get_value(font_elem, 'face')
-        size_elem = find_element(font_elem, 'size')
-        size_y = float(size_elem[1]) if size_elem and len(size_elem) > 1 else 1.27
-        size_x = float(size_elem[2]) if size_elem and len(size_elem) > 2 else 1.27
-        thickness_elem = find_element(font_elem, 'thickness')
-        thickness = float(thickness_elem[1]) if thickness_elem and len(thickness_elem) > 1 else None
-        line_spacing_elem = find_element(font_elem, 'line_spacing')
-        line_spacing = (
-            float(line_spacing_elem[1])
-            if line_spacing_elem and len(line_spacing_elem) > 1
-            else None
-        )
-        bold = has_flag(font_elem, 'bold') or get_value(font_elem, 'bold') == 'yes'
-        italic = has_flag(font_elem, 'italic') or get_value(font_elem, 'italic') == 'yes'
-
-        return cls(
-            face=unquote_string(face) if face else None,
-            size_x=size_x,
-            size_y=size_y,
-            thickness=thickness,
-            line_spacing=line_spacing,
-            bold=bold,
-            italic=italic
-        )
-
-    @property
-    def effective_thickness(self) -> float:
-        """Resolved thickness for renderers needing a concrete pen width.
-        Falls back to KiCad's normal/bold auto-thickness rules when None."""
-        if self.thickness is not None:
-            return self.thickness
-        text_width = abs(self.size_x) or abs(self.size_y)
-        if not text_width:
-            return 0.15
-        pen_width = text_width / 5.0 if self.bold else text_width / 8.0
-        min_size = min(abs(self.size_x), abs(self.size_y))
-        if min_size:
-            pen_width = min(pen_width, min_size * 0.25)
-        return pen_width
-
-    def to_sexp(self) -> list:
-        result: SexpList = ['font']
-        if self.face:
-            result.append(['face', QuotedString(self.face)])
-        result.append(['size', self.size_y, self.size_x])
-        if self.line_spacing is not None and self.line_spacing != 1.0:
-            result.append(['line_spacing', self.line_spacing])
-        if self.thickness is not None:
-            result.append(['thickness', self.thickness])
-        if self.bold:
-            result.append(['bold', 'yes'])
-        if self.italic:
-            result.append(['italic', 'yes'])
-        return result
-
-
-@dataclass(slots=True)
-class Effects:
-    """Text effects including font and justification."""
-    font: Font = field(default_factory=Font)
-    justify: Optional[List[str]] = None
-    hide: bool = False
-
-    @classmethod
-    def from_sexp(cls, sexp: list) -> 'Effects':
-        """Parse from s-expression."""
-        effects_elem = find_element(sexp, 'effects')
-        if not effects_elem:
-            return cls()
-
-        font = Font.from_sexp(effects_elem)
-        justify_elem = find_element(effects_elem, 'justify')
-        justify = list(justify_elem[1:]) if justify_elem else None
-        # KiCad 9 nested (hide yes) inside (effects ...); KiCad 10 hoists
-        # it to the parent text element. Accept either form on parse.
-        hide = has_flag(effects_elem, 'hide') or get_value(effects_elem, 'hide') == 'yes'
-
-        return cls(font=font, justify=justify, hide=hide)
-
-    def to_sexp(self) -> list:
-        result = ['effects', self.font.to_sexp()]
-        if self.justify:
-            result.append(['justify'] + self.justify)
-        if self.hide:
-            result.append('hide')
-        return result
 
 
 # =============================================================================
@@ -190,6 +71,8 @@ class GrText(ToPolyMixin):
     uuid: Optional[str] = None
     effects: Effects = field(default_factory=Effects)
     render_cache: Optional[RenderCache] = None
+    locked: bool = field(default=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     # Class-level renderer instance (lazy initialized)
@@ -198,16 +81,33 @@ class GrText(ToPolyMixin):
     @classmethod
     def from_sexp(cls, sexp: list) -> 'GrText':
         """Parse from s-expression."""
-        text = unquote_string(sexp[1])
-        x, y, angle = _get_at(sexp)
+        from .kicad_graphic_source import _board_text_source_value, _graphic_locked
 
-        layer_elem = find_element(sexp, 'layer')
+        text = unquote_string(_board_text_source_value(sexp))
+        locked = _graphic_locked(sexp)
+        # Optional leading bare `locked` sits at index 1 before the positional text at index 2
+        text_index = 2 if (len(sexp) > 2 and type(sexp[1]) is str and sexp[1] == 'locked') else 1
+        reader = SexpReader(sexp, start_index=1)
+        reader.claim(text_index)
+        reader.take_flag('locked')
+
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = float(at_elem[3]) if len(at_elem) > 3 else 0.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
+
+        layer_elem = reader.take_last('layer')
         layer = unquote_string(layer_elem[1]) if layer_elem else FRONT_SILKSCREEN_LAYER
         knockout = has_flag(layer_elem, 'knockout') if layer_elem else False
 
-        uuid = unquote_string(get_value(sexp, 'uuid'))
-        effects = Effects.from_sexp(sexp)
-        render_cache = RenderCache.from_sexp(sexp)
+        uuid = preserve_uuid(reader.take_value('uuid'))
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['gr_text', effects_elem]) if effects_elem is not None else Effects()
+        rc_elem = reader.take_last('render_cache')
+        render_cache = RenderCache.from_sexp(['gr_text', rc_elem]) if rc_elem is not None else None
 
         return cls(
             text=text,
@@ -217,6 +117,8 @@ class GrText(ToPolyMixin):
             uuid=uuid,
             effects=effects,
             render_cache=render_cache,
+            locked=locked,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -227,12 +129,15 @@ class GrText(ToPolyMixin):
         # KiCad's reader requires the angle slot even when zero (drift inventory #1).
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
+        if self.locked:
+            result.append(['locked', 'yes'])
+
         layer_elem = ['layer', QuotedString(self.layer)]
         if self.knockout:
             layer_elem.append('knockout')
         result.append(layer_elem)
 
-        if self.uuid:
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
 
         result.append(self.effects.to_sexp())
@@ -240,6 +145,7 @@ class GrText(ToPolyMixin):
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     @property
@@ -402,10 +308,13 @@ class GrText(ToPolyMixin):
         """
         Calculate knockout text margin using KiCad's formula.
 
-        From KiCad gr_text.h GetKnockoutTextMargin():
-            margin = max(thickness / 2.0, size_y / 9.0)
+        KiCad 10.0.8's ``GetKnockoutTextMargin`` (include/gr_text.h:95-98)
+        with its integer rounding: the larger of half the clamped pen and a
+        ninth of the text height; see ``kicad_pcb_to_ir._knockout_margin_nm``.
 
         Returns:
             Margin in mm to expand bounding box for knockout background
         """
-        return max(self.font.effective_thickness / 2.0, self.font.size_y / 9.0)
+        from .kicad_pcb_to_ir import _knockout_margin_nm
+
+        return _knockout_margin_nm(self.font) / 1_000_000

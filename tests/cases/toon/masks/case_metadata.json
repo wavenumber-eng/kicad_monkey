@@ -1,0 +1,30 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "toon",
+  "case": "masks",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "toon_masks.kicad_pro",
+  "purpose": "Board masks for model illustrations, judged on the rendered result: one part U1 whose model crosses the board surface in both views is drawn over the board edge, board material, an open NPTH bore, a tented via and an interior cutout. A fake illustrator returns uncut.b0.json and clipped.b0.json, two colours, and pixels.json gives the expected colour at each point in the top and the mirrored bottom view; Python and Rust read the same files.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/toon_masks.kicad_pcb was written by hand and saved by kicad-cli 10.0.8 `pcb upgrade --force`, which also wrote KiCad's checksum for the embedded masks_part.step. That STEP is a placeholder with an empty DATA section; tests answer its requests with the fake results.",
+    "input/toon_masks.kicad_pro is KiCad 10.0.8's new-project template (share/kicad/template/kicad.kicad_pro) with its meta.filename set.",
+    "input/toon_masks.kicad_sch is blank: what kicad-cli 10.0.8 `sch upgrade --force` saves from a header-only schematic.",
+    "uncut.b0.json and clipped.b0.json are Geometer model illustration geometry B0 pairs (metadata and geometry), as the kcr cache stores them; they pass Geometer's validating decoders."
+  ],
+  "files": [
+    {
+      "path": "input/toon_masks.kicad_pcb",
+      "sha256": "523d9d20a4c46f0d7d403d3d19494d5384398bb16d8e1429b497bedc5e2b4c8a"
+    },
+    {
+      "path": "input/toon_masks.kicad_pro",
+      "sha256": "83f70abdaa6ab188f74d59d62e3c91d0042aa00bc54fe60140ff558c0330b0fa"
+    },
+    {
+      "path": "input/toon_masks.kicad_sch",
+      "sha256": "ac884ffac8830db088b14da27e2a7655039da767b4dcdceeecaf2b876bb3af02"
+    }
+  ],
+  "references": {}
+}

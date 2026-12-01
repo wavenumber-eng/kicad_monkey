@@ -7,7 +7,7 @@ Hierarchical sheet symbols and pins for multi-sheet designs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterator, List, Optional, Tuple
+from typing import Any, Iterator, List, Optional, Tuple
 
 from ._api_markers import public_api
 from .kicad_defaults import (
@@ -15,12 +15,9 @@ from .kicad_defaults import (
     KICAD_DEFAULT_SHEET_WIDTH_MM,
 )
 from .kicad_sexpr import QuotedString
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import (
-    find_element,
     find_all_elements,
-    get_value,
-    has_flag,
-    parse_maybe_absent_bool,
     unquote_string,
 )
 from .kicad_primitives import Stroke, Effects
@@ -30,22 +27,7 @@ from .kicad_sch_symbol import SchSymbolInstanceVariant
 
 @dataclass
 class SchSheetPin:
-    """Pin on a hierarchical sheet symbol.
-
-    Connects signals from the parent sheet into the child sheet.
-
-    S-expression format:
-        (pin "PinName" TYPE
-            (at X Y ANGLE)
-            (uuid "...")
-            (effects
-                (font (size 1.27 1.27))
-                (justify left)
-            )
-        )
-
-    TYPE is one of: input, output, bidirectional, tri_state, passive
-    """
+    """Pin on a hierarchical sheet symbol."""
     name: str = ""
     shape: LabelShape = LabelShape.INPUT
     at_x: float = 0.0
@@ -54,6 +36,8 @@ class SchSheetPin:
     effects: Optional[Effects] = None
     uuid: str = ""
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -61,66 +45,52 @@ class SchSheetPin:
         """Parse from (pin "name" TYPE (at X Y A) ...)."""
         name = unquote_string(sexp[1]) if len(sexp) > 1 else ""
 
-        # Shape/type is the second positional argument
         shape_str = sexp[2] if len(sexp) > 2 and isinstance(sexp[2], str) else "input"
         try:
             shape = LabelShape(shape_str)
         except ValueError:
             shape = LabelShape.INPUT
 
-        # Position
-        at_elem = find_element(sexp, 'at')
+        start_idx = 3 if len(sexp) > 2 and isinstance(sexp[2], str) else 2
+        reader = SexpReader(sexp, start_index=start_idx)
+
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
-        effects = Effects.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['pin', effects_elem]) if effects_elem is not None else Effects()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             name=name, shape=shape,
             at_x=at_x, at_y=at_y, at_angle=at_angle,
-            effects=effects, uuid=uuid, _raw_sexp=sexp
+            effects=effects, uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
         result = ['pin', QuotedString(self.name), self.shape.value]
 
-        # KiCad's reader requires the angle slot even when zero (drift inventory #1).
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         if self.effects:
             result.append(self.effects.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchSheetProperty:
-    """Property on a hierarchical sheet (like Sheetname, Sheetfile).
-
-    Sheet properties are routed through SCH_IO_KICAD_SEXPR::saveField
-    (sch_io_kicad_sexpr.cpp:997 / called at :1117). KiCad always emits
-    ``(show_name yes/no)`` and ``(do_not_autoplace yes/no)`` via
-    KICAD_FORMAT::FormatBool, plus an optional ``(hide yes)`` when
-    !IsVisible.
-
-    S-expression format:
-        (property "Sheetname" "PowerSupply"
-            (at X Y ANGLE)
-            [(hide yes)]
-            (show_name yes/no)
-            (do_not_autoplace yes/no)
-            (effects
-                (font (size 3.81 3.81) ...)
-                (justify left bottom)
-            )
-        )
-    """
+    """Property on a hierarchical sheet (like Sheetname, Sheetfile)."""
     key: str = ""
     value: str = ""
     at_x: float = 0.0
@@ -131,6 +101,12 @@ class SchSheetProperty:
     hide: bool = False
     effects: Optional[Effects] = None
 
+    id: Optional[int] = field(default=None, kw_only=True)
+    _show_name_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _do_not_autoplace_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -138,31 +114,31 @@ class SchSheetProperty:
         """Parse from (property "key" "value" (at X Y A) ...)."""
         key = unquote_string(sexp[1]) if len(sexp) > 1 else ""
         value = unquote_string(sexp[2]) if len(sexp) > 2 else ""
+        reader = SexpReader(sexp, start_index=3)
 
-        # Position
-        at_elem = find_element(sexp, 'at')
+        id_val = reader.take_value('id')
+        prop_id = int(id_val) if id_val is not None else None
+
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
-        # KiCad has used three forms for these flags across versions:
-        #   - bare token  `show_name`
-        #   - empty list  `(show_name)`
-        #   - sub-list    `(show_name yes/no)`  (KiCad 10 canonical)
-        def _bool_flag(name: str) -> bool:
-            if has_flag(sexp, name):
-                return True
-            elem = find_element(sexp, name)
-            if elem is None:
-                return False
-            if len(elem) <= 1:
-                return True
-            return elem[1] == 'yes'
+        sn_present, sn_val, _ = reader.take_flag('show_name')
+        show_name = bool(sn_val) if sn_present else False
+        show_name_explicit_no = bool(sn_present and sn_val is False)
 
-        show_name = _bool_flag('show_name')
-        do_not_autoplace = _bool_flag('do_not_autoplace')
-        effects = Effects.from_sexp(sexp)
-        hide = _bool_flag('hide') or (effects is not None and effects.hide)
+        dna_present, dna_val, _ = reader.take_flag('do_not_autoplace')
+        do_not_autoplace = bool(dna_val) if dna_present else False
+        do_not_autoplace_explicit_no = bool(dna_present and dna_val is False)
+
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['property', effects_elem]) if effects_elem is not None else Effects()
+
+        hide_present, hide_val, _ = reader.take_flag('hide')
+        hide_on_self = bool(hide_present and hide_val)
+        hide_explicit_no = bool(hide_present and hide_val is False)
+        hide = hide_on_self or (effects is not None and effects.hide)
 
         return cls(
             key=key, value=value,
@@ -170,95 +146,89 @@ class SchSheetProperty:
             show_name=show_name,
             do_not_autoplace=do_not_autoplace,
             hide=hide,
-            effects=effects, _raw_sexp=sexp
+            effects=effects,
+            id=prop_id,
+            _show_name_explicit_no=show_name_explicit_no,
+            _do_not_autoplace_explicit_no=do_not_autoplace_explicit_no,
+            _hide_on_self=hide_on_self,
+            _hide_explicit_no=hide_explicit_no,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
-        """Serialize to S-expression list.
-
-        Mirrors saveField (sch_io_kicad_sexpr.cpp:997) emit order:
-        property, at, [hide], show_name, do_not_autoplace, effects.
-        KiCad 10's parser rejects the bare-token `show_name` form, so
-        we emit the (show_name yes) sub-list when True.
-        kicad-cli canonicalises both yes/no on save; emitting only the
-        true case lets oracle-style upgrade reach parity.
-        """
+        """Serialize to S-expression list."""
         result = ['property', QuotedString(self.key), QuotedString(self.value)]
 
-        # KiCad's reader requires the angle slot even when zero (drift inventory #1).
+        if self.id is not None:
+            result.append(['id', self.id])
+
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
-        if self.hide:
+        nested_hide = self.effects is not None and self.effects.hide and not self._hide_on_self
+        if self.hide and not nested_hide:
             result.append(['hide', 'yes'])
+        elif not self.hide and self._hide_explicit_no:
+            result.append(['hide', 'no'])
 
         if self.show_name:
             result.append(['show_name', 'yes'])
+        elif self._show_name_explicit_no:
+            result.append(['show_name', 'no'])
 
         if self.do_not_autoplace:
             result.append(['do_not_autoplace', 'yes'])
+        elif self._do_not_autoplace_explicit_no:
+            result.append(['do_not_autoplace', 'no'])
 
         if self.effects:
-            result.append(self.effects.to_sexp())
+            if not self.hide and self.effects.hide:
+                result.append(Effects(
+                    font=self.effects.font,
+                    justify=self.effects.justify,
+                    hide=False,
+                    href=self.effects.href,
+                    _hide_style=self.effects._hide_style,
+                    _hide_explicit_no=self.effects._hide_explicit_no,
+                    _unknown_sexp=self.effects._unknown_sexp,
+                ).to_sexp())
+            else:
+                result.append(self.effects.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchSheetInstance:
-    """Per-project sheet instance path emitted inside (sheet (instances ...)).
-
-    KiCad emits these via saveSheet (sch_io_kicad_sexpr.cpp:1208) as::
-
-        (instances
-            (project "ProjectName"
-                (path "/UUID/.../UUID" (page "1") [(variant ...)]*)
-            )
-        )
-
-    The variant overrides reuse the same shape as
-    ``SchSymbolInstanceVariant`` — saveSheet (line 1214) elides the
-    bool fields when they match the sheet's defaults but does not emit
-    on_board / in_pos_files at all, so those will round-trip as None.
-    """
+    """Per-project sheet instance path emitted inside (sheet (instances ...))."""
     project: str = ""
     path: str = ""
     page: str = ""
     variants: List[SchSymbolInstanceVariant] = field(default_factory=list)
+    _has_empty_page: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, project_name: str, path_elem: list) -> 'SchSheetInstance':
         path = unquote_string(path_elem[1]) if len(path_elem) > 1 else ""
-        page = unquote_string(get_value(path_elem, 'page', ''))
+        reader = SexpReader(path_elem, start_index=2)
+        page_raw = reader.take_value('page')
+        page = unquote_string(page_raw) if page_raw is not None else ""
+        has_empty_page = page_raw is not None and page == ""
         variants = [SchSymbolInstanceVariant.from_sexp(v)
-                    for v in find_all_elements(path_elem, 'variant')]
-        return cls(project=project_name, path=path, page=page, variants=variants)
+                    for v in reader.take_all('variant')]
+        return cls(
+            project=project_name, path=path, page=page, variants=variants,
+            _has_empty_page=has_empty_page,
+            _unknown_sexp=reader.remaining(),
+        )
 
 
 @public_api
 @dataclass
 class SchSheet:
-    """Hierarchical sheet symbol in a schematic.
-
-    Represents a sub-schematic that can be navigated into.
-    Contains pins for signal connections between sheets.
-
-    S-expression format:
-        (sheet
-            (at X Y)
-            (size W H)
-            (exclude_from_sim no)
-            (in_bom yes)
-            (on_board yes)
-            (dnp no)
-            (stroke (width 0.254) (type solid))
-            (fill (color 255 255 255 1))
-            (uuid "...")
-            (property "Sheetname" "..." (at X Y A) (effects ...))
-            (property "Sheetfile" "..." (at X Y A) (effects ...))
-            (pin "PinName" input (at X Y A) (uuid "...") (effects ...))
-            ...
-        )
-    """
+    """Hierarchical sheet symbol in a schematic."""
     at_x: float = 0.0
     at_y: float = 0.0
     size_x: float = KICAD_DEFAULT_SHEET_WIDTH_MM
@@ -285,18 +255,22 @@ class SchSheet:
     # Per-project instance paths (with optional variant overrides)
     instances: List[SchSheetInstance] = field(default_factory=list)
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _fill_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _has_instances: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _instances_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchSheet':
         """Parse from (sheet (at X Y) (size W H) ...)."""
-        # Position
-        at_elem = find_element(sexp, 'at')
+        reader = SexpReader(sexp, start_index=1)
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
 
-        # Size
-        size_elem = find_element(sexp, 'size')
+        size_elem = reader.take_last('size')
         size_x = (
             float(size_elem[1])
             if size_elem and len(size_elem) > 1
@@ -309,29 +283,31 @@ class SchSheet:
         )
 
         # Flags
-        exclude_from_sim_val = get_value(sexp, 'exclude_from_sim', 'no')
-        exclude_from_sim = exclude_from_sim_val == 'yes' if exclude_from_sim_val else False
+        efs_val = reader.take_value('exclude_from_sim', 'no')
+        exclude_from_sim = efs_val == 'yes' if efs_val else False
 
-        in_bom_val = get_value(sexp, 'in_bom', 'yes')
+        in_bom_val = reader.take_value('in_bom', 'yes')
         in_bom = in_bom_val == 'yes' if in_bom_val else True
 
-        on_board_val = get_value(sexp, 'on_board', 'yes')
+        on_board_val = reader.take_value('on_board', 'yes')
         on_board = on_board_val == 'yes' if on_board_val else True
 
-        dnp_val = get_value(sexp, 'dnp', 'no')
+        dnp_val = reader.take_value('dnp', 'no')
         dnp = dnp_val == 'yes' if dnp_val else False
 
-        # KiCad 10 emits `(fields_autoplaced yes)` via KICAD_FORMAT::FormatBool;
-        # parser uses parseMaybeAbsentBool(true) — empty `(fields_autoplaced)` means True.
-        fields_autoplaced = parse_maybe_absent_bool(sexp, 'fields_autoplaced') or False
+        fa_present, fa_val, _ = reader.take_flag('fields_autoplaced')
+        fields_autoplaced = bool(fa_val) if fa_present else False
 
-        stroke = Stroke.from_sexp(sexp)
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['sheet', stroke_elem]) if stroke_elem is not None else Stroke()
 
         # Fill color
         fill_color = None
-        fill_elem = find_element(sexp, 'fill')
+        fill_unknown: List[Any] = []
+        fill_elem = reader.take_last('fill')
         if fill_elem:
-            color_elem = find_element(fill_elem, 'color')
+            fr = SexpReader(fill_elem, start_index=1)
+            color_elem = fr.take_last('color')
             if color_elem and len(color_elem) >= 5:
                 fill_color = (
                     int(color_elem[1]),
@@ -339,27 +315,24 @@ class SchSheet:
                     int(color_elem[3]),
                     float(color_elem[4])
                 )
+            fill_unknown = fr.remaining()
 
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
-        # Properties
-        properties = []
-        for prop_elem in find_all_elements(sexp, 'property'):
-            properties.append(SchSheetProperty.from_sexp(prop_elem))
+        properties = [SchSheetProperty.from_sexp(prop_elem) for prop_elem in reader.take_all('property')]
+        pins = [SchSheetPin.from_sexp(pin_elem) for pin_elem in reader.take_all('pin')]
 
-        # Pins
-        pins = []
-        for pin_elem in find_all_elements(sexp, 'pin'):
-            pins.append(SchSheetPin.from_sexp(pin_elem))
-
-        # Instance paths (saveSheet, sch_io_kicad_sexpr.cpp:1208)
         instances = []
-        instances_elem = find_element(sexp, 'instances')
+        instances_elem = reader.take_last('instances')
+        has_instances = instances_elem is not None
+        instances_unknown: List[Any] = []
         if instances_elem:
-            for project_elem in find_all_elements(instances_elem, 'project'):
+            ir = SexpReader(instances_elem, start_index=1)
+            for project_elem in ir.take_all('project'):
                 project_name = unquote_string(project_elem[1]) if len(project_elem) > 1 else ""
                 for path_elem in find_all_elements(project_elem, 'path'):
                     instances.append(SchSheetInstance.from_sexp(project_name, path_elem))
+            instances_unknown = ir.remaining()
 
         return cls(
             at_x=at_x, at_y=at_y,
@@ -370,6 +343,11 @@ class SchSheet:
             stroke=stroke, fill_color=fill_color,
             uuid=uuid, properties=properties, pins=pins,
             instances=instances,
+            _has_empty_uuid=has_empty_uuid,
+            _fill_unknown=fill_unknown,
+            _has_instances=has_instances,
+            _instances_unknown=instances_unknown,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -389,11 +367,15 @@ class SchSheet:
 
         result.append(self.stroke.to_sexp())
 
-        if self.fill_color:
-            result.append(['fill', ['color', self.fill_color[0], self.fill_color[1],
-                                    self.fill_color[2], self.fill_color[3]]])
+        if self.fill_color or self._fill_unknown:
+            fill_elem: list = ['fill']
+            if self.fill_color:
+                fill_elem.append(['color', self.fill_color[0], self.fill_color[1],
+                                  self.fill_color[2], self.fill_color[3]])
+            append_unclaimed(fill_elem, self._fill_unknown)
+            result.append(fill_elem)
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         for prop in self.properties:
@@ -403,9 +385,8 @@ class SchSheet:
             result.append(pin.to_sexp())
 
         # Instance paths
-        if self.instances:
+        if self.instances or self._has_instances or self._instances_unknown:
             instances_elem: list = ['instances']
-            # Group by project, preserving first-seen order.
             by_project: dict = {}
             for inst in self.instances:
                 by_project.setdefault(inst.project, []).append(inst)
@@ -413,14 +394,17 @@ class SchSheet:
                 project_elem: list = ['project', QuotedString(project_name)]
                 for inst in project_instances:
                     path_elem: list = ['path', QuotedString(inst.path)]
-                    if inst.page:
+                    if inst.page or inst._has_empty_page:
                         path_elem.append(['page', QuotedString(inst.page)])
                     for variant in inst.variants:
                         path_elem.append(variant.to_sexp())
+                    append_unclaimed(path_elem, inst._unknown_sexp)
                     project_elem.append(path_elem)
                 instances_elem.append(project_elem)
+            append_unclaimed(instances_elem, self._instances_unknown)
             result.append(instances_elem)
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     # Convenience properties

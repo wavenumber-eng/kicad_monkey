@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString, SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
+from .kicad_padstack import Padstack
 from typing import TYPE_CHECKING
 
 from .kicad_base import (
@@ -31,6 +33,7 @@ from .kicad_pcb_other import (
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
+    from .kicad_pcb_routing import FrontBackOptBool
 
 
 @dataclass
@@ -39,12 +42,17 @@ class PadCustomOptions:
 
     clearance: Optional[str] = None
     anchor: Optional[str] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "PadCustomOptions":
+        reader = SexpReader(sexp)
+        clearance = reader.take_value("clearance")
+        anchor = reader.take_value("anchor")
         return cls(
-            clearance=unquote_string(get_value(sexp, "clearance")) or None,
-            anchor=unquote_string(get_value(sexp, "anchor")) or None,
+            clearance=unquote_string(clearance) if clearance is not None else None,
+            anchor=unquote_string(anchor) if anchor is not None else None,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
@@ -53,6 +61,7 @@ class PadCustomOptions:
             result.append(["clearance", self.clearance])
         if self.anchor:
             result.append(["anchor", self.anchor])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -65,25 +74,33 @@ class PadCustomPrimitive:
     width: Optional[float] = None
     fill: Optional[FillType] = None
     _raw_sexp: Optional[list] = field(default=None, repr=False)
+    # Source acquisition must not claim a complete polygon after dropping arcs
+    # or unknown point records. Consumers use this public bounded source fact.
+    unsupported_point_kinds: Tuple[str, ...] = ()
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "PadCustomPrimitive":
         primitive_type = str(sexp[0]) if sexp else ""
+        reader = SexpReader(sexp)
         points: List[Tuple[float, float]] = []
         width: Optional[float] = None
         fill: Optional[FillType] = None
+        unsupported_point_kinds = []
 
-        pts_elem = find_element(sexp, "pts")
+        pts_elem = reader.take_last("pts")
         if pts_elem:
-            for xy in find_all_elements(pts_elem, "xy"):
-                if len(xy) >= 3:
-                    points.append((float(xy[1]), float(xy[2])))
+            for child in pts_elem[1:]:
+                if isinstance(child, list) and len(child) == 3 and str(child[0]) == "xy":
+                    points.append((float(child[1]), float(child[2])))
+                else:
+                    unsupported_point_kinds.append(str(child[0]) if isinstance(child, list) and child else "unknown")
 
-        width_val = get_value(sexp, "width")
+        width_val = reader.take_value("width")
         if width_val is not None:
             width = float(width_val)
 
-        fill_val = get_value(sexp, "fill")
+        fill_val = reader.take_value("fill")
         if fill_val is not None:
             fill_s = unquote_string(fill_val)
             if fill_s == "yes":
@@ -99,6 +116,8 @@ class PadCustomPrimitive:
             width=width,
             fill=fill,
             _raw_sexp=sexp,
+            unsupported_point_kinds=tuple(unsupported_point_kinds),
+            _unknown_sexp=reader.remaining(),
         )
 
     @property
@@ -108,7 +127,7 @@ class PadCustomPrimitive:
 
     def to_sexp(self) -> list:
         # Keep unsupported primitive types verbatim for round-trip stability.
-        if self.primitive_type != "gr_poly":
+        if self.primitive_type != "gr_poly" or self.unsupported_point_kinds:
             return self._raw_sexp if self._raw_sexp is not None else [self.primitive_type]
 
         result: SexpList = [self.primitive_type]
@@ -118,6 +137,7 @@ class PadCustomPrimitive:
             result.append(["width", self.width])
         if self.fill is not None:
             result.append(["fill", self.fill.value])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -128,7 +148,7 @@ class TeardropParameters:
     Mirrors ``TEARDROP_PARAMETERS`` and ``PCB_IO_KICAD_SEXPR::formatTeardropParameters``
     (pcb_io_kicad_sexpr.cpp:781-799). Order of children on emit:
     best_length_ratio, max_length, best_width_ratio, max_width, curved_edges,
-    filter_ratio, enabled, allow_two_segments, prefer_zone_connections.
+    filter_ratio, enabled, allow_two_segments, prefer_zone_connections, curve_points.
     """
 
     best_length_ratio: Optional[float] = None
@@ -140,18 +160,26 @@ class TeardropParameters:
     enabled: Optional[bool] = None
     allow_two_segments: Optional[bool] = None
     prefer_zone_connections: Optional[bool] = None
+    curve_points: Optional[int] = field(default=None, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: Optional[list]) -> Optional["TeardropParameters"]:
         if sexp is None:
             return None
 
+        reader = SexpReader(sexp)
+
         def _f(name: str) -> Optional[float]:
-            v = get_value(sexp, name)
+            v = reader.take_value(name)
             return float(v) if v is not None else None
 
+        def _i(name: str) -> Optional[int]:
+            v = reader.take_value(name)
+            return int(v) if v is not None else None
+
         def _b(name: str) -> Optional[bool]:
-            v = get_value(sexp, name)
+            v = reader.take_value(name)
             if v is None:
                 return None
             return unquote_string(v).lower() in ("yes", "true", "1")
@@ -166,6 +194,8 @@ class TeardropParameters:
             enabled=_b("enabled"),
             allow_two_segments=_b("allow_two_segments"),
             prefer_zone_connections=_b("prefer_zone_connections"),
+            curve_points=_i("curve_points"),
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
@@ -180,6 +210,8 @@ class TeardropParameters:
             result.append(["max_width", self.max_width])
         if self.curved_edges is not None:
             result.append(["curved_edges", "yes" if self.curved_edges else "no"])
+        if self.curve_points is not None:
+            result.append(["curve_points", self.curve_points])
         if self.filter_ratio is not None:
             result.append(["filter_ratio", self.filter_ratio])
         if self.enabled is not None:
@@ -188,6 +220,7 @@ class TeardropParameters:
             result.append(["allow_two_segments", "yes" if self.allow_two_segments else "no"])
         if self.prefer_zone_connections is not None:
             result.append(["prefer_zone_connections", "yes" if self.prefer_zone_connections else "no"])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -225,7 +258,7 @@ def _parse_pad_size(sexp: list) -> tuple[float, float]:
     )
 
 
-def _parse_pad_drill_fields(sexp: list) -> dict[str, Any]:
+def _parse_pad_drill_fields(drill_elem: Optional[list]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "drill": None,
         "drill_oval": False,
@@ -233,34 +266,50 @@ def _parse_pad_drill_fields(sexp: list) -> dict[str, Any]:
         "drill_height": None,
         "drill_offset_x": None,
         "drill_offset_y": None,
+        "_drill_unknown": [],
     }
-    drill_elem = find_element(sexp, 'drill')
     if not drill_elem or len(drill_elem) <= 1:
         return fields
 
     if drill_elem[1] == 'oval':
         numeric_values: list[float] = []
+        drill_unknown: list[Any] = []
         for item in drill_elem[2:]:
             if isinstance(item, list):
                 if len(item) >= 3 and item[0] == "offset":
                     fields["drill_offset_x"] = float(item[1])
                     fields["drill_offset_y"] = float(item[2])
+                else:
+                    drill_unknown.append(item)
                 continue
-            numeric_values.append(float(item))
+            try:
+                numeric_values.append(float(item))
+            except (ValueError, TypeError):
+                drill_unknown.append(item)
         fields["drill_oval"] = True
         fields["drill_width"] = numeric_values[0] if numeric_values else None
         fields["drill_height"] = numeric_values[1] if len(numeric_values) > 1 else None
         fields["drill"] = fields["drill_width"]
+        fields["_drill_unknown"] = drill_unknown
         return fields
 
+    drill_unknown = []
+    start_idx = 1
     try:
-        fields["drill"] = float(drill_elem[1])
+        if not isinstance(drill_elem[1], list):
+            fields["drill"] = float(drill_elem[1])
+            start_idx = 2
     except (ValueError, TypeError):
         pass
-    for item in drill_elem[2:]:
+    # pcbnew reads the offset with or without a size: an SMD pad saved as
+    # (drill (offset x y)) moves its copper by it (JumperlessV5r7 TP18/TP28).
+    for item in drill_elem[start_idx:]:
         if isinstance(item, list) and len(item) >= 3 and item[0] == "offset":
             fields["drill_offset_x"] = float(item[1])
             fields["drill_offset_y"] = float(item[2])
+        else:
+            drill_unknown.append(item)
+    fields["_drill_unknown"] = drill_unknown
     return fields
 
 
@@ -333,25 +382,30 @@ def _parse_pad_custom_fields(sexp: list) -> dict[str, Any]:
 
 def _pad_drill_to_sexp(pad: "Pad") -> list | None:
     if pad.drill_oval and pad.drill_width is not None:
-        drill_elem = ['drill', 'oval', pad.drill_width]
+        drill_elem: list = ['drill', 'oval', pad.drill_width]
         if pad.drill_height is not None:
             drill_elem.append(pad.drill_height)
         if pad.drill_offset_x is not None and pad.drill_offset_y is not None:
             drill_elem.append(['offset', pad.drill_offset_x, pad.drill_offset_y])
+        append_unclaimed(drill_elem, pad._drill_unknown)
         return drill_elem
 
-    if pad.drill is None:
+    has_offset = pad.drill_offset_x is not None and pad.drill_offset_y is not None
+    if pad.drill is None and not has_offset and not pad._drill_unknown:
         return None
-    drill_elem = ['drill', pad.drill]
-    if pad.drill_offset_x is not None and pad.drill_offset_y is not None:
+    drill_elem = ['drill']
+    if pad.drill is not None:
+        drill_elem.append(pad.drill)
+    if has_offset:
         drill_elem.append(['offset', pad.drill_offset_x, pad.drill_offset_y])
+    append_unclaimed(drill_elem, pad._drill_unknown)
     return drill_elem
 
 
 def _append_pad_optional_fields(result: list, pad: "Pad") -> None:
     for key, value in (
-        ("pinfunction", QuotedString(pad.pinfunction) if pad.pinfunction else None),
-        ("pintype", QuotedString(pad.pintype) if pad.pintype else None),
+        ("pinfunction", QuotedString(pad.pinfunction) if pad.pinfunction is not None else None),
+        ("pintype", QuotedString(pad.pintype) if pad.pintype is not None else None),
         ("die_length", pad.die_length),
         ("solder_mask_margin", pad.solder_mask_margin),
         ("solder_paste_margin", pad.solder_paste_margin),
@@ -442,42 +496,90 @@ class Pad:
     zone_layer_connections: Optional[ZoneLayerConnections] = None
     custom_options: Optional[PadCustomOptions] = None
     custom_primitives: List[PadCustomPrimitive] = field(default_factory=list)
+    padstack: Padstack | None = None
+    pad_property: Optional[str] = field(default=None, kw_only=True)
+    tenting: Optional["FrontBackOptBool"] = field(default=None, kw_only=True)
+    _drill_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Pad':
+        from .kicad_pcb_routing import FrontBackOptBool
+
         number = unquote_string(sexp[1])
         pad_type = PadType(sexp[2])
         shape = PadShape(sexp[3])
-        x, y, angle = get_at(sexp)
-        size_x, size_y = _parse_pad_size(sexp)
+        reader = SexpReader(sexp, start_index=4)
 
-        layers_elem = find_element(sexp, 'layers')
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = float(at_elem[3]) if len(at_elem) > 3 else 0.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
+
+        size_elem = reader.take_last('size')
+        size_x = float(size_elem[1]) if size_elem else 0.0
+        size_y = float(size_elem[2]) if size_elem else 0.0
+
+        layers_elem = reader.take_last('layers')
         layers = [unquote_string(layer) for layer in layers_elem[1:]] if layers_elem else []
 
-        net_elem = find_element(sexp, 'net')
+        net_elem = reader.take_last('net')
         net = NetRef.from_pad_sexp(net_elem)
 
-        uuid = unquote_string(get_value(sexp, 'uuid'))
-        pinfunction = unquote_string(get_value(sexp, "pinfunction"))
-        pintype = unquote_string(get_value(sexp, "pintype"))
+        uuid = preserve_uuid(reader.take_value('uuid'))
+        raw_pinfunction = reader.take_value("pinfunction")
+        raw_pintype = reader.take_value("pintype")
+        pinfunction = unquote_string(raw_pinfunction) if raw_pinfunction is not None else None
+        pintype = unquote_string(raw_pintype) if raw_pintype is not None else None
 
-        teardrops = TeardropParameters.from_sexp(find_element(sexp, "teardrops"))
+        raw_prop = reader.take_value("property")
+        pad_property = unquote_string(raw_prop) if raw_prop is not None else None
+
+        tenting_elem = reader.take_last("tenting")
+        tenting = FrontBackOptBool.from_sexp(tenting_elem, preserve_none=True) if tenting_elem is not None else None
+
+        teardrops_elem = reader.take_last("teardrops")
+        teardrops = TeardropParameters.from_sexp(teardrops_elem)
+
+        drill_elem = reader.take_last("drill")
+        drill_fields = _parse_pad_drill_fields(drill_elem)
+
+        # Claim all known helper-parsed tags on reader so only genuinely unknown
+        # children (e.g., future KiCad 11 tokens) flow into `_unknown_sexp`.
+        for tag in (
+            "die_length", "rect_delta", "roundrect_rratio", "chamfer_ratio", "chamfer",
+            "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio",
+            "clearance", "thermal_bridge_width", "thermal_bridge_angle", "thermal_gap",
+            "zone_connect", "remove_unused_layers", "keep_end_layers",
+            "backdrill", "tertiary_drill", "front_post_machining", "back_post_machining",
+            "zone_layer_connections", "options", "primitives",
+        ):
+            reader.take_all(tag)
+
+        padstack_elem = reader.take_last("padstack")
 
         return cls(
             number=number, pad_type=pad_type, shape=shape,
             at_x=x, at_y=y, at_angle=angle,
             size_x=size_x, size_y=size_y,
-            **_parse_pad_drill_fields(sexp),
+            **drill_fields,
             layers=layers, net=net, uuid=uuid,
             pinfunction=pinfunction,
             pintype=pintype,
+            pad_property=pad_property,
+            tenting=tenting,
             **_parse_pad_geometry_fields(sexp),
             **_parse_pad_clearance_fields(sexp),
             teardrops=teardrops,
             **_parse_pad_connection_fields(sexp),
             **_parse_pad_postprocessing_fields(sexp),
             **_parse_pad_custom_fields(sexp),
+            padstack=Padstack.from_sexp(padstack_elem) if padstack_elem is not None else None,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -886,6 +988,11 @@ class Pad:
         if net_elem:
             result.append(net_elem)
 
+        if self.pad_property is not None:
+            result.append(['property', self.pad_property])
+        if self.tenting is not None:
+            result.append(self.tenting.to_sexp('tenting'))
+
         # Order matches pcb_io_kicad_sexpr.cpp:1936-1973: clearance, zone_connect,
         # thermal_bridge_width, thermal_bridge_angle, thermal_gap.
         _append_pad_optional_fields(result, self)
@@ -893,13 +1000,16 @@ class Pad:
         _append_pad_presence_bool(result, "keep_end_layers", self.keep_end_layers)
         _append_pad_postprocessing(result, self)
         _append_pad_custom_shape(result, self)
+        if self.padstack is not None:
+            result.append(self.padstack.to_sexp())
 
         # Per pcb_io_kicad_sexpr.cpp:2104, (teardrops ...) is emitted after the
         # custom-shape primitives block (only when non-default).
         if self.teardrops is not None:
             result.append(self.teardrops.to_sexp())
 
-        if self.uuid:
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
 
         return result

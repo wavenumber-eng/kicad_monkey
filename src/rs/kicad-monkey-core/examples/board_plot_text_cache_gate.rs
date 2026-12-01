@@ -1,8 +1,8 @@
-use kicad_monkey_contracts::generated::shaping_record::ShapingInput;
+use cad_text_realization::ShapingInput;
 use kicad_monkey_core::{
     BoardPlotLimits, BoardPlotRecord, BoardTableOperation, BoardTextBoxOperation,
-    BoardTextVariables, PlotterTextCacheLimits, PlotterTextCacheResources, PlotterTextFont,
-    TextContour, TextPoint, TextRenderCache, TextRenderCacheLimits, TextRenderCachePolygon,
+    BoardTextVariables, PLOTTER_TEXT_MAX_ERROR, PlotterTextCacheResources, PlotterTextFont,
+    TextContour, TextPoint, TextRenderCache, TextRenderCachePolygon,
     board_plot_document_with_text_cache_sidecar, write_text_render_cache_a0,
 };
 use serde::Deserialize;
@@ -58,7 +58,7 @@ fn run() -> Result<Vec<u8>, String> {
     }];
     let resources = PlotterTextCacheResources {
         fonts: &fonts,
-        limits: PlotterTextCacheLimits::default(),
+        max_error: PLOTTER_TEXT_MAX_ERROR,
     };
     let document = board_plot_document_with_text_cache_sidecar(
         &board,
@@ -119,8 +119,7 @@ fn run() -> Result<Vec<u8>, String> {
             })
             .collect(),
     };
-    write_text_render_cache_a0(&cache, TextRenderCacheLimits::default())
-        .map_err(|error| format!("write cache: {error}"))
+    write_text_render_cache_a0(&cache).map_err(|error| format!("write cache: {error}"))
 }
 
 fn usage() -> String {

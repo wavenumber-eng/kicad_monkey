@@ -177,6 +177,141 @@ pub(super) fn assert_standalone_presentation(
     assert_standalone_text_and_boxes(&footprint_view);
 }
 
+/// Every authored dimension reads back field for field, in the forms KiCad
+/// 10.0.8 writes (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:886-998).
+#[allow(
+    clippy::cognitive_complexity,
+    clippy::too_many_lines,
+    reason = "integration test readback helper verifies every authored dimension field against parsed board output"
+)]
+pub(super) fn assert_board_dimensions(
+    board_document: &kicad_monkey_core::PcbDocument,
+    authored: &[AuthoredDimension],
+) {
+    let view = board_document.view().expect("board view");
+    let rows = view
+        .dimensions()
+        .collect::<Result<Vec<_>, _>>()
+        .expect("board dimensions");
+    assert_eq!(rows.len(), authored.len());
+    for (index, (row, value)) in rows.iter().zip(authored).enumerate() {
+        assert_eq!(row.kind, value.kind.source_token());
+        assert_eq!(row.layer, value.layer);
+        assert_eq!(row.locked, value.locked);
+        assert_eq!(row.uuid.as_deref(), Some(value.uuid.as_str()));
+        for (actual, expected) in row.points.iter().zip([value.start, value.end]) {
+            assert_close(actual.x, expected.x_mm);
+            assert_close(actual.y, expected.y_mm);
+        }
+        match &value.kind {
+            AuthoredDimensionKind::Aligned {
+                height_mm,
+                extension_height_mm,
+                arrow_direction,
+            } => {
+                assert_close(row.height, *height_mm);
+                assert_close(row.style.extension_height, *extension_height_mm);
+                assert_eq!(row.style.arrow_direction, arrow_direction.source_token());
+                assert_eq!(row.orientation, None);
+            }
+            AuthoredDimensionKind::Orthogonal {
+                height_mm,
+                extension_height_mm,
+                arrow_direction,
+                orientation,
+            } => {
+                assert_close(row.height, *height_mm);
+                assert_close(row.style.extension_height, *extension_height_mm);
+                assert_eq!(row.style.arrow_direction, arrow_direction.source_token());
+                assert_eq!(row.orientation, Some(orientation.source_code()));
+            }
+            AuthoredDimensionKind::Leader { text_frame } => {
+                assert_eq!(row.style.text_frame, Some(text_frame.source_code()));
+            }
+            AuthoredDimensionKind::Center => assert_eq!(row.style.text_frame, None),
+            AuthoredDimensionKind::Radial { leader_length_mm } => {
+                assert_close(row.leader_length.expect("leader length"), *leader_length_mm);
+            }
+        }
+        let format = value.format.clone().unwrap_or_default();
+        assert_eq!(row.format.prefix, format.prefix);
+        assert_eq!(row.format.suffix, format.suffix);
+        assert_eq!(row.format.units, format.units.source_code());
+        assert_eq!(row.format.units_format, format.units_format.source_code());
+        assert_eq!(row.format.precision, format.precision);
+        assert_eq!(row.format.override_value, format.override_value);
+        assert_eq!(row.format.suppress_zeroes, format.suppress_zeroes);
+        assert_close(row.style.thickness, value.style.thickness_mm);
+        assert_close(row.style.arrow_length, value.style.arrow_length_mm);
+        assert_close(row.style.extension_offset, value.style.extension_offset_mm);
+        assert_eq!(
+            row.style.text_position_mode,
+            value.style.text_position.source_code()
+        );
+        assert_eq!(row.style.keep_text_aligned, value.style.keep_text_aligned);
+        let text = view.dimension_text(index).expect("dimension text");
+        match (&value.text, text) {
+            (None, None) => {}
+            (Some(expected), Some(actual)) => {
+                assert_eq!(actual.text, expected.text);
+                assert_close(actual.at.x, expected.at.x_mm);
+                assert_close(actual.at.y, expected.at.y_mm);
+                assert_close(actual.angle, expected.angle_degrees);
+                assert_eq!(actual.layer, value.layer);
+                assert_eq!(actual.knockout, expected.knockout);
+                assert_eq!(actual.locked, value.locked);
+                assert_eq!(actual.uuid.as_deref(), Some(value.uuid.as_str()));
+                assert_eq!(actual.effects.font.face, expected.effects.face);
+                assert_eq!(
+                    actual.render_cache_range.is_some(),
+                    expected.render_cache.is_some()
+                );
+            }
+            (expected, actual) => panic!("dimension {index} text {expected:?} read as {actual:?}"),
+        }
+    }
+    // KiCad's own field order, compared as trees: a center mark whole, and
+    // a locked aligned dimension up to its text's effects.
+    let source = board_document.source();
+    let parse = |text: &str| kicad_monkey_core::sexpr::parse(text).expect("dimension tree");
+    assert_eq!(
+        parse(&source[rows[3].source_range.clone()]),
+        parse(&format!(
+            "(dimension (type center) (layer \"F.Fab\") (uuid \"{}\") (pts (xy 40 40) (xy 41 41)) \
+             (style (thickness 0.15) (arrow_length 1.27) (text_position_mode 0) \
+             (extension_offset 0.5) (keep_text_aligned yes)))",
+            authored[3].uuid
+        ))
+    );
+    let list = |tree: &kicad_monkey_core::sexpr::Sexp| match tree {
+        kicad_monkey_core::sexpr::Sexp::List(values) => values.clone(),
+        other => panic!("expected a list, read {other:?}"),
+    };
+    let mut aligned = list(&parse(&source[rows[0].source_range.clone()]));
+    let mut text = list(&aligned.pop().expect("aligned dimension ends with its text"));
+    text.truncate(6);
+    assert_eq!(
+        kicad_monkey_core::sexpr::Sexp::List(aligned),
+        parse(&format!(
+            "(dimension (type aligned) (locked yes) (layer \"F.Fab\") (uuid \"{0}\") \
+             (pts (xy 10 10) (xy 20 15)) (height 2.5) \
+             (format (prefix \"L=\") (suffix \"\") (units 2) (units_format 2) (precision 2) \
+             (suppress_zeroes yes)) \
+             (style (thickness 0.15) (arrow_length 1.27) (text_position_mode 0) \
+             (arrow_direction inward) (extension_height 0.58642) (extension_offset 0.5) \
+             (keep_text_aligned yes)))",
+            authored[0].uuid
+        ))
+    );
+    assert_eq!(
+        kicad_monkey_core::sexpr::Sexp::List(text),
+        parse(&format!(
+            "(gr_text \"L=11.18 (mm)\" (locked yes) (at 14 9 0) (layer \"F.Fab\") (uuid \"{}\"))",
+            authored[0].uuid
+        ))
+    );
+}
+
 fn assert_standalone_text_and_boxes(footprint_view: &kicad_monkey_core::FootprintView<'_>) {
     let texts = footprint_view
         .texts()

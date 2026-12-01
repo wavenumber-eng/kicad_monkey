@@ -1,6 +1,6 @@
 use kicad_monkey_core::{
-    ErrorKind, ErrorPhase, Lexer, Limits, Patch, Position, Sexp, TokenKind, apply_patches,
-    apply_patches_with_limit, build, build_with_limit, lex, parse, parse_bytes, parse_with_limits,
+    ErrorKind, ErrorPhase, Lexer, Patch, Position, Sexp, TokenKind, apply_patches,
+    apply_patches_with_limit, build, build_with_limit, lex, parse, parse_bytes,
 };
 use serde::Deserialize;
 use std::fs;
@@ -264,21 +264,32 @@ fn byte_entry_point_rejects_invalid_utf8_at_the_first_bad_byte() {
     assert_eq!(error.position.expect("position").offset, 6);
 }
 
+/// KiCad files nest without a depth ceiling. The tree builder keeps an
+/// explicit stack and the tree drops iteratively, so a million levels parse,
+/// compare, clone and drop on an ordinary thread stack.
 #[test]
-fn explicit_limits_fail_closed() {
-    let limits = Limits {
-        max_source_bytes: 64,
-        max_depth: 1,
-        max_nodes: 100,
-        max_decoded_string_bytes: 8,
-    };
-    let depth_error =
-        parse_with_limits("(root (child (deep 1)))", limits).expect_err("depth limit must fail");
-    assert_eq!(depth_error.kind, ErrorKind::ResourceLimit);
-
-    let string_error = parse_with_limits("(root \"123456789\")", limits)
-        .expect_err("decoded string limit must fail");
-    assert_eq!(string_error.kind, ErrorKind::ResourceLimit);
+fn million_level_nesting_parses_and_drops_without_recursion() {
+    const DEPTH: usize = 1_000_000;
+    let mut source = String::with_capacity(DEPTH * 4 + 16);
+    for _ in 0..DEPTH {
+        source.push_str("(n ");
+    }
+    source.push_str("leaf");
+    for _ in 0..DEPTH {
+        source.push(')');
+    }
+    let tree = parse(&source).expect("deep tree");
+    let mut node = &tree;
+    let mut depth = 0;
+    while let Sexp::List(values) = node {
+        depth += 1;
+        match values.get(1) {
+            Some(child) => node = child,
+            None => break,
+        }
+    }
+    assert_eq!(depth, DEPTH);
+    drop(tree);
 }
 
 #[test]
@@ -294,7 +305,7 @@ fn parser_handles_deep_and_wide_stress_fixtures() {
         .map(|index| format!("(item_{index} {index} \"v{index}\")"))
         .collect::<String>();
     let wide = parse(&format!("(root{siblings})")).expect("wide fixture should parse");
-    let Sexp::List(values) = wide else {
+    let Sexp::List(values) = &wide else {
         panic!("root must be a list");
     };
     assert_eq!(values.len(), 501);
@@ -318,7 +329,7 @@ struct VectorCase {
 #[test]
 fn rust_parser_matches_language_neutral_vectors() {
     let vector_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../tests/parity/sexpr_l0_vectors.a0.json");
+        .join("../../../tests/L0_foundation/vectors/sexpr_l0_vectors.a0.json");
     let vector_text = fs::read_to_string(&vector_path).expect("vector file should be readable");
     let vectors: VectorFile =
         serde_json::from_str(&vector_text).expect("vector file should satisfy its a0 shape");

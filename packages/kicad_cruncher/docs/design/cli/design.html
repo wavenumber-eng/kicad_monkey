@@ -10,7 +10,7 @@
   data-doc-kind="cli-design"
   data-command="design"
   data-config-contract="none"
-  data-output-contract="kicad_cruncher.design_review_manifest.a0">
+  data-output-contract="kicad_cruncher.design_review_manifest.b0">
 <main>
 <nav class="nav"><a href="../index.html">Design Index</a><a href="index.html">CLI</a></nav>
 <header>
@@ -31,28 +31,44 @@ kicad-cruncher design --no-indexes</code></pre>
 <section id="arguments">
   <h2>Arguments</h2>
   <p><code>file</code> accepts <code>.kicad_pro</code> and <code>.kicad_sch</code>. If no file is provided, the command auto-detects exactly one <code>.kicad_pro</code> in the current directory. PCB-only inputs are intentionally rejected because the review bundle is centered on the schematic-backed <code>KiCadDesign</code> aggregate.</p>
-  <p><code>-o</code> selects the output directory. Without <code>-o</code>, artifacts are written under <code>./output/design/</code>. <code>--no-indexes</code> omits optional legacy lookup indexes from the design JSON but retains the compiled graph and SVG graph view. <code>design-review</code> and <code>dr</code> are aliases for the same command and output contract.</p>
+  <p><code>-o</code> selects the output directory. Without <code>-o</code>, artifacts are written under <code>./output/design/</code>. <code>--no-indexes</code> omits optional lookup indexes from the source-design sidecar while retaining B0 connectivity and bindings. <code>design-review</code> and <code>dr</code> are aliases for the same command and output contract.</p>
 </section>
 
 <section id="ownership">
   <h2>Ownership</h2>
-  <p>The KiCad semantic model, compiled graph, netlist, Plotter-IR, and base SVG contracts are owned by <code>kicad-monkey</code>. <code>kicad-cruncher</code> owns CLI orchestration, review enrichment and theme, artifact layout, budgets, and transactional publication; Monkey must not depend on Cruncher or acquire higher-level report concepts.</p>
-  <p>On the promoted Windows x64 executable path, Cruncher composes the Monkey Rust crates directly. It loads the exact project/schematic carriers, creates one source-bound structured-facts handle, produces Design JSON and both netlists, renders occurrence-bound schematic and per-copper-layer PCB review SVGs, and publishes the complete bundle without Python or the <code>kicad-monkey-native</code> transport process. The Python module path remains the cross-platform implementation and exact migration oracle; its Windows native-provider environment switches describe that legacy module path, not the standalone Rust executable.</p>
+  <p>KiCad source models, source connectivity, netlist, Plotter-IR and base SVG are owned by <code>kicad-monkey</code>. <code>kicad-cruncher</code> owns CLI orchestration, design-review summary/layout/PCB projection, review enrichment and theme, artifact layout, budgets, and transactional publication; Monkey must not depend on Cruncher or acquire higher-level report concepts.</p>
+  <p>Python command generation uses Monkey's Python implementations on every platform: physical SVG rendering, compiled schematic graphs and version-E netlists stay Python. The separate Rust CLI owns its native implementation. Geometer assembly projection remains unchanged.</p>
 </section>
 
 <section id="output">
   <h2>Output</h2>
   <p>The command writes the following files into the selected output directory:</p>
   <ul>
-    <li><code>&lt;input-stem&gt;_design.json</code>: <code>kicad_monkey.design.a0</code> JSON.</li>
+    <li><code>&lt;input-stem&gt;_design.json</code>: governed Design B0 with compiled netlist and schematic realization.</li>
+    <li><code>&lt;input-stem&gt;_source_design.json</code>: KiCad-only source evidence, variants, PnP and optional indexes.</li>
     <li><code>&lt;input-stem&gt;_compiled_schematic_graph.json</code>: the exact <code>compiled_schematic_graph</code> object from the Design JSON.</li>
     <li><code>&lt;input-stem&gt;_netlist.json</code>: <code>kicad_monkey.netlist.a0</code> JSON.</li>
     <li><code>&lt;input-stem&gt;_netlist.net</code>: kicad-cli-style S-expression netlist.</li>
-    <li><code>design_review_manifest.json</code>: <code>kicad_cruncher.design_review_manifest.a0</code> artifact index, including native source/netlist provenance when that provider is selected.</li>
+    <li><code>design_review_manifest.json</code>: <code>kicad_cruncher.design_review_manifest.b0</code> artifact index. Python output omits native <code>design_facts</code> provenance; the optional schema field remains available to separate native artifacts.</li>
     <li><code>README.md</code>: agent-facing explanation of the generated bundle.</li>
     <li><code>schematics/*.svg</code>: one enriched schematic SVG per concrete hierarchy instance.</li>
     <li><code>pcb/copper_layers/*__review.svg</code>: one enriched PCB review SVG per copper layer when a board is present.</li>
   </ul>
+</section>
+
+<section id="review-issues">
+  <h2>Review Issues</h2>
+  <p>The bundle is always written. Design review never stops or gives up on a disagreement between KiCad Monkey's netlist and the drawn schematic (owner, 2026-11-24). Each disagreement leaves its part unresolved and becomes a located issue naming the sheet, designators, pins and nets, and the command logs each as a warning:</p>
+  <ul>
+    <li>a pin the netlist cannot tie to exactly one physical pin is left out of its net;</li>
+    <li>a pin listed on two nets keeps its first net, and its drawn pins on the other nets are left unbound;</li>
+    <li>a drawn pin in no net, or drawn on a net other than the one it keeps, is left unbound;</li>
+    <li>a wire group whose pins are on different nets is left unresolved;</li>
+    <li>a sheet pin that joins two nets does not propagate, and the side whose net came only through the hierarchy is left unresolved;</li>
+    <li>a symbol instance that maps to two components keeps the first.</li>
+  </ul>
+  <p>The netlist follows kicad-cli 10.0.8: a pin of an off-board symbol, or of any symbol under an off-board sheet, is never a net node, though it still joins wires and names nets, and a net left with no node is not listed. On the KiCad corpus only the pin on two nets fires, on repeated designators, where kicad-cli does the same.</p>
+  <p>Known limits: a one-pin net is named <code>Net-(U1-2)</code> where kicad-cli writes <code>unconnected-(U1-2-Pad)</code>; a pin numbered <code>""</code> warns, since B0 needs a terminal designation; schematics older than KiCad 6 (format 20200512) do not load into the compiled schematic graph (owner, 2026-11-24). Rule areas excluded from the board, and off-board sheets in the Rust importer, are not yet checked against kicad-cli.</p>
 </section>
 
 <section
@@ -65,7 +81,7 @@ kicad-cruncher design --no-indexes</code></pre>
   <h3>Rationale</h3>
   <p>Review agents need authoritative connectivity and hierarchy context for rendered schematic objects without joining by mutable labels or reconstructing nets from geometry.</p>
   <h3>Purpose</h3>
-  <p>The bundle writes the exact Monkey compiled graph once and gives every schematic SVG a page-scoped forward/reverse view over that graph. The authoritative drawing key is <code>page_occurrence_ref + artifact_key + element_id</code>.</p>
+  <p>The standalone graph is the exact Design B0 realization. B0 drawable selectors use <code>scene_key + instance_path + node_key</code> in an actual supplied IR2D scene; a separate checked correspondence resolves the unique final SVG element.</p>
   <h3>Test Requirements</h3>
   <p>L3 verifies exact graph equality with Design JSON, final SVG selector uniqueness, reused page ownership, <code>--no-indexes</code>, nested Megamaid discovery, and consumer-only SVG-to-net-to-component and graph-to-SVG traversal.</p>
   <h3>Working Definition</h3>
@@ -74,20 +90,20 @@ kicad-cruncher design --no-indexes</code></pre>
 
 <section id="design-json">
   <h2>Design JSON</h2>
-  <p>The design JSON keeps the <code>kicad_monkey.design.a0</code> schema unchanged. It includes project metadata and text variables, schematic hierarchy, sheet instances, components, nets, variants, optional PnP data, and optional lookup indexes. <code>kicad-cruncher</code> does not rename <code>text_variables</code> or add duplicate parameter fields.</p>
-  <p>Higher-level applications should use the JSON relationships and SVG link fields together. Repeated hierarchical sheets can share source UUIDs, so instance-aware fields such as sheet path and sheet instance path must be preserved.</p>
+  <p>The primary document has <code>type: design</code> and <code>version: b0</code>. Its compiled netlist owns component terminals and net membership; the schematic realization references that same authority. The source-design sidecar preserves Monkey's original payload, including text variables, variants and compatibility indexes, as source evidence.</p>
+  <p>Fresh generic identities may differ between invocations. Source UUIDs and displayed labels are not generic connectivity keys. Unsupported projection knowledge is reported explicitly.</p>
 </section>
 
 <section id="schematic-svgs">
   <h2>Schematic SVGs</h2>
-  <p>Schematic SVGs use the enriched <code>kicad-monkey</code> schematic SVG contract. Groups are wrapped around source objects so tools can connect rendered graphics back to symbols, pins, sheets, ports, power symbols, and nets. Each metadata payload includes <code>compiled_schematic_graph_view</code>, which identifies the canonical page occurrence and indexes graph links by SVG element id and graph target. Filenames use the concrete sheet instance name, not just the reusable schematic source filename, so repeated hierarchical sheets are reviewable as separate pages.</p>
-  <p>The design-review command uses the <code>kicad_cruncher.design_review.schematic_svg.a0</code> black-and-white schematic role theme from <code>kicad-monkey</code>. The root enrichment attributes and <code>schematic-enrichment-a0</code> metadata payload are embedded in every schematic SVG, so tools still map graphics back to source objects and nets.</p>
+  <p>Each SVG preserves the source plotter drawing, with the existing black-and-white role theme. Its <code>schematic-enrichment-b0</code> metadata points to the Design, graph and <code>__drawing.json</code> artifacts. That companion contains the actual IR2D scene, B0 graphical bindings, scene-to-SVG correspondence and coverage issues for the concrete page occurrence.</p>
+  <p>The Python scene currently lowers solid unfilled paths and groups. Unsupported operations remain in the complete SVG and are reported; scene coverage is partial. Native drawing uses its existing generic graphics importer. A selector is advertised only when its scene node and unique final SVG target resolve.</p>
 </section>
 
 <section id="pcb-svgs">
   <h2>PCB Review SVGs</h2>
   <p>Each PCB review SVG contains one copper layer plus <code>Edge.Cuts</code>. Physical geometry comes from <code>kicad-monkey</code> enriched PCB SVG output. <code>kicad-cruncher</code> only adds root review attributes such as <code>data-review-theme</code>, <code>data-review-layer</code>, and <code>data-review-draw-order</code>, then recolors existing SVG elements according to the review theme.</p>
-  <p>The command reuses a render cache for the duration of one design-review bundle. The cache preserves the same enriched metadata, root <code>viewBox</code>, width, height, and coordinate framing as the direct per-layer render path, but avoids rebuilding the board IR for every copper layer. The cache is not shared across daemon, plugin, process, or mutable-board lifetimes.</p>
+  <p>The review page is the board outline without its stroke, as kicad-cli's fit-to-board page, falling back to the drawn bounds when the board has no closed outline. The command reuses a render cache for the duration of one design-review bundle. The cache preserves the same enriched metadata, root <code>viewBox</code>, width, height, and coordinate framing as the direct per-layer render path, but avoids rebuilding the board IR for every copper layer. The cache is not shared across daemon, plugin, process, or mutable-board lifetimes.</p>
   <p>Drill and slot semantics come from existing <code>kicad-monkey</code> records. The records must use <code>data-primitive="pad-hole"</code> or <code>data-primitive="via-hole"</code>, <code>data-hole-owner</code>, <code>data-hole-kind</code>, <code>data-hole-plating</code>, and dimensional fields such as <code>data-hole-diameter-mm</code> or <code>data-hole-width-mm</code> / <code>data-hole-height-mm</code>. The plating values are <code>plated</code>, <code>non_plated</code>, or <code>unknown</code>.</p>
   <p>The review theme colors pads black, tracks/arcs/vias/zones light gray, <code>Edge.Cuts</code> black, plated drill records blue, plated slot records cyan, non-plated drill records red, non-plated slot records orange, and unknown-plating hole records neutral gray. Unknown plating is retained as <code>unknown</code> and should be treated as review-required data, not silently converted to plated or non-plated.</p>
   <p>The command must not create a second drill/slot overlay group, add duplicate plating attributes such as boolean mirrors, or translate <code>non_plated</code> into a different spelling. Applications should read the canonical <code>kicad-monkey</code> attributes directly.</p>
@@ -95,19 +111,12 @@ kicad-cruncher design --no-indexes</code></pre>
 
 <section id="manifest">
   <h2>Manifest</h2>
-  <p><code>design_review_manifest.json</code> records the design JSON path, compiled graph artifact/schema/type/identity namespace/counts/linkage contract, netlist JSON path, KiCad S-expression netlist path, README path, schematic SVG list, and PCB SVG list. Each schematic artifact additionally records canonical page occurrence, artifact key, graph-link count, and resolved SVG-identity count. Each PCB artifact records the SVG path, copper layer, included layers, and the count of enriched drill/slot records present in that SVG.</p>
+  <p><code>design_review_manifest.json</code> records the design JSON path, compiled graph artifact/schema/type/version/netlist reference/counts/linkage contract, netlist JSON path, KiCad S-expression netlist path, README path, schematic SVG list, and PCB SVG list. Each schematic artifact additionally records canonical page occurrence, companion drawing path, coverage issue count, artifact key, graph-link count, and resolved SVG-identity count. Each PCB artifact records the SVG path, copper layer, included layers, and the count of enriched drill/slot records present in that SVG.</p>
 </section>
 
 <section id="tests">
   <h2>Tests</h2>
   <p>L3 public workflow tests execute <code>design</code>, <code>design-review</code>, and <code>dr</code> against synthetic and reviewed KiCad projects, including HLR, taillight, Yoshi, Speedy, and the 4-channel backplane. L3_011 compares the Rust CLI with the Python oracle across CLI behavior, structured artifacts, hierarchy, fonts and worksheets, schematic review SVGs, PCB review SVGs, complete bundles, and transactional failure. L3_012 installs both Rust executable names, extracts <code>led_component</code> from the reviewed <code>KM_CORPUS</code> ZIP, removes Python from the runtime environment, generates a bundle, rejects workspace-path leakage, and verifies the hash/version/commit-bound release candidate and tamper failures.</p>
-</section>
-<section data-interface="NativeDesignFactsProvider" data-rack-stratum="L3_public_workflows" data-test-file="tests/L3_public_workflows/test_L3_009_native_design_facts_provider.py" data-test-target="test_selected_native_facts_are_injected_once_without_python_graph_or_net_writer">
-  <h2>Legacy Python-Module NativeDesignFactsProvider</h2>
-  <p><strong>Purpose:</strong> obtain source-bound compiled schematic graph and version-E netlist facts from the packaged Monkey native process on the selected Windows x64 path.</p>
-  <p><strong>Rationale:</strong> provider selection remains a Cruncher orchestration decision while parsing, bounded transport, and result validation remain Monkey-owned. Native failure is terminal.</p>
-  <p><strong>Test Requirements:</strong> prove one invocation, exact snapshot and metadata binding, graph/netlist publication, and absence of Python graph or version-E fallback.</p>
-  <p><strong>Working Definition:</strong> the selected provider returns validated facts whose graph and exact netlist bytes are published transactionally with matching manifest provenance.</p>
 </section>
 </main>
 </body>

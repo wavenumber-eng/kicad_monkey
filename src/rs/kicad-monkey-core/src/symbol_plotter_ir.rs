@@ -5,10 +5,9 @@ use crate::plotter_ir::{
     PlotterPoly, PlotterRect,
 };
 use crate::sexpr::{
-    Error, ErrorKind, ErrorPhase, Lexer, Limits, Position, Sexp, TokenKind, decode_quoted,
-    parse_with_limits,
+    Error, ErrorKind, ErrorPhase, Lexer, Position, Sexp, TokenKind, decode_quoted, parse,
 };
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::symbol_pin::pin_operations;
 use crate::symbol_text::{
     SymbolTextBudget, SymbolTextSettings, SymbolTextVariables, body_text_operation,
@@ -16,40 +15,15 @@ use crate::symbol_text::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod selector_inventory;
+pub use selector_inventory::{SymbolPlotSelectorEntry, symbol_plot_selector_inventory};
+
 const DEFAULT_BODY_WIDTH_NM: i64 = 152_400;
 const DEFAULT_POLYLINE_WIDTH_NM: i64 = 152_400;
 const MIN_PLOT_WIDTH_NM: i64 = 84_700;
 const DEVICE_COLOR: &str = "#840000FF";
 const DEVICE_BACKGROUND_COLOR: &str = "#FFFFC2FF";
 const JS_SAFE_MAX: f64 = 9_007_199_254_740_991.0;
-
-/// Resource ceilings for one selected library-symbol conversion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SymbolPlotLimits {
-    pub max_source_bytes: usize,
-    pub max_depth: usize,
-    pub max_symbols: usize,
-    pub max_subsymbols: usize,
-    pub max_operations: usize,
-    pub max_points: usize,
-    pub max_text_carriers: usize,
-    pub max_text_bytes: usize,
-}
-
-impl Default for SymbolPlotLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_symbols: 100_000,
-            max_subsymbols: 1_024,
-            max_operations: 100_000,
-            max_points: 1_000_000,
-            max_text_carriers: 100_000,
-            max_text_bytes: 16 * 1024 * 1024,
-        }
-    }
-}
 
 /// One selected unit/style body from a library symbol.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +47,67 @@ pub struct SymbolPlotDocument {
     pub records: Vec<SymbolPlotRecord>,
 }
 
+/// Positive authored unit and body-style selectors for the Source plotter.
+///
+/// IDs are sorted and unique; gaps are retained. Common unit/style 0 is not a
+/// separate selection: the plotter includes it with every positive selection.
+/// Empty or common-only geometry has the stable unit/style selection 1.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SymbolPlotSelectors {
+    pub units: Vec<u32>,
+    pub styles: Vec<u32>,
+}
+
+/// Read selector facts without plotting graphics or realizing text. Exact
+/// member lookup, inheritance and unrecognized subsymbol names follow the
+/// same Source rules as [`symbol_plot_document`]. In particular, an authored
+/// child body overrides inherited geometry; missing/cyclic inheritance has
+/// no inherited geometry. No generic-model import is required.
+///
+/// Returned style IDs are positive authored IDs. Plot requests additionally
+/// accept style 0 as an alias of standard style 1; authored style-0 bodies
+/// themselves are common and are included with every style.
+pub fn symbol_plot_selectors(
+    source: &str,
+    symbol_name: &str,
+) -> Result<SymbolPlotSelectors, Error> {
+    validate_limits(source, symbol_name)?;
+    validate_library_root(source)?;
+    let spans = select_symbol_spans(source)?;
+    let index = index_symbol_spans(source, &spans)?;
+    let span = find_symbol_span(&spans, &index, symbol_name)?
+        .ok_or_else(|| model_error("Requested library symbol was not found", Position::START))?;
+    let form = parse_selected_symbol(source, span)?;
+    let inherited = inherited_geometry(source, &spans, &index, &form, symbol_name)?;
+    let geometry = inherited.as_ref().unwrap_or(&form);
+    selector_ids(geometry).map_err(|()| model_error("Subsymbol name is missing", span.start))
+}
+
+fn selector_ids(geometry: &Sexp) -> Result<SymbolPlotSelectors, ()> {
+    let mut units = BTreeSet::new();
+    let mut styles = BTreeSet::new();
+    for body in children(geometry, "symbol") {
+        let name = value_at(body, 1).ok_or(())?;
+        let (unit, style) = subsymbol_identity(name);
+        if unit > 0 {
+            units.insert(unit);
+        }
+        if style > 0 {
+            styles.insert(style);
+        }
+    }
+    if units.is_empty() {
+        units.insert(1);
+    }
+    if styles.is_empty() {
+        styles.insert(1);
+    }
+    Ok(SymbolPlotSelectors {
+        units: units.into_iter().collect(),
+        styles: styles.into_iter().collect(),
+    })
+}
+
 #[derive(Clone, Copy, Debug)]
 enum SymbolSpanLookup {
     Unique(usize),
@@ -85,14 +120,12 @@ pub fn symbol_plot_document(
     symbol_name: &str,
     unit: Option<u32>,
     style: u32,
-    limits: SymbolPlotLimits,
 ) -> Result<SymbolPlotDocument, Error> {
     symbol_plot_document_with_text_variables(
         source,
         symbol_name,
         unit,
         style,
-        limits,
         &SymbolTextVariables::default(),
     )
 }
@@ -103,22 +136,20 @@ pub fn symbol_plot_document_with_text_variables(
     symbol_name: &str,
     unit: Option<u32>,
     style: u32,
-    limits: SymbolPlotLimits,
     text_variables: &SymbolTextVariables,
 ) -> Result<SymbolPlotDocument, Error> {
-    validate_limits(source, symbol_name, limits)?;
-    validate_library_root(source, limits)?;
-    let spans = select_symbol_spans(source, limits)?;
+    validate_limits(source, symbol_name)?;
+    validate_library_root(source)?;
+    let spans = select_symbol_spans(source)?;
     let index = index_symbol_spans(source, &spans)?;
     let span = find_symbol_span(&spans, &index, symbol_name)?
         .ok_or_else(|| model_error("Requested library symbol was not found", Position::START))?;
-    let form = parse_selected_symbol(source, span, limits)?;
-    let inherited = inherited_geometry(source, &spans, &index, &form, symbol_name, limits)?;
+    let form = parse_selected_symbol(source, span)?;
+    let inherited = inherited_geometry(source, &spans, &index, &form, symbol_name)?;
     let geometry = inherited.as_ref().unwrap_or(&form);
     build_document(
         &form,
         geometry,
-        limits,
         SymbolBuildContext {
             symbol_name,
             unit,
@@ -129,15 +160,7 @@ pub fn symbol_plot_document_with_text_variables(
     )
 }
 
-fn validate_limits(source: &str, symbol_name: &str, limits: SymbolPlotLimits) -> Result<(), Error> {
-    if source.len() > limits.max_source_bytes
-        || limits.max_symbols == 0
-        || limits.max_subsymbols == 0
-    {
-        return Err(limit_error(
-            "Symbol plot resource limit is invalid or exceeded",
-        ));
-    }
+fn validate_limits(_source: &str, symbol_name: &str) -> Result<(), Error> {
     if symbol_name.is_empty() {
         return Err(model_error(
             "symbol_name must not be empty",
@@ -147,15 +170,14 @@ fn validate_limits(source: &str, symbol_name: &str, limits: SymbolPlotLimits) ->
     Ok(())
 }
 
-fn validate_library_root(source: &str, limits: SymbolPlotLimits) -> Result<(), Error> {
-    let roots = scan_form_spans_with_limits(
+fn validate_library_root(source: &str) -> Result<(), Error> {
+    let roots = scan_form_spans(
         source,
         &Selector {
             min_depth: Some(0),
             max_depth: Some(0),
             ..Selector::default()
         },
-        projection_limits(limits, 2),
     )?;
     if roots.len() != 1 || roots[0].head.as_deref() != Some("kicad_symbol_lib") {
         return Err(model_error(
@@ -166,8 +188,8 @@ fn validate_library_root(source: &str, limits: SymbolPlotLimits) -> Result<(), E
     Ok(())
 }
 
-fn select_symbol_spans(source: &str, limits: SymbolPlotLimits) -> Result<Vec<FormSpan>, Error> {
-    scan_form_spans_with_limits(
+fn select_symbol_spans(source: &str) -> Result<Vec<FormSpan>, Error> {
+    scan_form_spans(
         source,
         &Selector {
             paths: Some(
@@ -179,7 +201,6 @@ fn select_symbol_spans(source: &str, limits: SymbolPlotLimits) -> Result<Vec<For
             max_depth: Some(1),
             ..Selector::default()
         },
-        projection_limits(limits, limits.max_symbols),
     )
 }
 
@@ -218,7 +239,6 @@ fn inherited_geometry(
     index: &BTreeMap<String, SymbolSpanLookup>,
     target: &Sexp,
     target_name: &str,
-    limits: SymbolPlotLimits,
 ) -> Result<Option<Sexp>, Error> {
     if children(target, "symbol").next().is_some() {
         return Ok(None);
@@ -232,7 +252,7 @@ fn inherited_geometry(
         let Some(span) = find_symbol_span(spans, index, &name)? else {
             return Ok(None);
         };
-        let form = parse_selected_symbol(source, span, limits)?;
+        let form = parse_selected_symbol(source, span)?;
         if children(&form, "symbol").next().is_some() {
             return Ok(Some(form));
         }
@@ -245,15 +265,6 @@ fn extends_name(form: &Sexp) -> Option<String> {
     child(form, "extends")
         .and_then(|value| value_at(value, 1))
         .map(str::to_owned)
-}
-
-fn projection_limits(limits: SymbolPlotLimits, max_selected_forms: usize) -> ProjectionLimits {
-    ProjectionLimits {
-        max_source_bytes: limits.max_source_bytes,
-        max_depth: limits.max_depth,
-        max_selected_forms,
-        ..ProjectionLimits::default()
-    }
 }
 
 fn selected_name(source: &str, span: &FormSpan) -> Result<String, Error> {
@@ -278,22 +289,8 @@ fn selected_name(source: &str, span: &FormSpan) -> Result<String, Error> {
     .map_err(|error| rebase_error(error, span))
 }
 
-fn parse_selected_symbol(
-    source: &str,
-    span: &FormSpan,
-    limits: SymbolPlotLimits,
-) -> Result<Sexp, Error> {
-    let max_nodes = span.range.len().saturating_add(1);
-    parse_with_limits(
-        span.text(source)?,
-        Limits {
-            max_source_bytes: span.range.len(),
-            max_depth: limits.max_depth,
-            max_nodes,
-            max_decoded_string_bytes: span.range.len(),
-        },
-    )
-    .map_err(|error| rebase_error(error, span))
+fn parse_selected_symbol(source: &str, span: &FormSpan) -> Result<Sexp, Error> {
+    parse(span.text(source)?).map_err(|error| rebase_error(error, span))
 }
 
 #[derive(Clone, Copy)]
@@ -308,7 +305,6 @@ struct SymbolBuildContext<'a> {
 fn build_document(
     header: &Sexp,
     geometry: &Sexp,
-    limits: SymbolPlotLimits,
     context: SymbolBuildContext<'_>,
 ) -> Result<SymbolPlotDocument, Error> {
     let SymbolBuildContext {
@@ -324,24 +320,21 @@ fn build_document(
     let mut subsymbol_count = 0usize;
     let mut operation_count = 0usize;
     let settings = SymbolTextSettings::from_header(geometry, position)?;
-    let mut text_budget = SymbolTextBudget::new(limits);
+    let mut text_budget = SymbolTextBudget::new();
     for subsymbol in children(geometry, "symbol") {
         subsymbol_count = subsymbol_count.saturating_add(1);
-        if subsymbol_count > limits.max_subsymbols {
-            return Err(limit_error("Symbol subsymbol limit exceeded"));
-        }
         let name = value_at(subsymbol, 1)
             .ok_or_else(|| model_error("Subsymbol name is missing", position))?;
         let (sub_unit, sub_style) = subsymbol_identity(name);
         if !selected_subsymbol(sub_unit, sub_style, unit, style) {
             continue;
         }
-        let remaining_operations = limits.max_operations.saturating_sub(operation_count);
+        let remaining_operations = usize::MAX.saturating_sub(operation_count);
         let operations = convert_subsymbol(
             subsymbol,
             SubsymbolContext {
                 max_operations: remaining_operations,
-                max_points: limits.max_points,
+                max_points: usize::MAX,
                 position,
                 settings,
                 text_variables,
@@ -440,9 +433,6 @@ fn convert_subsymbol(
         for operation in pin_text_operations(pin, settings, None, text_budget, position)? {
             push_operation(&mut fills, operation, max_operations)?;
         }
-    }
-    if fills.len().saturating_add(outlines.len()) > max_operations {
-        return Err(limit_error("Symbol operation limit exceeded"));
     }
     fills.extend(outlines);
     Ok(fills)
@@ -609,15 +599,28 @@ fn arc(
     position: Position,
 ) -> Result<PlotterOperation, Error> {
     let start = required_child(form, "start", position)?;
-    let mid = required_child(form, "mid", position)?;
     let end = required_child(form, "end", position)?;
+    let [start, mid, end] = if let Some(mid) = child(form, "mid") {
+        [
+            point(start, position)?,
+            point(mid, position)?,
+            point(end, position)?,
+        ]
+    } else {
+        legacy_arc(
+            form,
+            point(start, position)?,
+            point(end, position)?,
+            position,
+        )?
+    };
     Ok(PlotterOperation::ArcThreePoint(ArcThreePoint {
-        start_x: coordinate(start, 1, false, position)?,
-        start_y: coordinate(start, 2, true, position)?,
-        mid_x: coordinate(mid, 1, false, position)?,
-        mid_y: coordinate(mid, 2, true, position)?,
-        end_x: coordinate(end, 1, false, position)?,
-        end_y: coordinate(end, 2, true, position)?,
+        start_x: start[0],
+        start_y: start[1],
+        mid_x: mid[0],
+        mid_y: mid[1],
+        end_x: end[0],
+        end_y: end[1],
         fill: fill.kind,
         width_nm: stroke.width_nm,
         layer: None,
@@ -689,7 +692,7 @@ fn bezier(
 
 fn points(
     form: &Sexp,
-    max_points: usize,
+    _max_points: usize,
     point_count: &mut usize,
     position: Position,
 ) -> Result<Vec<[i64; 2]>, Error> {
@@ -697,9 +700,6 @@ fn points(
     let mut output = Vec::new();
     for point in children(pts, "xy") {
         *point_count = point_count.saturating_add(1);
-        if *point_count > max_points {
-            return Err(limit_error("Symbol geometry point limit exceeded"));
-        }
         output.push([
             coordinate(point, 1, false, position)?,
             coordinate(point, 2, true, position)?,
@@ -776,11 +776,8 @@ fn set_outline_pass(operation: &mut PlotterOperation) {
 fn push_operation(
     operations: &mut Vec<PlotterOperation>,
     operation: PlotterOperation,
-    max_operations: usize,
+    _max_operations: usize,
 ) -> Result<(), Error> {
-    if operations.len() >= max_operations {
-        return Err(limit_error("Symbol operation limit exceeded"));
-    }
     operations.push(operation);
     Ok(())
 }
@@ -801,6 +798,60 @@ fn color(form: Option<&Sexp>, position: Position) -> Result<Option<String>, Erro
 
 fn color_channel(form: &Sexp, index: usize, position: Position) -> Result<u8, Error> {
     Ok(numeric_at(form, index, position)?.clamp(0.0, 255.0) as u8)
+}
+
+/// One `(xy ...)`-style point in KiCad's internal Y-down orientation.
+fn point(form: &Sexp, position: Position) -> Result<[i64; 2], Error> {
+    Ok([
+        coordinate(form, 1, false, position)?,
+        coordinate(form, 2, true, position)?,
+    ])
+}
+
+/// Start, mid and end of an arc stored the pre-7.0 way, as
+/// `(radius (at cx cy) (length r) (angles a1 a2))` with no mid point.
+/// KiCad keeps the center, swaps the stored ends, and swaps them back when the
+/// arc would exceed 180 degrees; the mid point sits half way along the sweep
+/// (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp:1766-1792;
+/// common/eda_shape.cpp:1346-1372).
+fn legacy_arc(
+    form: &Sexp,
+    start: [i64; 2],
+    end: [i64; 2],
+    position: Position,
+) -> Result<[[i64; 2]; 3], Error> {
+    let radius = required_child(form, "radius", position)?;
+    let center = point(required_child(radius, "at", position)?, position)?;
+    let sweep = |from: [i64; 2], to: [i64; 2]| {
+        let angle = |value: [i64; 2]| {
+            ((value[1] - center[1]) as f64)
+                .atan2((value[0] - center[0]) as f64)
+                .to_degrees()
+                .rem_euclid(360.0)
+        };
+        let first = angle(from);
+        let mut last = angle(to);
+        if last == first {
+            last = first + 360.0;
+        }
+        while last < first {
+            last += 360.0;
+        }
+        (first, last - first)
+    };
+    let (mut arc_start, mut arc_end) = (end, start);
+    let (mut first, mut span) = sweep(arc_start, arc_end);
+    if span > 180.0 {
+        (arc_start, arc_end) = (start, end);
+        (first, span) = sweep(arc_start, arc_end);
+    }
+    let radius = ((arc_start[0] - center[0]) as f64).hypot((arc_start[1] - center[1]) as f64);
+    let middle = (first + span / 2.0).to_radians();
+    let mid = [
+        center[0] + (radius * middle.cos()).round() as i64,
+        center[1] + (radius * middle.sin()).round() as i64,
+    ];
+    Ok([arc_start, mid, arc_end])
 }
 
 fn coordinate(form: &Sexp, index: usize, flip_y: bool, position: Position) -> Result<i64, Error> {
@@ -914,14 +965,5 @@ fn model_error(message: &'static str, position: Position) -> Error {
         ErrorKind::UnexpectedToken,
         message,
         position,
-    )
-}
-
-fn limit_error(message: &'static str) -> Error {
-    Error::at(
-        ErrorPhase::Tree,
-        ErrorKind::ResourceLimit,
-        message,
-        Position::START,
     )
 }

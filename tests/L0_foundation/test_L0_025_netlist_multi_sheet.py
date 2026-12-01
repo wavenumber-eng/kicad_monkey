@@ -271,16 +271,42 @@ def test_compile_design_netlist_keeps_off_board_child_with_inherited_policy():
         terminal.designator for net in nl.nets for terminal in net.terminals
     }
     assert {"R_ROOT_ON", "R_ROOT_OFF", "R_ON", "R_OFF"} <= component_refs
-    assert {"R_ROOT_ON", "R_ROOT_OFF", "R_ON", "R_OFF"} <= terminal_refs
     off_component = next(item for item in nl.components if item.reference == "R_OFF")
     assert off_component.on_board is False
     assert off_component.properties["exclude_from_board"] == ""
+    # As kicad-cli (``SCH_SHEET_PATH::GetExcludedFromBoard`` in
+    # ``makeListOfNets``), a pin on an off-board sheet is no net node, yet it
+    # still joins its net and the child's label still names it.
+    assert {"R_ROOT_ON", "R_ROOT_OFF", "R_ON"} <= terminal_refs
+    assert "R_OFF" not in terminal_refs
     off = nl.get_net("/off/OFF")
     assert off is not None
-    assert {(t.designator, t.pin) for t in off.terminals} == {
-        ("R_ROOT_OFF", "1"),
-        ("R_OFF", "1"),
-    }
+    assert {(t.designator, t.pin) for t in off.terminals} == {("R_ROOT_OFF", "1")}
+
+
+def test_off_board_symbol_pins_name_nets_but_are_not_terminals():
+    """kicad-cli lists no pin of an ``(on_board no)`` symbol, as it lists no
+    such component, yet the pin still joins and names its net (appz#802)."""
+    libR = _libsym("Device:R", _pin(0.0, 0.0, number="1"))
+    root = KiCadSchematic()
+    root.uuid = "root"
+    root.lib_symbols.append(libR)
+    joined = _placed("Device:R", reference="R1", at_x=0.0, at_y=0.0)
+    alone = _placed("Device:R", reference="R3", at_x=0.0, at_y=20.0)
+    joined.on_board = alone.on_board = False
+    root.symbols.extend(
+        [joined, _placed("Device:R", reference="R2", at_x=10.0, at_y=0.0), alone]
+    )
+    root.wires.append(_wire((0.0, 0.0), (10.0, 0.0)))
+
+    nl = compile_design_netlist(root)
+
+    assert [component.reference for component in nl.components] == ["R2"]
+    # Without R1's pin, R2's lone pin would be named ``unconnected-(R2-Pad1)``;
+    # R3's own net has no other pin, so it is not listed.
+    assert [
+        (net.name, [(t.designator, t.pin) for t in net.terminals]) for net in nl.nets
+    ] == [("Net-(R1-Pad1)", [("R2", "1")])]
 
 
 # ---------------------------------------------------------------------------

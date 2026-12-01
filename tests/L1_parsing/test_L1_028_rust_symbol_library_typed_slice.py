@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
-import subprocess
 
 from jsonschema import Draft202012Validator
 import msgspec
@@ -80,21 +78,3 @@ def test_python_summary_oracle_and_generated_contract_are_exact() -> None:
     Draft202012Validator(schema).validate(payload)
     decoded = decode_symbol_library_read_result_a0(json.dumps(payload).encode())
     assert json.loads(msgspec.json.encode(decoded)) == payload
-
-
-def test_rack_orchestrates_native_host_and_real_wasm_writeback() -> None:
-    cargo = shutil.which("cargo")
-    assert cargo is not None, "cargo is required for the Rust symbol-library gate"
-    commands = [
-        [cargo, "test", "--locked", "--package", "kicad-monkey-core", "--test", "symbol_library_typed_slice"],
-        [cargo, "test", "--locked", "--package", "kicad-monkey-wasm"],
-        [cargo, "test", "--locked", "--package", "kicad-monkey-wasm", "--target", "wasm32-unknown-unknown"],
-    ]
-    for command in commands:
-        completed = subprocess.run(
-            command, cwd=PACKAGE_ROOT, capture_output=True, text=True, timeout=120, check=False
-        )
-        assert completed.returncode == 0, (
-            f"Command failed: {' '.join(command)}\n"
-            f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
-        )

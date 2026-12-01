@@ -1,12 +1,11 @@
+use super::KiCadNetlistComponent;
 use super::build::ComponentCandidate;
 use super::resource::{StringBudget, ensure_capacity, schematic_error};
-use super::{KiCadNetlistComponent, KiCadNetlistLimits};
 use crate::SourceBundleError;
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn merge_component_group(
     mut candidates: Vec<ComponentCandidate>,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<KiCadNetlistComponent, SourceBundleError> {
     candidates.sort_by_key(|candidate| candidate.order);
@@ -16,7 +15,7 @@ pub(super) fn merge_component_group(
 
     candidates.sort_by_key(|candidate| (candidate.unit <= 0, candidate.unit, candidate.order));
     let mut selected = select_standard_fields(&candidates, budget)?;
-    let fields = merge_fields(&candidates, &selected, limits, budget)?;
+    let fields = merge_fields(&candidates, &selected, budget)?;
 
     let primary_position = candidates
         .iter()
@@ -98,20 +97,19 @@ fn select_standard_fields(
 fn merge_fields(
     candidates: &[ComponentCandidate],
     selected: &[String],
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<BTreeMap<String, String>, SourceBundleError> {
     let mut fields = BTreeMap::new();
     for candidate in candidates {
         for (name, value) in &candidate.component.fields {
             if !fields.contains_key(name) {
-                insert_merged_field(&mut fields, name, value, limits, budget)?;
+                insert_merged_field(&mut fields, name, value, budget)?;
             }
         }
     }
-    set_merged_field(&mut fields, "Footprint", &selected[1], limits, budget)?;
-    set_merged_field(&mut fields, "Datasheet", &selected[2], limits, budget)?;
-    set_merged_field(&mut fields, "Description", &selected[3], limits, budget)?;
+    set_merged_field(&mut fields, "Footprint", &selected[1], budget)?;
+    set_merged_field(&mut fields, "Datasheet", &selected[2], budget)?;
+    set_merged_field(&mut fields, "Description", &selected[3], budget)?;
     Ok(fields)
 }
 
@@ -128,12 +126,11 @@ fn insert_merged_field(
     fields: &mut BTreeMap<String, String>,
     name: &str,
     value: &str,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<(), SourceBundleError> {
     ensure_capacity(
         fields.len(),
-        limits.max_component_fields,
+        usize::MAX,
         "KiCad netlist merged component field count exceeds its limit",
     )?;
     budget.reserve_many([name.len(), value.len()])?;
@@ -145,7 +142,6 @@ fn set_merged_field(
     fields: &mut BTreeMap<String, String>,
     name: &str,
     value: &str,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<(), SourceBundleError> {
     if let Some(existing) = fields.get_mut(name) {
@@ -153,31 +149,24 @@ fn set_merged_field(
         *existing = value.to_owned();
         Ok(())
     } else {
-        insert_merged_field(fields, name, value, limits, budget)
+        insert_merged_field(fields, name, value, budget)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::merge_component_group;
+    use crate::KiCadNetlistComponent;
     use crate::kicad_netlist::build::ComponentCandidate;
     use crate::kicad_netlist::resource::StringBudget;
-    use crate::{KiCadNetlistComponent, KiCadNetlistLimits, SourceBundleErrorKind};
     use std::collections::BTreeMap;
 
     #[test]
     fn unit_order_wins_fields_while_uuid_order_selects_primary_and_deduplicates_all_ids() {
         let candidates = candidates();
         let mut budget = StringBudget::new(10_000);
-        let merged = merge_component_group(
-            candidates,
-            KiCadNetlistLimits {
-                max_component_fields: 4,
-                ..KiCadNetlistLimits::default()
-            },
-            &mut budget,
-        )
-        .expect("exact merged-field limit");
+        let merged =
+            merge_component_group(candidates, &mut budget).expect("exact merged-field limit");
         assert_eq!(merged.value, "unit-one");
         assert_eq!(merged.reference, "PRIMARY");
         assert_eq!(merged.fields["Custom"], "unit-one");
@@ -187,76 +176,32 @@ mod tests {
         );
     }
 
-    #[test]
-    fn merged_fields_and_retained_strings_accept_exact_limits_and_reject_one_under() {
-        let mut measuring = StringBudget::new(10_000);
-        merge_component_group(
-            candidates(),
-            KiCadNetlistLimits {
-                max_component_fields: 4,
-                ..KiCadNetlistLimits::default()
-            },
-            &mut measuring,
-        )
-        .expect("measurement");
-        let exact_bytes = measuring.used();
-
-        let mut exact = StringBudget::new(exact_bytes);
-        merge_component_group(
-            candidates(),
-            KiCadNetlistLimits {
-                max_component_fields: 4,
-                ..KiCadNetlistLimits::default()
-            },
-            &mut exact,
-        )
-        .expect("exact retained-string limit");
-
-        let mut one_under = StringBudget::new(exact_bytes - 1);
-        assert_eq!(
-            merge_component_group(
-                candidates(),
-                KiCadNetlistLimits {
-                    max_component_fields: 4,
-                    ..KiCadNetlistLimits::default()
-                },
-                &mut one_under,
-            )
-            .expect_err("one-under retained-string limit")
-            .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-
-        let mut fields_one_under = StringBudget::new(10_000);
-        assert_eq!(
-            merge_component_group(
-                candidates(),
-                KiCadNetlistLimits {
-                    max_component_fields: 3,
-                    ..KiCadNetlistLimits::default()
-                },
-                &mut fields_one_under,
-            )
-            .expect_err("one-under merged-field limit")
-            .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
-
     fn candidates() -> Vec<ComponentCandidate> {
         vec![
             ComponentCandidate {
                 unit: 1,
+                source: crate::KiCadSymbolOccurrence {
+                    occurrence_index: 1,
+                    symbol_index: 0,
+                },
                 order: 0,
                 component: component("UNIT", "unit-one", ["z-uuid", "duplicate"], "unit-one"),
             },
             ComponentCandidate {
                 unit: 2,
+                source: crate::KiCadSymbolOccurrence {
+                    occurrence_index: 1,
+                    symbol_index: 1,
+                },
                 order: 1,
                 component: component("PRIMARY", "unit-two", ["a-uuid", "duplicate"], "unit-two"),
             },
             ComponentCandidate {
                 unit: 3,
+                source: crate::KiCadSymbolOccurrence {
+                    occurrence_index: 1,
+                    symbol_index: 2,
+                },
                 order: 2,
                 component: component("EXTRA", "unit-three", ["m-uuid", "duplicate"], "unit-three"),
             },

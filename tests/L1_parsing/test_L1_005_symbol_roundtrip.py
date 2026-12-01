@@ -22,6 +22,8 @@ from kicad_monkey.kicad_sym_text import SymText
 
 from conftest import get_symbol_files, get_symbol_test_ids
 
+pytestmark = pytest.mark.release
+
 
 def test_effects_font_size_parses_kicad_height_width_order():
     effects = Effects.from_sexp(["text", ["effects", ["font", ["size", 3.0, 1.7]]]])

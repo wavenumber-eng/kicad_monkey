@@ -80,19 +80,11 @@ class TestSymbolExtractor:
             sym_files = list(output_dir.glob("*.kicad_sym"))
             assert len(sym_files) == count
 
-            # Check a specific symbol file if it exists
-            aspi_file = output_dir / "ASPI-8040S-1R0N-T.kicad_sym"
-            if aspi_file.exists():
-                content = aspi_file.read_text()
-
-                # Should have correct generator
+            # Every extracted library carries the symbol-editor generator.
+            for sym_file in sym_files:
+                content = sym_file.read_text()
                 assert 'generator "kicad_symbol_editor"' in content or 'generator kicad_symbol_editor' in content
-
-                # Should have version 9.0
                 assert 'generator_version "9.0"' in content or 'generator_version 9.0' in content
-
-                # Symbol name should match filename (no library prefix)
-                assert '(symbol "ASPI-8040S-1R0N-T"' in content or '(symbol ASPI-8040S-1R0N-T' in content
 
     def test_extract_symbols_removes_library_prefix(self):
         """Test that extracted symbols have library prefixes removed."""

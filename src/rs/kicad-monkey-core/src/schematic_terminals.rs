@@ -1,8 +1,8 @@
 use crate::{
-    SchematicBundleLimits, SchematicDefinition, SchematicEffectiveSymbol, SchematicLibraryPin,
-    SchematicOccurrence, SchematicPlacedSymbol, SchematicPoint, SourceBundleError,
-    SourceBundleErrorKind,
+    SchematicDefinition, SchematicEffectiveSymbol, SchematicLibraryPin, SchematicOccurrence,
+    SchematicPlacedSymbol, SchematicPoint, SourceBundleError, SourceBundleErrorKind,
 };
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchematicSymbolTerminal {
@@ -10,6 +10,8 @@ pub struct SchematicSymbolTerminal {
     pub symbol_uuid: String,
     pub reference: String,
     pub pin_number: String,
+    /// This library pin's own saved placed-pin UUID; empty when none is saved.
+    pub source_pin_uuid: String,
     pub pin_name: String,
     pub electrical_type: String,
     pub graphic_style: String,
@@ -23,7 +25,6 @@ pub(crate) fn resolve_symbol_terminals(
     definition: &SchematicDefinition,
     occurrence: &SchematicOccurrence,
     effective_symbols: &[SchematicEffectiveSymbol],
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<SchematicSymbolTerminal>, SourceBundleError> {
     let mut terminals = Vec::new();
     let mut retained_string_bytes = 0_usize;
@@ -34,7 +35,8 @@ pub(crate) fn resolve_symbol_terminals(
         let Some(library) = definition.library_pin_symbol_for_placement(placed) else {
             continue;
         };
-        for subsymbol in &library.subsymbols {
+        let pin_uuids = placed_pin_uuids(library, placed);
+        for (subsymbol_index, subsymbol) in library.subsymbols.iter().enumerate() {
             if !active_subsymbol(
                 subsymbol.unit,
                 subsymbol.style,
@@ -43,15 +45,14 @@ pub(crate) fn resolve_symbol_terminals(
             ) {
                 continue;
             }
-            for pin in &subsymbol.pins {
-                if terminals.len() >= limits.max_symbol_terminals_per_occurrence {
-                    return Err(limit_error(
-                        occurrence,
-                        "symbol terminal count exceeds its limit",
-                    ));
-                }
-                let terminal_bytes =
-                    terminal_string_bytes(placed, effective, pin).ok_or_else(|| {
+            for (pin_index, pin) in subsymbol.pins.iter().enumerate() {
+                let source_pin_uuid = pin_uuids
+                    .get(&(subsymbol_index, pin_index))
+                    .copied()
+                    .unwrap_or_default();
+                let terminal_bytes = terminal_string_bytes(placed, effective, pin)
+                    .and_then(|bytes| bytes.checked_add(source_pin_uuid.len()))
+                    .ok_or_else(|| {
                         limit_error(occurrence, "symbol terminal retained bytes overflow")
                     })?;
                 retained_string_bytes = retained_string_bytes
@@ -59,18 +60,12 @@ pub(crate) fn resolve_symbol_terminals(
                     .ok_or_else(|| {
                         limit_error(occurrence, "symbol terminal retained bytes overflow")
                     })?;
-                if retained_string_bytes > limits.max_symbol_terminal_retained_bytes_per_occurrence
-                {
-                    return Err(limit_error(
-                        occurrence,
-                        "symbol terminal retained bytes exceed their limit",
-                    ));
-                }
                 terminals.push(SchematicSymbolTerminal {
                     symbol_index: effective.symbol_index,
                     symbol_uuid: placed.uuid.clone(),
                     reference: effective.reference.clone(),
                     pin_number: pin.number.clone(),
+                    source_pin_uuid: source_pin_uuid.to_owned(),
                     pin_name: pin.name.clone(),
                     electrical_type: pin.electrical_type.clone(),
                     graphic_style: pin.graphic_style.clone(),
@@ -133,45 +128,93 @@ fn active_subsymbol(unit: i64, style: i64, placed_unit: i64, convert: i64) -> bo
     (unit == 0 || unit == placed_unit) && (style == 0 || style == convert)
 }
 
+/// Each library pin's own saved placed-pin UUID, by (subsymbol, pin) position.
+///
+/// KiCad gives every library pin its own placed pin. `SCH_SYMBOL::updatePins`
+/// (eeschema/sch_symbol.cpp:1201-1286) hands the saved `(pin "N" (uuid ..))`
+/// entries of one number, in saved order, to the library pins of that number,
+/// over every unit of the placed body style. Pins that share a number keep
+/// separate UUIDs; a pin left without a saved entry gets none.
+fn placed_pin_uuids<'a>(
+    library: &crate::SchematicLibrarySymbol,
+    placed: &'a SchematicPlacedSymbol,
+) -> HashMap<(usize, usize), &'a str> {
+    let mut saved = HashMap::<&str, VecDeque<&str>>::new();
+    for pin in &placed.pins {
+        saved
+            .entry(pin.number.as_str())
+            .or_default()
+            .push_back(pin.uuid.as_str());
+    }
+    let mut found = HashMap::new();
+    for (subsymbol_index, subsymbol) in library.subsymbols.iter().enumerate() {
+        if placed.convert != 0 && subsymbol.style != 0 && subsymbol.style != placed.convert {
+            continue;
+        }
+        for (pin_index, pin) in subsymbol.pins.iter().enumerate() {
+            if let Some(uuid) = saved
+                .get_mut(pin.number.as_str())
+                .and_then(VecDeque::pop_front)
+            {
+                found.insert((subsymbol_index, pin_index), uuid);
+            }
+        }
+    }
+    found
+}
+
 fn transform_pin(
     symbol: &SchematicPlacedSymbol,
     pin: &SchematicLibraryPin,
     occurrence: &SchematicOccurrence,
 ) -> Result<SchematicPoint, SourceBundleError> {
-    let x = pin.at.x_iu;
+    transform_pin_point(
+        symbol.at,
+        symbol.angle_degrees,
+        symbol.mirror.as_deref(),
+        pin.at,
+        &occurrence.source_path,
+    )
+}
+
+pub(crate) fn transform_pin_point(
+    at: SchematicPoint,
+    angle_degrees: f64,
+    mirror: Option<&str>,
+    pin: SchematicPoint,
+    path: &str,
+) -> Result<SchematicPoint, SourceBundleError> {
+    let x = pin.x_iu;
     let y = pin
-        .at
         .y_iu
         .checked_neg()
-        .ok_or_else(|| error(occurrence, "library pin Y transform overflows"))?;
-    let angle = symbol.angle_degrees.rem_euclid(360.0);
+        .ok_or_else(|| error(path, "library pin Y transform overflows"))?;
+    let angle = angle_degrees.rem_euclid(360.0);
     let (mut x, mut y) = if angle == 0.0 {
         (x, y)
     } else if angle == 90.0 {
-        (y, checked_neg(x, occurrence)?)
+        (y, checked_neg(x, path)?)
     } else if angle == 180.0 {
-        (checked_neg(x, occurrence)?, checked_neg(y, occurrence)?)
+        (checked_neg(x, path)?, checked_neg(y, path)?)
     } else if angle == 270.0 {
-        (checked_neg(y, occurrence)?, x)
+        (checked_neg(y, path)?, x)
     } else {
-        arbitrary_rotation(x, y, angle, occurrence)?
+        arbitrary_rotation(x, y, angle, path)?
     };
-    match symbol.mirror.as_deref() {
-        Some("x") => y = checked_neg(y, occurrence)?,
-        Some("y") => x = checked_neg(x, occurrence)?,
+    match mirror {
+        Some("x") => y = checked_neg(y, path)?,
+        Some("y") => x = checked_neg(x, path)?,
         _ => {}
     }
     Ok(SchematicPoint {
-        x_iu: symbol
-            .at
+        x_iu: at
             .x_iu
             .checked_add(x)
-            .ok_or_else(|| error(occurrence, "library pin X translation overflows"))?,
-        y_iu: symbol
-            .at
+            .ok_or_else(|| error(path, "library pin X translation overflows"))?,
+        y_iu: at
             .y_iu
             .checked_add(y)
-            .ok_or_else(|| error(occurrence, "library pin Y translation overflows"))?,
+            .ok_or_else(|| error(path, "library pin Y translation overflows"))?,
     })
 }
 
@@ -179,7 +222,7 @@ fn arbitrary_rotation(
     x: i64,
     y: i64,
     angle: f64,
-    occurrence: &SchematicOccurrence,
+    path: &str,
 ) -> Result<(i64, i64), SourceBundleError> {
     let radians = angle.to_radians();
     let cosine = radians.cos();
@@ -187,31 +230,32 @@ fn arbitrary_rotation(
     let rotated_x = (x as f64).mul_add(cosine, y as f64 * sine);
     let rotated_y = (-(x as f64)).mul_add(sine, y as f64 * cosine);
     Ok((
-        rounded_i64(rotated_x, occurrence)?,
-        rounded_i64(rotated_y, occurrence)?,
+        rounded_i64_at_path(rotated_x, path)?,
+        rounded_i64_at_path(rotated_y, path)?,
     ))
 }
 
+#[cfg(test)]
 fn rounded_i64(value: f64, occurrence: &SchematicOccurrence) -> Result<i64, SourceBundleError> {
+    rounded_i64_at_path(value, &occurrence.source_path)
+}
+
+fn rounded_i64_at_path(value: f64, path: &str) -> Result<i64, SourceBundleError> {
     let rounded = value.round_ties_even();
     if !rounded.is_finite() || rounded < i64::MIN as f64 || rounded >= -(i64::MIN as f64) {
-        return Err(error(occurrence, "library pin rotation exceeds i64"));
+        return Err(error(path, "library pin rotation exceeds i64"));
     }
     Ok(rounded as i64)
 }
 
-fn checked_neg(value: i64, occurrence: &SchematicOccurrence) -> Result<i64, SourceBundleError> {
+fn checked_neg(value: i64, path: &str) -> Result<i64, SourceBundleError> {
     value
         .checked_neg()
-        .ok_or_else(|| error(occurrence, "library pin transform overflows"))
+        .ok_or_else(|| error(path, "library pin transform overflows"))
 }
 
-fn error(occurrence: &SchematicOccurrence, message: &str) -> SourceBundleError {
-    SourceBundleError::new(
-        SourceBundleErrorKind::Schematic,
-        Some(&occurrence.source_path),
-        message,
-    )
+fn error(path: &str, message: &str) -> SourceBundleError {
+    SourceBundleError::new(SourceBundleErrorKind::Schematic, Some(path), message)
 }
 
 fn limit_error(occurrence: &SchematicOccurrence, message: &str) -> SourceBundleError {

@@ -1,0 +1,8 @@
+[[examples]]
+id = "fab_virtual_layers"
+title = "Analytic KiCadFabView & Virtual Fab Layers (34-Part Showcase)"
+summary = "Render copper, 7 hatched interior cutouts, 24 embedded 3D STEP HLR assembly outlines, fitted designators, Pin 1 & polarity markers, diodes/LEDs, passives, pad labels, Gerbers, IPC-2581B, and native vdoc baking on a real KiCad 10 board."
+areas = ["pcb", "fab", "virtual-layers"]
+tags = ["fab", "svg", "virtual-layers", "gerber", "ipc-2581", "vdoc"]
+doc = "fab_virtual_layers/README.md"
+entrypoint = "fab_virtual_layers/fab_virtual_layers.py"

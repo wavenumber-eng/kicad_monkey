@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, cast
 
 from kicad_monkey import PcbLayerFlashResolver
 from kicad_monkey.kicad_base import PadShape, PadType
@@ -98,11 +98,6 @@ _COLOR_NAMES = {
     "white": "#FFFFFF",
     "yellow": "#FFFF00",
 }
-
-
-class _GeometerPlanarStepModule(Protocol):
-    def write_planar_step(self, request: dict[str, object], output_path: Path) -> None:
-        """Write a planar STEP file from a Geometer request."""
 
 
 _OvalSegmentMethod = Callable[
@@ -1166,18 +1161,28 @@ def export_pcb_layer_step(
     board_name: str | None = None,
     source_input: str | None = None,
 ) -> PcbLayerStepResult:
-    """Export a selected PCB layer as a colored STEP alignment model."""
+    """Export a selected PCB layer as a colored Micro-STEP alignment model."""
+    from kicad_monkey.fab._fab_micro_step import write_planar_step_micro
+
     opts = options or PcbLayerStepOptions()
     _validate_options(opts)
-    geometer = _load_geometer()
     output_path = Path(output_path).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     layer = resolve_pcb_layer_selector(opts.layer)
     resolved_board_name = board_name or _board_name_from_pcb(pcb)
 
     log.info("Collecting %s layer geometry for %s", layer, resolved_board_name)
-    features = _collect_layer_features(pcb, layer, opts)
-    drill_features = _collect_drill_features(pcb, layer, opts)
+    features = _collect_layer_features(pcb, layer, opts) if opts.include_copper else []
+    requested_drill_mode = (
+        DRILL_HOLE_MODE_NONE
+        if not opts.cut_holes
+        else _coerce_drill_hole_mode(opts.drill_hole_mode, cut_holes=True)
+    )
+    drill_features = (
+        []
+        if requested_drill_mode == DRILL_HOLE_MODE_NONE
+        else _collect_drill_features(pcb, layer, opts)
+    )
     drill_hole_mode = _effective_drill_hole_mode(opts, len(drill_features))
     log.info(
         "Collected features: layer=%d drill=%d mode=%s",
@@ -1203,8 +1208,12 @@ def export_pcb_layer_step(
         "name": _step_name(resolved_board_name),
         "bodies": bodies,
     }
-    log.info("Writing STEP with %d bodies: %s", len(bodies), output_path.name)
-    geometer.write_planar_step(request, output_path)
+    log.info("Writing Micro-STEP with %d bodies: %s", len(bodies), output_path.name)
+    stats = write_planar_step_micro(request, output_path)
+    counts["solid_count"] = stats.solid_count
+    counts["instance_count"] = stats.instance_count
+    counts["prototype_count"] = stats.prototype_count
+    body_names = tuple(str(body.get("id") or body.get("name") or "") for body in bodies)
 
     manifest_path = output_path.with_suffix(".json")
     manifest = _build_manifest(
@@ -1216,8 +1225,9 @@ def export_pcb_layer_step(
         drill_hole_mode=drill_hole_mode,
         counts=counts,
         coordinate_origin=_coordinate_origin_payload(origin_mm),
+        body_names=body_names,
     )
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     return PcbLayerStepResult(
         output_path=output_path,
@@ -1255,18 +1265,6 @@ def _validate_options(opts: PcbLayerStepOptions) -> None:
         raise ValueError("Invalid scoped drill mode(s): " + ", ".join(invalid_scoped_modes))
 
 
-def _load_geometer() -> _GeometerPlanarStepModule:
-    try:
-        import geometer
-    except Exception as exc:
-        raise RuntimeError(
-            "PCB layer STEP export requires wn-geometer planar_step support"
-        ) from exc
-    if not hasattr(geometer, "write_planar_step"):
-        raise RuntimeError("PCB layer STEP export requires wn-geometer write_planar_step support")
-    return cast(_GeometerPlanarStepModule, geometer)
-
-
 def _build_manifest(
     *,
     pcb: object,
@@ -1277,13 +1275,16 @@ def _build_manifest(
     drill_hole_mode: str,
     counts: dict[str, int],
     coordinate_origin: dict[str, object],
+    body_names: tuple[str, ...] = (),
 ) -> dict[str, object]:
     return {
         "schema": "kicad_cruncher.pcb_layer_step.a0",
-        "backend": "geometer.planar_step",
+        "backend": "micro-step",
         "board": board_name,
         "source_input": source_input,
         "step_file": output_path.name,
+        "solid_count": counts.get("solid_count", 0),
+        "bodies": list(body_names),
         "coordinate_origin": coordinate_origin,
         "layer": {
             "id": _pcb_layer_ordinal(pcb, opts.layer),
@@ -1376,7 +1377,8 @@ def _build_step_bodies(
     drill_features: list[_DrillFeature],
     drill_hole_mode: str,
 ) -> tuple[list[dict[str, object]], dict[str, int]]:
-    board_cutouts = _collect_board_cutout_regions(pcb)
+    edge_cuts = _edge_cut_regions(pcb)
+    board_cutouts = _collect_board_cutout_regions(pcb, edge_cuts=edge_cuts)
     drill_mode_by_feature = _drill_modes_for_features(
         drill_features,
         opts,
@@ -1398,7 +1400,7 @@ def _build_step_bodies(
     bodies = [
         *_copper_bodies_from_features(features, opts, shared_cutouts, pad_clip_regions),
         *_drill_overlay_bodies(overlay_drill_features, DRILL_HOLE_MODE_OVERLAY, opts),
-        *_outline_bodies(pcb, opts),
+        *_outline_bodies(pcb, opts, edge_cuts=edge_cuts),
     ]
     counts = _build_counts(
         features=features,
@@ -1629,11 +1631,17 @@ def _drill_overlay_uses_single_color(opts: PcbLayerStepOptions) -> bool:
     )
 
 
-def _outline_bodies(pcb: object, opts: PcbLayerStepOptions) -> list[dict[str, object]]:
+def _outline_bodies(
+    pcb: object,
+    opts: PcbLayerStepOptions,
+    *,
+    edge_cuts: list[_BoardRegion] | None = None,
+) -> list[dict[str, object]]:
     if not opts.include_board_outline or opts.outline_width_mm <= 0.0:
         return []
+    resolved_edge_cuts = _edge_cut_regions(pcb) if edge_cuts is None else edge_cuts
     bodies: list[dict[str, object]] = []
-    outline_regions = _collect_board_outline_regions(pcb, opts)
+    outline_regions = _collect_board_outline_regions(pcb, opts, edge_cuts=resolved_edge_cuts)
     if outline_regions:
         bodies.append(
             _body_from_regions(
@@ -1646,7 +1654,11 @@ def _outline_bodies(pcb: object, opts: PcbLayerStepOptions) -> list[dict[str, ob
                 cutouts=[],
             )
         )
-    cutout_regions = _collect_board_cutout_outline_regions(pcb, opts)
+    cutout_regions = (
+        _collect_board_cutout_outline_regions(pcb, opts, edge_cuts=resolved_edge_cuts)
+        if opts.include_board_cutouts
+        else []
+    )
     if opts.include_board_cutouts and cutout_regions:
         bodies.append(
             _body_from_regions(
@@ -1812,12 +1824,25 @@ def _collect_layer_features(
 def _track_features(pcb: object, layer: str, opts: PcbLayerStepOptions) -> list[_SourceFeature]:
     if not opts.include_tracks:
         return []
-    return [
-        _SourceFeature("track", region)
-        for segment in getattr(pcb, "segments", []) or []
-        if str(getattr(segment, "layer", "")) == layer
-        for region in _regions_from_polygon_set(segment._to_poly(_arc_error(opts)))
-    ]
+    features: list[_SourceFeature] = []
+    for segment in getattr(pcb, "segments", []) or []:
+        if str(getattr(segment, "layer", "")) != layer:
+            continue
+        width = float(getattr(segment, "width", 0.0) or 0.0)
+        if width <= 0.0:
+            continue
+        start = (
+            float(getattr(segment, "start_x", 0.0) or 0.0),
+            float(getattr(segment, "start_y", 0.0) or 0.0),
+        )
+        end = (
+            float(getattr(segment, "end_x", 0.0) or 0.0),
+            float(getattr(segment, "end_y", 0.0) or 0.0),
+        )
+        region = _line_capsule_region(start, end, width)
+        if region is not None:
+            features.append(_SourceFeature("track", region))
+    return features
 
 
 def _arc_features(pcb: object, layer: str, opts: PcbLayerStepOptions) -> list[_SourceFeature]:
@@ -1843,7 +1868,7 @@ def _pad_features(
         if not _matches_designator_filter(designator, opts.include_designators):
             continue
         for pad in getattr(footprint, "pads", []) or []:
-            if layer not in layer_flash_resolver.pad_item_layers(pad, footprint):
+            if not layer_flash_resolver.pad_flashes_layer(pad, footprint, layer):
                 continue
             region = _pad_region(footprint, pad, layer, opts)
             if region is None:
@@ -1867,7 +1892,7 @@ def _via_features(
     return [
         _SourceFeature("via", region)
         for via in getattr(pcb, "vias", []) or []
-        if layer in layer_flash_resolver.via_flash_layers(via)
+        if layer_flash_resolver.via_flashes_layer(via, layer)
         for region in _via_copper_regions(via)
     ]
 
@@ -1998,24 +2023,42 @@ def _via_drill_features(
     return features
 
 
-def _collect_board_outline_regions(pcb: object, opts: PcbLayerStepOptions) -> list[_Region]:
-    outer = _outer_board_region(_edge_cut_regions(pcb))
+def _collect_board_outline_regions(
+    pcb: object,
+    opts: PcbLayerStepOptions,
+    *,
+    edge_cuts: list[_BoardRegion] | None = None,
+) -> list[_Region]:
+    outer = _outer_board_region(_edge_cut_regions(pcb) if edge_cuts is None else edge_cuts)
     if outer is None:
         return []
     return _outline_stroke_regions_from_points(outer.points, opts.outline_width_mm)
 
 
-def _collect_board_cutout_outline_regions(pcb: object, opts: PcbLayerStepOptions) -> list[_Region]:
+def _collect_board_cutout_outline_regions(
+    pcb: object,
+    opts: PcbLayerStepOptions,
+    *,
+    edge_cuts: list[_BoardRegion] | None = None,
+) -> list[_Region]:
     regions: list[_Region] = []
-    for cutout in _interior_board_regions(_edge_cut_regions(pcb)):
+    for cutout in _interior_board_regions(
+        _edge_cut_regions(pcb) if edge_cuts is None else edge_cuts
+    ):
         regions.extend(_outline_stroke_regions_from_points(cutout.points, opts.outline_width_mm))
     return regions
 
 
-def _collect_board_cutout_regions(pcb: object) -> list[_Region]:
+def _collect_board_cutout_regions(
+    pcb: object,
+    *,
+    edge_cuts: list[_BoardRegion] | None = None,
+) -> list[_Region]:
     return [
         region
-        for cutout in _interior_board_regions(_edge_cut_regions(pcb))
+        for cutout in _interior_board_regions(
+            _edge_cut_regions(pcb) if edge_cuts is None else edge_cuts
+        )
         if (region := _region_from_points(cutout.points)) is not None
     ]
 

@@ -1,8 +1,6 @@
 //! Single-invocation allocation evidence for sparse projection scanners.
 
-use kicad_monkey_core::{
-    ProjectionLimits, Selector, scan_form_spans_with_limits, scan_reader_form_spans,
-};
+use kicad_monkey_core::{Selector, scan_form_spans, scan_reader_form_spans};
 use serde::Serialize;
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, Stats, StatsAlloc};
 use std::alloc::System;
@@ -81,22 +79,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ]])),
         ..Selector::default()
     };
-    let limits = ProjectionLimits::default();
 
     if scanner == "memory" {
-        black_box(scan_form_spans_with_limits(&source, &selector, limits)?);
+        black_box(scan_form_spans(&source, &selector)?);
     } else {
         black_box(scan_reader_form_spans(
             Cursor::new(source.as_bytes()),
             &selector,
-            limits,
         )?);
     }
     let control = validate_control();
     let (spans, allocation) = if scanner == "memory" {
-        measure(|| scan_form_spans_with_limits(&source, &selector, limits))
+        measure(|| scan_form_spans(&source, &selector))
     } else {
-        measure(|| scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector, limits))
+        measure(|| scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector))
     };
     let spans = spans?;
     assert_eq!(spans.len(), expected_selected);

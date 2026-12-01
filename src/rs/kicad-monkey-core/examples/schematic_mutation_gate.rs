@@ -1,6 +1,6 @@
 //! Native schematic mutation acceptance gate.
 
-use kicad_monkey_core::{SchematicDocument, SchematicDocumentLimits};
+use kicad_monkey_core::SchematicDocument;
 use serde::Serialize;
 use std::io::BufReader;
 use std::path::PathBuf;
@@ -46,13 +46,9 @@ fn mutate(
     input: &std::path::Path,
     output: &std::path::Path,
 ) -> Result<GateEvidence, Box<dyn std::error::Error>> {
-    let limits = SchematicDocumentLimits::default();
     let file = std::fs::File::open(input)?;
-    let mut document = SchematicDocument::from_named_reader(
-        input.to_string_lossy(),
-        BufReader::new(file),
-        limits,
-    )?;
+    let mut document =
+        SchematicDocument::from_named_reader(input.to_string_lossy(), BufReader::new(file))?;
     let before = document.definition()?;
     let symbol_uuid = before
         .symbols

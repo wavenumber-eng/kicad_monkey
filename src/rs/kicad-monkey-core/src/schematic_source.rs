@@ -1,6 +1,5 @@
-use crate::schematic_bundle::SchematicBundleLimits;
 use crate::sexpr::{Lexer, Token, TokenKind, decode_quoted};
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::source_bundle::{SourceBundleError, SourceBundleErrorKind};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -25,7 +24,10 @@ pub use symbols::{
 pub const SCHEMATIC_IU_PER_MM: i64 = 10_000;
 
 /// Exact schematic-grid coordinate used by connectivity rather than floating point.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicPoint {
     pub x_iu: i64,
     pub y_iu: i64,
@@ -42,14 +44,16 @@ impl SchematicPoint {
 }
 
 /// A source wire or bus polyline.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicPolyline {
     pub uuid: String,
     pub points: Vec<SchematicPoint>,
 }
 
 /// The stored origin and diagonal size of a bus entry.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicBusEntry {
     pub uuid: String,
     pub at: SchematicPoint,
@@ -66,20 +70,23 @@ impl SchematicBusEntry {
 }
 
 /// A junction marker at one exact schematic coordinate.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicJunction {
     pub uuid: String,
     pub at: SchematicPoint,
 }
 
 /// An intentional no-connect marker.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicNoConnect {
     pub uuid: String,
     pub at: SchematicPoint,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum SchematicLabelScope {
     Local,
     Global,
@@ -87,7 +94,8 @@ pub enum SchematicLabelScope {
 }
 
 /// Connectivity-relevant fields shared by local, global, and hierarchical labels.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicLabel {
     pub scope: SchematicLabelScope,
     pub text: String,
@@ -96,7 +104,8 @@ pub struct SchematicLabel {
     pub at: SchematicPoint,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicSheetPin {
     pub name: String,
     pub shape: SchematicPinShape,
@@ -104,7 +113,8 @@ pub struct SchematicSheetPin {
     pub at: SchematicPoint,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum SchematicPinShape {
     Input,
     Output,
@@ -192,189 +202,142 @@ pub(crate) fn parse_source_carriers(
     source: &str,
     source_path: &str,
     spans: &[FormSpan],
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicSourceCarriers, SourceBundleError> {
-    let carrier_count = spans
+    let _carrier_count = spans
         .iter()
         .filter(|span| span.depth == 1 && is_carrier(span.head.as_deref()))
         .count();
-    if carrier_count > limits.max_connectivity_objects_per_source {
-        return Err(limit_error(
-            source_path,
-            "schematic connectivity object count exceeds its limit",
-        ));
-    }
     let mut carriers = SchematicSourceCarriers::default();
-    let mut point_count = 0_usize;
     for span in spans
         .iter()
         .filter(|span| span.depth == 1 && is_carrier(span.head.as_deref()))
     {
-        parse_carrier(
-            &mut carriers,
-            &mut point_count,
-            source,
-            span,
-            source_path,
-            limits,
-        )?;
+        parse_carrier(&mut carriers, source, span, source_path)?;
     }
     carriers.connectivity = build_connectivity(&carriers, source_path)?;
     Ok(carriers)
+}
+
+/// Import-only recovery of typed wire/junction content failures. Structural
+/// scanning has already validated the complete document; other carrier kinds
+/// and connectivity/invariant failures retain the strict error boundary.
+pub(crate) fn parse_source_carriers_for_import(
+    source: &str,
+    source_path: &str,
+    spans: &[FormSpan],
+) -> Result<(SchematicSourceCarriers, Vec<crate::SchematicCarrierIssue>), SourceBundleError> {
+    use crate::{SchematicCarrierIssue, SchematicCarrierIssueKind};
+    let mut carriers = SchematicSourceCarriers::default();
+    let mut issues = Vec::new();
+    let (mut wire_ordinal, mut junction_ordinal) = (0, 0);
+    for span in spans
+        .iter()
+        .filter(|s| s.depth == 1 && is_carrier(s.head.as_deref()))
+    {
+        // An invalid span is a programming failure, never a recoverable row.
+        span.text(source)
+            .map_err(|e| source_error(source_path, e.to_string()))?;
+        let kind_ordinal = match span.head.as_deref() {
+            Some("wire") => {
+                let ordinal = wire_ordinal;
+                wire_ordinal += 1;
+                Some((SchematicCarrierIssueKind::Wire, ordinal))
+            }
+            Some("junction") => {
+                let ordinal = junction_ordinal;
+                junction_ordinal += 1;
+                Some((SchematicCarrierIssueKind::Junction, ordinal))
+            }
+            _ => None,
+        };
+        if let Err(error) = parse_carrier(&mut carriers, source, span, source_path) {
+            if let Some((kind, ordinal)) =
+                kind_ordinal.filter(|_| error.kind == SourceBundleErrorKind::Schematic)
+            {
+                issues.push(SchematicCarrierIssue {
+                    kind,
+                    ordinal,
+                    source_range: span.range.clone(),
+                    error,
+                });
+            } else {
+                return Err(error);
+            }
+        }
+    }
+    carriers.connectivity = build_connectivity(&carriers, source_path)?;
+    Ok((carriers, issues))
 }
 
 pub(crate) fn parse_sheet_pin(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicSheetPin, SourceBundleError> {
     let text = span
         .text(source)
         .map_err(|error| source_error(source_path, error.to_string()))?;
-    let spans = carrier_form_spans(text, &["pin", "at", "uuid"], source_path, limits, 8)?;
+    let spans = carrier_form_spans(text, &["pin", "at", "uuid"], source_path)?;
     let root = spans
         .iter()
         .find(|selected| selected.depth == 0 && selected.head.as_deref() == Some("pin"))
         .ok_or_else(|| source_error(source_path, "sheet pin root is missing"))?;
-    let values = direct_scalars(text, root, 2, source_path, limits)?;
+    let values = direct_scalars(text, root, 2, source_path)?;
     Ok(SchematicSheetPin {
         name: values.first().cloned().unwrap_or_default(),
         shape: SchematicPinShape::from_source(values.get(1).map(String::as_str)),
-        uuid: child_scalar(text, &spans, "uuid", source_path, limits)?.unwrap_or_default(),
+        uuid: child_scalar(text, &spans, "uuid", source_path)?.unwrap_or_default(),
         at: child_point(
             text,
             &spans,
             "at",
             SchematicPoint { x_iu: 0, y_iu: 0 },
             source_path,
-            limits,
         )?,
     })
 }
 
 fn parse_carrier(
     carriers: &mut SchematicSourceCarriers,
-    point_count: &mut usize,
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     let text = span
         .text(source)
         .map_err(|error| source_error(source_path, error.to_string()))?;
     match span.head.as_deref() {
         Some("wire") => {
-            require_family_capacity(
-                carriers.wires.len(),
-                limits.max_wires_per_source,
-                source_path,
-                "wire",
-            )?;
-            let value = parse_polyline(
-                text,
-                "wire",
-                source_path,
-                limits,
-                remaining_points(*point_count, limits),
-            )?;
-            add_points(point_count, value.points.len(), source_path, limits)?;
+            let value = parse_polyline(text, "wire", source_path)?;
             carriers.wires.push(value);
         }
         Some("bus") => {
-            require_family_capacity(
-                carriers.buses.len(),
-                limits.max_buses_per_source,
-                source_path,
-                "bus",
-            )?;
-            let value = parse_polyline(
-                text,
-                "bus",
-                source_path,
-                limits,
-                remaining_points(*point_count, limits),
-            )?;
-            add_points(point_count, value.points.len(), source_path, limits)?;
+            let value = parse_polyline(text, "bus", source_path)?;
             carriers.buses.push(value);
         }
         Some("bus_entry") => {
-            require_family_capacity(
-                carriers.bus_entries.len(),
-                limits.max_bus_entries_per_source,
-                source_path,
-                "bus-entry",
-            )?;
-            add_points(point_count, 2, source_path, limits)?;
             carriers
                 .bus_entries
-                .push(parse_bus_entry(text, source_path, limits)?);
+                .push(parse_bus_entry(text, source_path)?);
         }
         Some("junction") => {
-            require_family_capacity(
-                carriers.junctions.len(),
-                limits.max_junctions_per_source,
-                source_path,
-                "junction",
-            )?;
-            add_points(point_count, 1, source_path, limits)?;
             carriers
                 .junctions
-                .push(parse_point_marker(text, "junction", source_path, limits)?);
+                .push(parse_point_marker(text, "junction", source_path)?);
         }
         Some("no_connect") => {
-            require_family_capacity(
-                carriers.no_connects.len(),
-                limits.max_no_connects_per_source,
-                source_path,
-                "no-connect",
-            )?;
-            add_points(point_count, 1, source_path, limits)?;
-            let marker = parse_point_marker(text, "no_connect", source_path, limits)?;
+            let marker = parse_point_marker(text, "no_connect", source_path)?;
             carriers.no_connects.push(SchematicNoConnect {
                 uuid: marker.uuid,
                 at: marker.at,
             });
         }
         Some(head @ ("label" | "global_label" | "hierarchical_label")) => {
-            require_family_capacity(
-                carriers.labels.len(),
-                limits.max_labels_per_source,
-                source_path,
-                "label",
-            )?;
-            add_points(point_count, 1, source_path, limits)?;
-            carriers
-                .labels
-                .push(parse_label(text, head, source_path, limits)?);
+            carriers.labels.push(parse_label(text, head, source_path)?);
         }
         _ => {}
     }
     Ok(())
-}
-
-fn require_family_capacity(
-    current: usize,
-    maximum: usize,
-    source_path: &str,
-    family: &str,
-) -> Result<(), SourceBundleError> {
-    if current >= maximum {
-        Err(limit_error(
-            source_path,
-            format!("schematic {family} count exceeds its limit"),
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn remaining_points(current: usize, limits: SchematicBundleLimits) -> usize {
-    limits
-        .max_connectivity_points_per_source
-        .saturating_sub(current)
-        .min(limits.max_points_per_connectivity_object)
 }
 
 fn is_carrier(head: Option<&str>) -> bool {
@@ -393,53 +356,21 @@ fn is_carrier(head: Option<&str>) -> bool {
     )
 }
 
-fn add_points(
-    count: &mut usize,
-    additional: usize,
-    source_path: &str,
-    limits: SchematicBundleLimits,
-) -> Result<(), SourceBundleError> {
-    *count = count
-        .checked_add(additional)
-        .ok_or_else(|| limit_error(source_path, "schematic connectivity point count overflowed"))?;
-    if *count > limits.max_connectivity_points_per_source {
-        return Err(limit_error(
-            source_path,
-            "schematic connectivity point count exceeds its limit",
-        ));
-    }
-    Ok(())
-}
-
 fn parse_polyline(
     source: &str,
     root_head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
-    maximum_points: usize,
 ) -> Result<SchematicPolyline, SourceBundleError> {
-    let spans = carrier_form_spans(
-        source,
-        &[root_head, "xy", "uuid"],
-        source_path,
-        limits,
-        maximum_points.saturating_add(3),
-    )?;
+    let spans = carrier_form_spans(source, &[root_head, "xy", "uuid"], source_path)?;
     let mut points = Vec::new();
     for span in spans
         .iter()
         .filter(|span| span.depth == 2 && span.head.as_deref() == Some("xy"))
     {
-        if points.len() >= maximum_points {
-            return Err(limit_error(
-                source_path,
-                "schematic polyline point count exceeds its limit",
-            ));
-        }
-        points.push(parse_point(source, span, source_path, limits)?);
+        points.push(parse_point(source, span, source_path)?);
     }
     Ok(SchematicPolyline {
-        uuid: child_scalar(source, &spans, "uuid", source_path, limits)?.unwrap_or_default(),
+        uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         points,
     })
 }
@@ -447,22 +378,14 @@ fn parse_polyline(
 fn parse_bus_entry(
     source: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicBusEntry, SourceBundleError> {
-    let spans = carrier_form_spans(
-        source,
-        &["bus_entry", "at", "size", "uuid"],
-        source_path,
-        limits,
-        8,
-    )?;
+    let spans = carrier_form_spans(source, &["bus_entry", "at", "size", "uuid"], source_path)?;
     let at = child_point(
         source,
         &spans,
         "at",
         SchematicPoint { x_iu: 0, y_iu: 0 },
         source_path,
-        limits,
     )?;
     let size = child_point(
         source,
@@ -473,10 +396,9 @@ fn parse_bus_entry(
             y_iu: 25_400,
         },
         source_path,
-        limits,
     )?;
     let value = SchematicBusEntry {
-        uuid: child_scalar(source, &spans, "uuid", source_path, limits)?.unwrap_or_default(),
+        uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         at,
         size,
     };
@@ -493,18 +415,16 @@ fn parse_point_marker(
     source: &str,
     root_head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicJunction, SourceBundleError> {
-    let spans = carrier_form_spans(source, &[root_head, "at", "uuid"], source_path, limits, 8)?;
+    let spans = carrier_form_spans(source, &[root_head, "at", "uuid"], source_path)?;
     Ok(SchematicJunction {
-        uuid: child_scalar(source, &spans, "uuid", source_path, limits)?.unwrap_or_default(),
+        uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         at: child_point(
             source,
             &spans,
             "at",
             SchematicPoint { x_iu: 0, y_iu: 0 },
             source_path,
-            limits,
         )?,
     })
 }
@@ -513,20 +433,13 @@ fn parse_label(
     source: &str,
     root_head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicLabel, SourceBundleError> {
-    let spans = carrier_form_spans(
-        source,
-        &[root_head, "at", "shape", "uuid"],
-        source_path,
-        limits,
-        8,
-    )?;
+    let spans = carrier_form_spans(source, &[root_head, "at", "shape", "uuid"], source_path)?;
     let root = spans
         .iter()
         .find(|span| span.depth == 0 && span.head.as_deref() == Some(root_head))
         .ok_or_else(|| source_error(source_path, "schematic label root is missing"))?;
-    let text = direct_scalars(source, root, 1, source_path, limits)?
+    let text = direct_scalars(source, root, 1, source_path)?
         .into_iter()
         .next()
         .unwrap_or_default();
@@ -539,21 +452,20 @@ fn parse_label(
     Ok(SchematicLabel {
         scope,
         text,
-        shape: child_scalar(source, &spans, "shape", source_path, limits)?.unwrap_or_else(|| {
+        shape: child_scalar(source, &spans, "shape", source_path)?.unwrap_or_else(|| {
             if scope == SchematicLabelScope::Local {
                 String::new()
             } else {
                 "input".to_owned()
             }
         }),
-        uuid: child_scalar(source, &spans, "uuid", source_path, limits)?.unwrap_or_default(),
+        uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         at: child_point(
             source,
             &spans,
             "at",
             SchematicPoint { x_iu: 0, y_iu: 0 },
             source_path,
-            limits,
         )?,
     })
 }
@@ -562,10 +474,8 @@ fn carrier_form_spans(
     source: &str,
     heads: &[&str],
     source_path: &str,
-    limits: SchematicBundleLimits,
-    maximum_selected_forms: usize,
 ) -> Result<Vec<FormSpan>, SourceBundleError> {
-    scan_form_spans_with_limits(
+    scan_form_spans(
         source,
         &Selector {
             heads: Some(
@@ -578,12 +488,6 @@ fn carrier_form_spans(
             max_depth: Some(2),
             ..Selector::default()
         },
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms: maximum_selected_forms,
-            ..ProjectionLimits::default()
-        },
     )
     .map_err(|error| source_error(source_path, error.to_string()))
 }
@@ -594,14 +498,11 @@ fn child_point(
     head: &str,
     default: SchematicPoint,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicPoint, SourceBundleError> {
     spans
         .iter()
         .find(|span| span.depth == 1 && span.head.as_deref() == Some(head))
-        .map_or(Ok(default), |span| {
-            parse_point(source, span, source_path, limits)
-        })
+        .map_or(Ok(default), |span| parse_point(source, span, source_path))
 }
 
 fn child_scalar(
@@ -609,12 +510,11 @@ fn child_scalar(
     spans: &[FormSpan],
     head: &str,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Option<String>, SourceBundleError> {
     spans
         .iter()
         .find(|span| span.depth == 1 && span.head.as_deref() == Some(head))
-        .map(|span| direct_scalars(source, span, 1, source_path, limits))
+        .map(|span| direct_scalars(source, span, 1, source_path))
         .transpose()
         .map(|values| values.and_then(|mut values| values.pop()))
 }
@@ -623,10 +523,9 @@ fn parse_point(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<SchematicPoint, SourceBundleError> {
     // `(at X Y ANGLE)` carries a third direct scalar; connectivity consumes X/Y.
-    let values = direct_scalars(source, span, 3, source_path, limits)?;
+    let values = direct_scalars(source, span, 3, source_path)?;
     if values.len() < 2 {
         return Err(source_error(
             source_path,
@@ -639,7 +538,7 @@ fn parse_point(
     })
 }
 
-fn parse_iu(value: &str, source_path: &str) -> Result<i64, SourceBundleError> {
+pub(crate) fn parse_iu(value: &str, source_path: &str) -> Result<i64, SourceBundleError> {
     let decimal = parse_decimal(value).ok_or_else(|| {
         source_error(
             source_path,
@@ -784,12 +683,11 @@ fn signed_magnitude(magnitude: u64, negative: bool) -> Option<i64> {
     }
 }
 
-fn direct_scalars(
+pub(crate) fn direct_scalars(
     source: &str,
     span: &FormSpan,
-    maximum: usize,
+    _maximum: usize,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<String>, SourceBundleError> {
     let text = span
         .text(source)
@@ -809,19 +707,7 @@ fn direct_scalars(
                 }
             }
             _ if depth == 1 => {
-                if values.len() >= maximum {
-                    return Err(limit_error(
-                        source_path,
-                        "direct scalar count exceeds its limit",
-                    ));
-                }
-                if token.lexeme.len() > limits.max_decoded_string_bytes.saturating_add(2) {
-                    return Err(limit_error(source_path, "decoded string exceeds its limit"));
-                }
                 let decoded = decoded(token);
-                if decoded.len() > limits.max_decoded_string_bytes {
-                    return Err(limit_error(source_path, "decoded string exceeds its limit"));
-                }
                 values.push(decoded.into_owned());
             }
             _ => {}
@@ -871,16 +757,32 @@ fn build_connectivity(
     carriers: &SchematicSourceCarriers,
     source_path: &str,
 ) -> Result<SchematicConnectivity, SourceBundleError> {
+    rebuild_connectivity(
+        &carriers.wires,
+        &carriers.buses,
+        &carriers.bus_entries,
+        &carriers.junctions,
+        source_path,
+    )
+}
+
+pub(crate) fn rebuild_connectivity(
+    wires: &[SchematicPolyline],
+    buses: &[SchematicPolyline],
+    entries: &[SchematicBusEntry],
+    junctions: &[SchematicJunction],
+    source_path: &str,
+) -> Result<SchematicConnectivity, SourceBundleError> {
     let mut union = PointUnion::default();
-    for wire in &carriers.wires {
+    for wire in wires {
         union.add_polyline(&wire.points);
     }
-    for bus in &carriers.buses {
+    for bus in buses {
         for point in &bus.points {
             union.add(*point);
         }
     }
-    for entry in &carriers.bus_entries {
+    for entry in entries {
         union.add(entry.at);
         union.add(entry.wire_end().ok_or_else(|| {
             source_error(
@@ -889,7 +791,7 @@ fn build_connectivity(
             )
         })?);
     }
-    for junction in &carriers.junctions {
+    for junction in junctions {
         union.add(junction.at);
     }
     Ok(union.finish())

@@ -1,0 +1,28 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "toon",
+  "case": "reverse_led",
+  "origin": "converted_synthetic_board",
+  "root_project": "reverse_led.kicad_pro",
+  "purpose": "Toon visibility of a bottom-mounted reverse LED whose lens is seen from the top only through a vertical NPTH capsule.",
+  "construction": "fixture.json",
+  "notes": [
+    "input/reverse_led.kicad_pro is KiCad 10.0.8's new-project template (share/kicad/template/kicad.kicad_pro) with its meta.filename set.",
+    "input/reverse_led.kicad_sch is blank: what kicad-cli 10.0.8 `sch upgrade --force` saves from a header-only schematic."
+  ],
+  "files": [
+    {
+      "path": "input/reverse_led.kicad_pcb",
+      "sha256": "f757ad893ba9fe3f97e553dbeed4adbfe79d47304bd67811480ab4605bb16166"
+    },
+    {
+      "path": "input/reverse_led.kicad_pro",
+      "sha256": "2e026a64aae4269a0f1f1aee305535c4323c77b902aa550499df0a88946a8ef0"
+    },
+    {
+      "path": "input/reverse_led.kicad_sch",
+      "sha256": "8dc71e70aff93dd288f3e1abc3442fd253794ce7f6a13b676616c260162056a6"
+    }
+  ],
+  "references": {}
+}

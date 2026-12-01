@@ -7,30 +7,18 @@ Label, global label, and hierarchical label elements for net naming.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, parse_maybe_absent_bool, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects
 from .kicad_sch_enums import LabelShape
 
 
 @dataclass
 class SchLabel:
-    """Local net label.
-
-    Labels a wire with a net name that's local to the current schematic sheet.
-
-    S-expression format:
-        (label "SIGNAL_NAME"
-            (at X Y ANGLE)
-            (effects
-                (font (size 1.27 1.27) ...)
-                (justify left bottom)
-            )
-            (uuid "...")
-        )
-    """
+    """Local net label."""
     text: str = ""
     at_x: float = 0.0
     at_y: float = 0.0
@@ -38,46 +26,47 @@ class SchLabel:
     effects: Optional[Effects] = None
     fields_autoplaced: bool = False
     uuid: str = ""
-    # Trailing (property ...) fields — saveText writes saveField() for each
-    # SCH_FIELD on the label (e.g. user-added "Net Class" attributes).
     properties: list = field(default_factory=list)
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchLabel':
         """Parse from (label "text" (at X Y A) (effects ...) (uuid "..."))."""
         from .kicad_sym_property import SymProperty
-        from .kicad_base import find_all_elements
 
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        # Position
-        at_elem = find_element(sexp, 'at')
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
-        effects = Effects.from_sexp(sexp)
-        # KiCad 10 emits `(fields_autoplaced yes)` via KICAD_FORMAT::FormatBool;
-        # parser uses parseMaybeAbsentBool(true) — empty `(fields_autoplaced)` means True.
-        fields_autoplaced = parse_maybe_absent_bool(sexp, 'fields_autoplaced') or False
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['label', effects_elem]) if effects_elem is not None else Effects()
+        fa_present, fa_val, _ = reader.take_flag('fields_autoplaced')
+        fields_autoplaced = bool(fa_val) if fa_present else False
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
-        properties = [SymProperty.from_sexp(e) for e in find_all_elements(sexp, 'property')]
+        properties = [SymProperty.from_sexp(e) for e in reader.take_all('property')]
 
         return cls(
             text=text,
             at_x=at_x, at_y=at_y, at_angle=at_angle,
             effects=effects, fields_autoplaced=fields_autoplaced,
-            uuid=uuid, properties=properties, _raw_sexp=sexp
+            uuid=uuid, properties=properties,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
         result = ['label', QuotedString(self.text)]
 
-        # KiCad's reader requires the angle slot even when zero (drift inventory #1).
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
         if self.fields_autoplaced:
@@ -86,34 +75,19 @@ class SchLabel:
         if self.effects:
             result.append(self.effects.to_sexp())
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchGlobalLabel:
-    """Global net label.
-
-    Labels a net that connects across all schematic sheets in the project.
-    Has a shape indicator (input, output, bidirectional, etc.).
-
-    S-expression format:
-        (global_label "SIGNAL_NAME"
-            (shape output)
-            (at X Y ANGLE)
-            (effects
-                (font (size 1.27 1.27) ...)
-                (justify left)
-            )
-            (uuid "...")
-            (property "Intersheetrefs" "${INTERSHEET_REFS}" ...)
-        )
-    """
+    """Global net label."""
     text: str = ""
     shape: LabelShape = LabelShape.INPUT
     at_x: float = 0.0
@@ -122,9 +96,10 @@ class SchGlobalLabel:
     effects: Optional[Effects] = None
     fields_autoplaced: bool = False
     uuid: str = ""
-    # Properties (like Intersheetrefs) stored as list of property elements
     properties: list = field(default_factory=list)
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -133,37 +108,35 @@ class SchGlobalLabel:
         from .kicad_sym_property import SymProperty
 
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        # Shape
-        shape_str = get_value(sexp, 'shape', 'input')
+        shape_str = reader.take_value('shape', 'input')
         try:
             shape = LabelShape(shape_str)
         except ValueError:
             shape = LabelShape.INPUT
 
-        # Position
-        at_elem = find_element(sexp, 'at')
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
-        effects = Effects.from_sexp(sexp)
-        # KiCad 10 emits `(fields_autoplaced yes)` via KICAD_FORMAT::FormatBool;
-        # parser uses parseMaybeAbsentBool(true) — empty `(fields_autoplaced)` means True.
-        fields_autoplaced = parse_maybe_absent_bool(sexp, 'fields_autoplaced') or False
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['global_label', effects_elem]) if effects_elem is not None else Effects()
+        fa_present, fa_val, _ = reader.take_flag('fields_autoplaced')
+        fields_autoplaced = bool(fa_val) if fa_present else False
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
-        # Properties (like Intersheetrefs)
-        properties = []
-        from .kicad_base import find_all_elements
-        for prop_elem in find_all_elements(sexp, 'property'):
-            properties.append(SymProperty.from_sexp(prop_elem))
+        properties = [SymProperty.from_sexp(e) for e in reader.take_all('property')]
 
         return cls(
             text=text, shape=shape,
             at_x=at_x, at_y=at_y, at_angle=at_angle,
             effects=effects, fields_autoplaced=fields_autoplaced,
-            uuid=uuid, properties=properties, _raw_sexp=sexp
+            uuid=uuid, properties=properties,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
@@ -171,7 +144,6 @@ class SchGlobalLabel:
         result = ['global_label', QuotedString(self.text)]
         result.append(['shape', self.shape.value])
 
-        # KiCad's reader requires the angle slot even when zero (drift inventory #1).
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
         if self.fields_autoplaced:
@@ -180,33 +152,19 @@ class SchGlobalLabel:
         if self.effects:
             result.append(self.effects.to_sexp())
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchHierarchicalLabel:
-    """Hierarchical sheet label.
-
-    Labels a connection point on the current sheet that connects to
-    a sheet pin on a hierarchical sheet symbol.
-
-    S-expression format:
-        (hierarchical_label "SIGNAL_NAME"
-            (shape output)
-            (at X Y ANGLE)
-            (effects
-                (font (size 1.524 1.524) ...)
-                (justify right)
-            )
-            (uuid "...")
-        )
-    """
+    """Hierarchical sheet label."""
     text: str = ""
     shape: LabelShape = LabelShape.INPUT
     at_x: float = 0.0
@@ -215,38 +173,46 @@ class SchHierarchicalLabel:
     effects: Optional[Effects] = None
     fields_autoplaced: bool = False
     uuid: str = ""
+    properties: list = field(default_factory=list)
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchHierarchicalLabel':
         """Parse from (hierarchical_label "text" (shape X) (at X Y A) ...)."""
-        text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        from .kicad_sym_property import SymProperty
 
-        # Shape
-        shape_str = get_value(sexp, 'shape', 'input')
+        text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
+
+        shape_str = reader.take_value('shape', 'input')
         try:
             shape = LabelShape(shape_str)
         except ValueError:
             shape = LabelShape.INPUT
 
-        # Position
-        at_elem = find_element(sexp, 'at')
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
-        effects = Effects.from_sexp(sexp)
-        # KiCad 10 emits `(fields_autoplaced yes)` via KICAD_FORMAT::FormatBool;
-        # parser uses parseMaybeAbsentBool(true) — empty `(fields_autoplaced)` means True.
-        fields_autoplaced = parse_maybe_absent_bool(sexp, 'fields_autoplaced') or False
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['hierarchical_label', effects_elem]) if effects_elem is not None else Effects()
+        fa_present, fa_val, _ = reader.take_flag('fields_autoplaced')
+        fields_autoplaced = bool(fa_val) if fa_present else False
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        properties = [SymProperty.from_sexp(e) for e in reader.take_all('property')]
 
         return cls(
             text=text, shape=shape,
             at_x=at_x, at_y=at_y, at_angle=at_angle,
             effects=effects, fields_autoplaced=fields_autoplaced,
-            uuid=uuid, _raw_sexp=sexp
+            uuid=uuid, properties=properties,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
@@ -254,7 +220,6 @@ class SchHierarchicalLabel:
         result = ['hierarchical_label', QuotedString(self.text)]
         result.append(['shape', self.shape.value])
 
-        # KiCad's reader requires the angle slot even when zero (drift inventory #1).
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
         if self.fields_autoplaced:
@@ -263,33 +228,19 @@ class SchHierarchicalLabel:
         if self.effects:
             result.append(self.effects.to_sexp())
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
+        for prop in self.properties:
+            result.append(prop.to_sexp())
+
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class SchNetclassFlag:
-    """Net class flag annotation (SCH_DIRECTIVE_LABEL_T with shape token).
-
-    Emitted by saveText (sch_io_kicad_sexpr.cpp:1431) which dispatches
-    on SCH_DIRECTIVE_LABEL_T to add ``(length ...)`` and on label types
-    to add ``(shape ...)``, ``(fields_autoplaced ...)`` and trailing
-    ``saveField()`` calls for each property.
-
-    S-expression format:
-        (netclass_flag "ClassLabel"
-            (length L)
-            (shape round)
-            (at X Y ANGLE)
-            [(fields_autoplaced yes)]
-            (effects ...)
-            (uuid "...")
-            [(locked yes)]
-            [(property "Name" "Value" ...)]*
-        )
-    """
+    """Net class flag annotation (SCH_DIRECTIVE_LABEL_T with shape token)."""
     text: str = ""
     at_x: float = 0.0
     at_y: float = 0.0
@@ -300,37 +251,38 @@ class SchNetclassFlag:
     fields_autoplaced: bool = False
     uuid: str = ""
     locked: bool = False
-    # Properties (Net Class, Component Class, etc.) — emitted via saveField
-    # at the tail of saveText. Stored as SymProperty instances.
     properties: list = field(default_factory=list)
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchNetclassFlag':
         """Parse from (netclass_flag "text" ...)."""
         from .kicad_sym_property import SymProperty
-        from .kicad_base import find_all_elements
 
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        # Position
-        at_elem = find_element(sexp, 'at')
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
         at_angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
 
-        length = float(get_value(sexp, 'length', 2.54))
-        shape = get_value(sexp, 'shape', 'round')
+        length = float(reader.take_value('length', 2.54))
+        shape = reader.take_value('shape', 'round')
 
-        effects = Effects.from_sexp(sexp)
-        fields_autoplaced = parse_maybe_absent_bool(sexp, 'fields_autoplaced') or False
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['netclass_flag', effects_elem]) if effects_elem is not None else Effects()
+        fa_present, fa_val, _ = reader.take_flag('fields_autoplaced')
+        fields_autoplaced = bool(fa_val) if fa_present else False
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem and len(locked_elem) > 1 and locked_elem[1] == 'yes')
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
-        properties = [SymProperty.from_sexp(e) for e in find_all_elements(sexp, 'property')]
+        properties = [SymProperty.from_sexp(e) for e in reader.take_all('property')]
 
         return cls(
             text=text,
@@ -338,6 +290,8 @@ class SchNetclassFlag:
             length=length, shape=shape,
             effects=effects, fields_autoplaced=fields_autoplaced,
             uuid=uuid, locked=locked, properties=properties,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -360,7 +314,7 @@ class SchNetclassFlag:
         if self.effects:
             result.append(self.effects.to_sexp())
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         if self.locked:
@@ -369,4 +323,5 @@ class SchNetclassFlag:
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

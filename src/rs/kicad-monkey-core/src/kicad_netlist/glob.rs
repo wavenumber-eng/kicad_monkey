@@ -3,12 +3,11 @@ use crate::SourceBundleError;
 
 pub(super) struct GlobWorkBudget {
     used: usize,
-    maximum: usize,
 }
 
 impl GlobWorkBudget {
-    pub(super) const fn new(maximum: usize) -> Self {
-        Self { used: 0, maximum }
+    pub(super) const fn new(_maximum: usize) -> Self {
+        Self { used: 0 }
     }
 
     fn reserve(&mut self, work: usize) -> Result<(), SourceBundleError> {
@@ -16,11 +15,6 @@ impl GlobWorkBudget {
             .used
             .checked_add(work)
             .ok_or_else(|| limit_error("KiCad netlist wildcard match work overflows"))?;
-        if self.used > self.maximum {
-            return Err(limit_error(
-                "KiCad netlist wildcard match work exceeds its limit",
-            ));
-        }
         Ok(())
     }
 }
@@ -207,7 +201,6 @@ fn parse_class(characters: &[char], start: usize) -> Option<(CharacterClass, usi
 #[cfg(test)]
 mod tests {
     use super::{GlobPattern, GlobWorkBudget};
-    use crate::SourceBundleErrorKind;
 
     #[test]
     fn matches_python_style_wildcards_without_backtracking() {
@@ -230,47 +223,5 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn aggregate_match_work_accepts_exact_limit_and_rejects_one_under() {
-        let pattern = GlobPattern::compile("BUS[0-7]*");
-        let required = pattern
-            .required_work("BUS0123".chars().count())
-            .expect("work size");
-        let mut exact = GlobWorkBudget::new(required);
-        assert!(pattern.matches("BUS0123", &mut exact).expect("exact limit"));
-
-        let mut one_under = GlobWorkBudget::new(required - 1);
-        assert_eq!(
-            pattern
-                .matches("BUS0123", &mut one_under)
-                .expect_err("one under")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
-
-    #[test]
-    fn starred_large_class_membership_is_fully_charged_before_matching() {
-        let source = format!("*[{}]", "a".repeat(2_048));
-        let value = "z".repeat(1_024);
-        let pattern = GlobPattern::compile(&source);
-        let required = pattern
-            .required_work(value.chars().count())
-            .expect("work size");
-        assert!(required > 2_000_000);
-
-        let mut exact = GlobWorkBudget::new(required);
-        assert!(!pattern.matches(&value, &mut exact).expect("exact limit"));
-
-        let mut one_under = GlobWorkBudget::new(required - 1);
-        assert_eq!(
-            pattern
-                .matches(&value, &mut one_under)
-                .expect_err("one under")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
     }
 }

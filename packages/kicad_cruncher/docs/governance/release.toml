@@ -28,8 +28,3 @@ build_doc = "docs/release-candidates.md"
 kind = "local_pytest"
 target = "tests/L3_public_workflows/test_L3_012_rust_cli_install.py::test_installed_rust_cli_runs_design_without_python"
 rationale = "The installed smoke verifies the exact commit/version/hash-bound Windows x64 archive and its rejection paths."
-
-[[channels.verification_refs]]
-kind = "ci_workflow"
-target = "wavenumber-eng/kicad_monkey/.github/workflows/windows-release-candidates.yml"
-rationale = "The consolidated repository-root Windows workflow produces and uploads the reviewed native candidate after one shared setup."

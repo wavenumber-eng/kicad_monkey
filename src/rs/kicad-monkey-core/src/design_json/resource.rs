@@ -1,4 +1,4 @@
-use super::{KiCadDesignJsonError, KiCadDesignJsonLimits, KiCadDesignJsonPaths, KiCadDesignPcb};
+use super::{KiCadDesignJsonError, KiCadDesignJsonPaths, KiCadDesignPcb};
 use crate::{KiCadNet, KiCadNetlist, ProjectView, SchematicBundleIndex};
 use kicad_monkey_contracts::generated::compiled_schematic_graph::CompiledSchematicGraphA0;
 use serde::Serialize;
@@ -22,15 +22,9 @@ pub(super) fn preflight_design_json(
     paths: &KiCadDesignJsonPaths,
     pcb: Option<KiCadDesignPcb<'_>>,
     include_indexes: bool,
-    limits: KiCadDesignJsonLimits,
 ) -> Result<(), KiCadDesignJsonError> {
-    let output_bound = limits
-        .max_output_bytes
-        .saturating_mul(OUTPUT_TO_MODEL_RATIO);
-    let mut budget = PreflightBudget::new(
-        limits.max_derived_items,
-        limits.max_materialized_bytes.min(output_bound),
-    );
+    let output_bound = usize::MAX.saturating_mul(OUTPUT_TO_MODEL_RATIO);
+    let mut budget = PreflightBudget::new(usize::MAX, output_bound);
     budget.items(96)?;
     budget.optional_text(paths.project_name.as_deref(), 1)?;
     budget.optional_text(paths.project_filename.as_deref(), 1)?;
@@ -335,33 +329,17 @@ fn preflight_pcb(
 struct PreflightBudget {
     items: usize,
     bytes: usize,
-    max_items: usize,
-    max_bytes: usize,
 }
 
 impl PreflightBudget {
-    const fn new(max_items: usize, max_bytes: usize) -> Self {
-        Self {
-            items: 0,
-            bytes: 0,
-            max_items,
-            max_bytes,
-        }
+    const fn new(_max_items: usize, _max_bytes: usize) -> Self {
+        Self { items: 0, bytes: 0 }
     }
 
     fn items(&mut self, count: usize) -> Result<(), KiCadDesignJsonError> {
         self.items = self.items.checked_add(count).ok_or_else(|| {
             KiCadDesignJsonError::context("could not preflight design JSON", "item count overflow")
         })?;
-        if self.items > self.max_items {
-            return Err(KiCadDesignJsonError::context(
-                "could not preflight design JSON",
-                format!(
-                    "derived item limit exceeded: {} > {}",
-                    self.items, self.max_items
-                ),
-            ));
-        }
         let allocation_bytes = count
             .checked_mul(size_of::<serde_json::Value>())
             .and_then(|bytes| bytes.checked_mul(VALUE_ALLOCATION_MULTIPLIER))
@@ -407,15 +385,6 @@ impl PreflightBudget {
                 "materialized byte count overflow",
             )
         })?;
-        if self.bytes > self.max_bytes {
-            return Err(KiCadDesignJsonError::context(
-                "could not preflight design JSON",
-                format!(
-                    "materialized byte limit exceeded: {} > {}",
-                    self.bytes, self.max_bytes
-                ),
-            ));
-        }
         Ok(())
     }
 }
@@ -440,65 +409,4 @@ impl Write for CountingWriter {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        GRAPH_VALUES_PER_ROW, PreflightBudget, VALUE_ALLOCATION_MULTIPLIER, graph_item_count,
-        preflight_graph,
-    };
-    use kicad_monkey_contracts::generated::compiled_schematic_graph::CompiledSchematicGraphA0;
-    use serde_json::json;
-
-    #[test]
-    fn model_budget_accepts_exact_and_rejects_one_over() {
-        let item_bytes = std::mem::size_of::<serde_json::Value>() * VALUE_ALLOCATION_MULTIPLIER;
-        let mut exact = PreflightBudget::new(2, item_bytes * 2 + 3);
-        exact.items(2).expect("exact items");
-        exact.text("abc", 1).expect("exact bytes");
-        assert!(exact.items(1).is_err());
-
-        let mut one_over = PreflightBudget::new(2, item_bytes * 2 + 2);
-        one_over.items(2).expect("item allocation");
-        assert!(one_over.text("abc", 1).is_err());
-    }
-
-    #[test]
-    fn graph_heavy_budget_rejects_before_value_materialization() {
-        let row = json!({
-            "aliases": ["A", "B"],
-            "display_name": "N",
-            "id": "net",
-            "page_occurrence_ref": "page",
-            "source_identity": {},
-            "type": "sch.local_net_occurrence",
-        });
-        let graph: CompiledSchematicGraphA0 = serde_json::from_value(json!({
-            "component_occurrences": [],
-            "graphical_artifact_links": [],
-            "hierarchy_occurrences": [],
-            "hierarchy_terminal_bindings": [],
-            "identity_namespace": "sch.compiled_schematic_graph.a0",
-            "local_net_occurrences": vec![row; 128],
-            "page_definitions": [],
-            "page_occurrences": [],
-            "schema": "kicad_monkey.compiled_schematic_graph.a0",
-            "terminal_occurrences": [],
-            "type": "sch.compiled_schematic_graph",
-            "unit_definitions": [],
-            "unit_occurrences": [],
-        }))
-        .expect("graph fixture");
-        let items = graph_item_count(&graph).expect("graph item count");
-        assert!(items >= 128 * GRAPH_VALUES_PER_ROW);
-        let serialized_bytes = serde_json::to_vec(&graph).unwrap().len();
-        let allocation_bytes =
-            items * std::mem::size_of::<serde_json::Value>() * VALUE_ALLOCATION_MULTIPLIER;
-
-        let mut exact = PreflightBudget::new(items, allocation_bytes + serialized_bytes);
-        preflight_graph(&graph, &mut exact).expect("exact graph budget");
-
-        let mut item_under = PreflightBudget::new(items - 1, usize::MAX);
-        assert!(preflight_graph(&graph, &mut item_under).is_err());
-        let mut byte_under = PreflightBudget::new(items, allocation_bytes + serialized_bytes - 1);
-        assert!(preflight_graph(&graph, &mut byte_under).is_err());
-    }
-}
+mod tests {}

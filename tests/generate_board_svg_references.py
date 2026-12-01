@@ -15,7 +15,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def generate_board_reference_svgs(
                 # Use --page-size-mode 2 for board area only (no title block)
                 # Use --exclude-drawing-sheet to remove drawing sheet
                 # Use --drill-shape-opt 2 for actual drill shapes
-                result = subprocess.run(
+                result = run_kicad_cli(
                     [
                         str(kicad_cli),
                         "pcb", "export", "svg",
@@ -195,7 +195,7 @@ def generate_board_reference_svgs(
         # Also generate "All Layers" combined view
         all_svg_path = board_output_dir / f"{pcb_name}__All_Layers.svg"
         try:
-            result = subprocess.run(
+            result = run_kicad_cli(
                 [
                     str(kicad_cli),
                     "pcb", "export", "svg",
@@ -237,7 +237,7 @@ def _export_board_layer(
     """Invoke kicad-cli for one (board, layer-list) combo. Returns True
     when the resulting SVG has at least one stroke / fill element."""
     try:
-        result = subprocess.run(
+        result = run_kicad_cli(
             [
                 str(kicad_cli),
                 "pcb", "export", "svg",

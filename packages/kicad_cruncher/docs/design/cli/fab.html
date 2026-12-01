@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>fab command design</title><link rel="stylesheet" href="../styles.css"></head>
+<body data-doc-status="accepted" data-command="fab" data-config-contract="none">
+<main>
+<nav class="nav"><a href="index.html">Commands</a><a href="../index.html">Design Index</a></nav>
+<header><p class="status">Public command</p><h1>fab</h1><p class="lede">Generate analytic Gerber X2/X1, Excellon NC drill, IPC-2581 Rev B, Pick-and-Place, BOM, pure-Python Micro-STEP, and all 17 virtual fab layers from KiCadFabView.</p></header>
+<section id="usage"><h2>Usage</h2><pre><code>kicad-cruncher fab board.kicad_pcb
+kicad-cruncher gerbz board.kicad_pcb --virtual-layers CUTOUTS,PIN1_TOP,DIODES_TOP
+kicad-cruncher ipc2581 board.kicad_pcb -o output/ipc2581
+kicad-cruncher fab board.kicad_pcb --micro-step --pnp --bom</code></pre></section>
+<section id="arguments"><h2>Arguments</h2><p><code>file</code> accepts <code>.kicad_pcb</code> or <code>.kicad_pro</code> (auto-detected when omitted in a directory containing a single board/project). Aliases <code>gerbz</code> and <code>ipc2581</code> select Gerber/Drill or IPC-2581B workflows directly. When no sibling <code>fab.jsonc</code> exists, <code>kcr fab</code> writes a commented default template beside the board. The shared <code>virtual_layers</code> block in <code>fab.jsonc</code> is also inherited by sibling <code>kcr vdoc</code>, <code>kcr pcb-svg</code>, and <code>kcr toon</code> runs.</p></section>
+<section id="output"><h2>Output</h2><p>Writes Gerbers and Excellon NC drills under <code>output/fab/gerbers/</code>, IPC-2581B <code>.cvg</code> under <code>output/fab/ipc2581/</code>, PnP/BOM CSV under <code>output/fab/assembly/</code>, Micro-STEP under <code>output/fab/step/</code>, and a structured <code>&lt;stem&gt;.fab-report.json</code> summary.</p></section>
+</main>
+</body>
+</html>

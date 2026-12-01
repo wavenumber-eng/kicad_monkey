@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from geometer._generated.contracts.codecs import decode_hlr_projection_options_a0_json
+
+from .kicad_cruncher_geometer_workers import GeometerWorkers, HlrJob
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 log = logging.getLogger(__name__)
 
 _ProjectionSide = Literal["top", "bottom"]
-_CurveMode = Literal["native_arcs", "polyline"]
 _CacheKey = tuple[object, ...]
 
 
@@ -21,16 +28,12 @@ class _AssemblyProjectionOptions:
     projection_algorithm: str | None = None
     outline_algorithm: str | None = None
     fast: Mapping[str, object] | None = None
-    curve_mode: _CurveMode = "native_arcs"
-    samples_per_curve: int = 24
     round_digits: int = 3
     include_visible: bool = True
     include_outline: bool = True
-    union_polygons: bool = True
     mesh_linear_deflection: float | None = None
     mesh_angular_deflection: float | None = None
     mesh_relative: bool | None = None
-    hlr_angle_tolerance: float | None = None
     edge_flags: Mapping[str, bool] | None = None
 
     def __post_init__(self) -> None:
@@ -66,11 +69,30 @@ class _AssemblyProjectedGeometry:
         )
 
 
+@dataclass(frozen=True)
+class _ProjectionRequest:
+    """One footprint model's projection, as ``_AssemblyProjectionCache.project`` takes it."""
+
+    model_hash: str
+    step_bytes: bytes
+    pose_signature: tuple[float, ...]
+    transform_matrix: object
+    options: _AssemblyProjectionOptions
+    model_label: str | None = None
+
+
 class _AssemblyProjectionCache:
-    """Caches Geometer HLR results for repeated component model projections."""
+    """Caches Geometer HLR results for repeated component model projections.
+
+    Results are reused within a process. Projections run on the command's
+    Geometer worker pool (``workers``), which keeps A0 results in the kcr cache
+    as product ``geometer-hlr``, shared with Rust pcb-svg.
+    """
 
     def __init__(self) -> None:
         self._projection_by_key: dict[_CacheKey, _AssemblyProjectedGeometry] = {}
+        self._failures: dict[_CacheKey, Exception] = {}
+        self.workers: GeometerWorkers | None = None
 
     def build_cache_key(
         self,
@@ -85,12 +107,9 @@ class _AssemblyProjectionCache:
             str(options.projection_algorithm or ""),
             str(options.outline_algorithm or ""),
             json.dumps(dict(options.fast or {}), sort_keys=True, allow_nan=False),
-            str(options.curve_mode),
-            int(max(2, options.samples_per_curve)),
             int(max(0, options.round_digits)),
             bool(options.include_visible),
             bool(options.include_outline),
-            bool(options.union_polygons),
             None
             if options.mesh_linear_deflection is None
             else float(options.mesh_linear_deflection),
@@ -98,7 +117,6 @@ class _AssemblyProjectionCache:
             if options.mesh_angular_deflection is None
             else float(options.mesh_angular_deflection),
             None if options.mesh_relative is None else bool(options.mesh_relative),
-            None if options.hlr_angle_tolerance is None else float(options.hlr_angle_tolerance),
             tuple(sorted((str(k), bool(v)) for k, v in (options.edge_flags or {}).items())),
             tuple(float(value) for value in pose_signature),
         )
@@ -121,21 +139,58 @@ class _AssemblyProjectionCache:
         cached = self._projection_by_key.get(cache_key)
         if cached is not None:
             return cache_key, cached
+        failure = self._failures.get(cache_key)
+        if failure is not None:
+            raise failure
 
         label = str(model_label or "").strip() or f"hash:{str(model_hash)[:12]}"
-        log.info(
-            "Computing Geometer HLR STEP projection: %s (hash=%s, side=%s)",
-            label,
-            str(model_hash)[:12],
-            str(options.side),
-        )
         projected = self._project_with_geometer(
             step_bytes=bytes(step_bytes),
             transform_matrix=transform_matrix,
             options=options,
+            model_hash=str(model_hash),
+            model_label=label,
         )
         self._projection_by_key[cache_key] = projected
         return cache_key, projected
+
+    def prefetch(self, requests: Iterable[_ProjectionRequest]) -> None:
+        """A view's first pass: each unique projection once, all misses together.
+
+        Hits load from the kcr cache first; the misses then go to the worker
+        pool at once. A failed projection is remembered and raised again by
+        ``project``, whose caller warns and draws the footprint's fallback.
+        """
+        jobs: dict[_CacheKey, tuple[_ProjectionRequest, HlrJob]] = {}
+        for request in requests:
+            key = self.build_cache_key(
+                model_hash=request.model_hash,
+                pose_signature=request.pose_signature,
+                options=request.options,
+            )
+            if key in self._projection_by_key or key in self._failures or key in jobs:
+                continue
+            try:
+                job = _hlr_job(request)
+            except (TypeError, ValueError) as exc:
+                self._failures[key] = exc
+                continue
+            jobs[key] = (request, job)
+        if not jobs:
+            return
+        results = self._run([job for _request, job in jobs.values()])
+        for key, (request, job) in jobs.items():
+            result = results[job.key]
+            if isinstance(result, Exception):
+                self._failures[key] = result
+                continue
+            self._projection_by_key[key] = _projected_geometry(result, request.options)
+
+    def _run(self, jobs: list[HlrJob]) -> dict[str, Any]:
+        if self.workers is not None:
+            return self.workers.project(jobs, _announce)
+        with GeometerWorkers(1, None) as workers:
+            return workers.project(jobs, _announce)
 
     def _project_with_geometer(
         self,
@@ -143,94 +198,33 @@ class _AssemblyProjectionCache:
         step_bytes: bytes,
         transform_matrix: object,
         options: _AssemblyProjectionOptions,
+        model_hash: str | None = None,
+        model_label: str | None = None,
     ) -> _AssemblyProjectedGeometry:
-        try:
-            import geometer
-        except Exception as exc:  # pragma: no cover - dependency failure path
-            raise RuntimeError(
-                "The geometer Python package is required for KiCad Cruncher "
-                "assembly STEP projection."
-            ) from exc
-
-        side = str(options.side).strip().lower()
-        if side == "bottom":
-            view_id = "bottom"
-            direction = [0.0, 0.0, -1.0]
-            projection_y_direction = [0.0, 1.0, 0.0]
-        else:
-            view_id = "top"
-            direction = [0.0, 0.0, 1.0]
-            projection_y_direction = [0.0, 1.0, 0.0]
-
-        round_digits = int(max(0, options.round_digits))
-        curve_mode = str(options.curve_mode).strip().lower()
-        if curve_mode not in {"native_arcs", "polyline"}:
-            curve_mode = "native_arcs"
-
-        result = geometer.project_step_hlr(
-            step_bytes,
-            views=[
-                {
-                    "id": view_id,
-                    "direction": direction,
-                    "up": projection_y_direction,
-                }
-            ],
-            model_transform=_matrix4_for_geometer(transform_matrix),
-            options=self._hlr_options_for_geometer(
-                options,
-                curve_mode=curve_mode,
-                round_digits=round_digits,
-            ),
+        request = _ProjectionRequest(
+            model_hash=model_hash or hashlib.sha256(step_bytes).hexdigest(),
+            step_bytes=step_bytes,
+            pose_signature=(),
+            transform_matrix=transform_matrix,
+            options=options,
+            model_label=model_label,
         )
-        outline = _mapping_from_object(result.geometry(view_id, "outline"))
-        detail = _mapping_from_object(result.geometry(view_id, "detail"))
-        projected = _AssemblyProjectedGeometry(
-            outline_line_segments=self._dedupe_segments(
-                list(_segments_from_mode(outline)),
-                round_digits=round_digits,
-            ),
-            outline_arcs=self._dedupe_arcs(
-                list(_arcs_from_mode(outline)),
-                round_digits=round_digits,
-            ),
-            detail_line_segments=self._dedupe_segments(
-                list(_segments_from_mode(detail)),
-                round_digits=round_digits,
-            ),
-            detail_arcs=self._dedupe_arcs(list(_arcs_from_mode(detail)), round_digits=round_digits),
-        )
-        return _normalize_projected_geometry(projected, flip_x=side == "bottom")
+        job = _hlr_job(request)
+        result = self._run([job])[job.key]
+        if isinstance(result, Exception):
+            raise result
+        return _projected_geometry(result, options)
 
     def _hlr_options_for_geometer(
         self,
         options: _AssemblyProjectionOptions,
         *,
-        curve_mode: str,
         round_digits: int,
     ) -> dict[str, object]:
-        hlr_options: dict[str, object] = {
-            "curve_mode": curve_mode,
-            "samples_per_curve": int(max(2, options.samples_per_curve)),
-            "round_digits": round_digits,
-            "include_visible": bool(options.include_visible),
-            "include_outline": bool(options.include_outline),
-            "union_outline_polygons": bool(options.union_polygons),
-        }
-        _apply_backend_options(hlr_options, options)
-        if options.mesh_linear_deflection is not None:
-            hlr_options["mesh_linear_deflection"] = float(options.mesh_linear_deflection)
-        if options.mesh_angular_deflection is not None:
-            hlr_options["mesh_angular_deflection"] = float(options.mesh_angular_deflection)
-        if options.mesh_relative is not None:
-            hlr_options["mesh_relative"] = bool(options.mesh_relative)
-        if options.hlr_angle_tolerance is not None:
-            hlr_options["hlr_angle_tolerance"] = float(options.hlr_angle_tolerance)
-        hlr_options.update({key: bool(value) for key, value in (options.edge_flags or {}).items()})
-        return hlr_options
+        return hlr_option_controls(options, round_digits=round_digits)
 
+    @staticmethod
     def _dedupe_segments(
-        self,
         segments: list[tuple[tuple[float, float], tuple[float, float]]],
         *,
         round_digits: int,
@@ -253,8 +247,8 @@ class _AssemblyProjectionCache:
             deduped.append(((rx1, ry1), (rx2, ry2)))
         return tuple(deduped)
 
+    @staticmethod
     def _dedupe_arcs(
-        self,
         arcs: list[_AssemblyProjectedArc],
         *,
         round_digits: int,
@@ -307,30 +301,132 @@ class _AssemblyProjectionCache:
         return tuple(deduped)
 
 
+def hlr_option_controls(
+    options: _AssemblyProjectionOptions, *, round_digits: int
+) -> dict[str, object]:
+    """The A0 request's options apart from views and transform, as Rust's.
+
+    Only controls the style sets are sent; omission selects Geometer's
+    defaults, Fast detail and Fast Mesh Shadow outlines.
+    """
+    controls: dict[str, object] = {
+        "output_outline": bool(options.include_outline),
+        "output_detail": True,
+        "output_bbox": True,
+        "strip_root_placement": False,
+        "round_digits": round_digits,
+    }
+    for name in (
+        "projection_algorithm",
+        "outline_algorithm",
+        "mesh_linear_deflection",
+        "mesh_angular_deflection",
+        "mesh_relative",
+    ):
+        value = getattr(options, name)
+        if value is not None:
+            controls[name] = value
+    if options.fast is not None:
+        controls["fast"] = dict(options.fast)
+    return controls
+
+
+def _announce(job: HlrJob) -> None:
+    log.info(
+        "Computing Geometer HLR STEP projection: %s (hash=%s, side=%s)",
+        job.label or f"hash:{job.sha256[:12]}",
+        job.sha256[:12],
+        job.side,
+    )
+
+
+def hlr_request_options(transform_matrix: object, options: _AssemblyProjectionOptions) -> Any:
+    """The ``geometer-hlr/a0`` request options, equal to Rust's ``hlr_options``.
+
+    One view ``"view"`` along the side's normal with +Y up; the row-major
+    ``model_transform`` is the rotation-free local pose (the footprint turn
+    stays a 2D placement, exact for lines under the vertical camera).
+    """
+    bottom = str(options.side).strip().lower() == "bottom"
+    direction = [0.0, 0.0, -1.0 if bottom else 1.0]
+    payload: dict[str, object] = {
+        "views": [{"id": "view", "direction": direction, "up": [0.0, 1.0, 0.0]}],
+        "model_transform": [
+            value for row in _matrix4_for_geometer(transform_matrix) for value in row
+        ],
+        **hlr_option_controls(options, round_digits=int(max(0, options.round_digits))),
+    }
+    return decode_hlr_projection_options_a0_json(json.dumps(payload, allow_nan=False))
+
+
+def _hlr_job(request: _ProjectionRequest) -> HlrJob:
+    return HlrJob(
+        request.model_hash,
+        bytes(request.step_bytes),
+        hlr_request_options(request.transform_matrix, request.options),
+        label=str(request.model_label or ""),
+        side=str(request.options.side),
+    )
+
+
+def _projected_geometry(
+    result: Any, options: _AssemblyProjectionOptions
+) -> _AssemblyProjectedGeometry:
+    """Model-local projected geometry from one A0 result's single view."""
+    round_digits = int(max(0, options.round_digits))
+    view = result.views[0] if result.views else None
+    outline = view.modes.outline if view is not None else None
+    detail = view.modes.detail if view is not None else None
+    dedupe_segments = _AssemblyProjectionCache._dedupe_segments
+    dedupe_arcs = _AssemblyProjectionCache._dedupe_arcs
+    projected = _AssemblyProjectedGeometry(
+        outline_line_segments=dedupe_segments(_segments(outline), round_digits=round_digits),
+        outline_arcs=dedupe_arcs(_arcs(outline), round_digits=round_digits),
+        detail_line_segments=dedupe_segments(_segments(detail), round_digits=round_digits),
+        detail_arcs=dedupe_arcs(_arcs(detail), round_digits=round_digits),
+    )
+    return _normalize_projected_geometry(
+        projected, flip_x=str(options.side).strip().lower() == "bottom"
+    )
+
+
+def _segments(mode: Any) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    if mode is None:
+        return []
+    return [((float(x1), float(y1)), (float(x2), float(y2))) for x1, y1, x2, y2 in mode.segments]
+
+
+def _arcs(mode: Any) -> list[_AssemblyProjectedArc]:
+    if mode is None:
+        return []
+    return [
+        _AssemblyProjectedArc(
+            start=(float(arc.start[0]), float(arc.start[1])),
+            end=(float(arc.end[0]), float(arc.end[1])),
+            center=(float(arc.center[0]), float(arc.center[1])),
+            radius=float(arc.radius),
+            extent_rad=float(arc.extent_rad),
+            ccw=bool(arc.ccw),
+            full_circle=bool(arc.full_circle),
+        )
+        for arc in mode.arcs
+    ]
+
+
 def _apply_backend_options(
     target: dict[str, object], options: _AssemblyProjectionOptions,
 ) -> None:
-    """Match Altium's explicit fast defaults and legacy-control validation."""
     algorithm = str(options.projection_algorithm or "fast").strip().lower()
-    if algorithm not in {"fast", "poly", "exact"}:
-        raise ValueError("assembly_hlr.projection_algorithm must be fast, poly, or exact")
-    legacy_controls = (
-        not options.include_visible or not options.include_outline or bool(options.edge_flags)
-    )
-    if algorithm == "fast" and legacy_controls:
-        raise ValueError(
-            "Fast HLR uses assembly_hlr.fast candidate controls; legacy include_visible, "
-            "include_outline and edge_* controls require projection_algorithm poly/exact."
-        )
+    if algorithm != "fast":
+        raise ValueError("assembly_hlr.projection_algorithm must be fast")
+    outline = options.outline_algorithm or "fast-mesh-shadow"
+    if outline not in {"fast-mesh-shadow", "mesh-shadow"}:
+        raise ValueError("assembly_hlr.outline_algorithm must be mesh-shadow or fast-mesh-shadow")
+    if not options.include_visible or not options.include_outline or options.edge_flags:
+        raise ValueError("Use assembly_hlr.fast to control Fast HLR edge candidates.")
     target["projection_algorithm"] = algorithm
-    if algorithm == "fast":
-        target["curve_mode"] = "polyline"
-        target["outline_algorithm"] = "fast-mesh-shadow"
-    if options.outline_algorithm:
-        target["outline_algorithm"] = options.outline_algorithm
+    target["outline_algorithm"] = outline
     if options.fast is not None:
-        if algorithm != "fast":
-            raise ValueError("assembly_hlr.fast requires projection_algorithm fast")
         target["fast"] = dict(options.fast)
 
 
@@ -374,61 +470,6 @@ def _is_nested_sequence(values: Sequence[object]) -> bool:
     )
 
 
-def _mapping_from_object(raw: object) -> Mapping[str, object]:
-    if isinstance(raw, Mapping):
-        return raw
-    return {}
-
-
-def _segments_from_mode(
-    mode: Mapping[str, object],
-) -> tuple[tuple[tuple[float, float], tuple[float, float]], ...]:
-    segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    for raw in _sequence_values(mode.get("segments")) or []:
-        parsed = _segment_from_json(raw)
-        if parsed is not None:
-            segments.append(parsed)
-    return tuple(segments)
-
-
-def _segment_from_json(
-    raw: object,
-) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    if isinstance(raw, Mapping):
-        start = _point2(raw.get("start"))
-        end = _point2(raw.get("end"))
-        if start is None or end is None:
-            return None
-        return start, end
-    values = _sequence_values(raw)
-    if values is None:
-        return None
-    try:
-        if len(values) == 4:
-            return (
-                (_float_value(values[0]), _float_value(values[1])),
-                (_float_value(values[2]), _float_value(values[3])),
-            )
-        if len(values) == 2:
-            start = _point2(values[0])
-            end = _point2(values[1])
-            if start is None or end is None:
-                return None
-            return start, end
-    except (TypeError, ValueError):
-        return None
-    return None
-
-
-def _arcs_from_mode(mode: Mapping[str, object]) -> tuple[_AssemblyProjectedArc, ...]:
-    arcs: list[_AssemblyProjectedArc] = []
-    for raw in _sequence_values(mode.get("arcs")) or []:
-        parsed = _arc_from_json(raw)
-        if parsed is not None:
-            arcs.append(parsed)
-    return tuple(arcs)
-
-
 def _normalize_projected_geometry(
     geometry: _AssemblyProjectedGeometry,
     *,
@@ -464,46 +505,6 @@ def _flip_arc_x(arc: _AssemblyProjectedArc) -> _AssemblyProjectedArc:
         ccw=bool(arc.ccw) if arc.full_circle else not bool(arc.ccw),
         full_circle=arc.full_circle,
     )
-
-
-def _arc_from_json(raw: object) -> _AssemblyProjectedArc | None:
-    if not isinstance(raw, Mapping):
-        return None
-    start = _point2(raw.get("start"))
-    end = _point2(raw.get("end"))
-    center = _point2(raw.get("center"))
-    if start is None or end is None or center is None:
-        return None
-    try:
-        raw_radius = raw.get("radius")
-        raw_extent_rad = raw.get("extent_rad")
-        if raw_radius is None or raw_extent_rad is None:
-            return None
-        radius = float(raw_radius)
-        extent_rad = float(raw_extent_rad)
-    except (TypeError, ValueError):
-        return None
-    return _AssemblyProjectedArc(
-        start=start,
-        end=end,
-        center=center,
-        radius=radius,
-        extent_rad=extent_rad,
-        ccw=bool(raw.get("ccw", True)),
-        full_circle=bool(raw.get("full_circle", False)),
-    )
-
-
-def _point2(raw: object) -> tuple[float, float] | None:
-    values = _sequence_values(raw)
-    if values is None:
-        return None
-    if len(values) < 2:
-        return None
-    try:
-        return _float_value(values[0]), _float_value(values[1])
-    except (TypeError, ValueError):
-        return None
 
 
 _GLOBAL_ASSEMBLY_PROJECTION_CACHE = _AssemblyProjectionCache()

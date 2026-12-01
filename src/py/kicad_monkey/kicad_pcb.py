@@ -39,6 +39,7 @@ https://dev-docs.kicad.org/en/file-formats/sexpr-pcb/index.html
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any, Iterator, List, Optional, Union, TYPE_CHECKING
 
@@ -280,6 +281,101 @@ def _append_parsed_elements(target: list, sexp: list, element_name: str, factory
         target.append(factory.from_sexp(elem))
 
 
+@public_api
+def pcb_setup_tenting(pcb):
+    """Return authored setup flags as existing FrontBackOptBool, or None.
+
+    This source operation does not substitute effective constructor defaults.
+    It reads the current owning setup record and returns a new optional pair.
+    """
+    from .kicad_pcb_routing import FrontBackOptBool
+
+    if not isinstance(pcb, KiCadPcb):
+        raise TypeError("setup tenting requires a KiCadPcb source record")
+    setup = pcb.setup_sexp
+    declarations = find_all_elements(setup, "tenting") if setup else []
+    names = []
+    # Validate every declared leaf before localizing unsupported multiplicity.
+    for tenting in declarations:
+        for leaf in tenting[1:]:
+            if isinstance(leaf, list):
+                if (len(leaf) != 2 or not isinstance(leaf[0], str)
+                        or isinstance(leaf[0], QuotedString) or leaf[0] not in {"front", "back"}
+                        or isinstance(leaf[1], QuotedString)
+                        or str(leaf[1]) not in {"yes", "no", "none"}):
+                    raise ValueError("setup tenting requires exact front/back yes/no/none leaves")
+                names.append(leaf[0])
+            elif isinstance(leaf, QuotedString) or leaf not in {"front", "back"}:
+                raise ValueError("setup tenting requires exact front/back side flags")
+            else:
+                names.append(leaf)
+    if len(declarations) > 1 or len(names) != len(set(names)):
+        raise ValueError("duplicate or mixed setup tenting declarations are not qualified")
+    if not declarations:
+        return None
+    tenting = declarations[0]
+    flags = FrontBackOptBool.from_sexp(tenting)
+    front = True if "front" in tenting[1:] else flags.front if flags is not None else None
+    back = True if "back" in tenting[1:] else flags.back if flags is not None else None
+    return FrontBackOptBool(front=front, back=back) if front is not None or back is not None else None
+
+
+
+@public_api
+def pcb_setup_policy(pcb, policy: str, side: str | None = None) -> bool | None:
+    """Read one authored via treatment setup value without default substitution.
+
+    This mirrors native PcbSetup source facts. Absence/none remains None;
+    consumers apply the governing effective rule after occurrence overrides.
+    """
+    if not isinstance(pcb, KiCadPcb):
+        raise TypeError("setup policy requires a KiCadPcb source record")
+    if policy not in {"covering", "plugging", "filling", "capping"}:
+        raise ValueError("unsupported via treatment policy")
+    paired = policy in {"covering", "plugging"}
+    if (paired and side not in {"front", "back"}) or (not paired and side is not None):
+        raise ValueError(
+            "covering/plugging require front/back; filling/capping have no side"
+        )
+    declarations = find_all_elements(pcb.setup_sexp, policy) if pcb.setup_sexp else []
+    if len(declarations) > 1:
+        raise ValueError("duplicate via treatment setup declaration")
+    if not declarations:
+        return None
+    declaration = declarations[0]
+    if paired:
+        names = []
+        for leaf in declaration[1:]:
+            if isinstance(leaf, list):
+                if (
+                    len(leaf) != 2
+                    or not isinstance(leaf[0], str)
+                    or isinstance(leaf[0], QuotedString)
+                    or leaf[0] not in {"front", "back"}
+                    or isinstance(leaf[1], QuotedString)
+                    or str(leaf[1]) not in {"yes", "no", "none"}
+                ):
+                    raise ValueError(
+                        "via treatment requires exact front/back yes/no/none leaves"
+                    )
+                names.append(leaf[0])
+            elif isinstance(leaf, QuotedString) or leaf not in {"front", "back"}:
+                raise ValueError("via treatment requires exact front/back flags")
+            else:
+                names.append(leaf)
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate treatment side declaration")
+        leaves = find_all_elements(declaration, side)
+        if not leaves:
+            return True if side in declaration[1:] else None
+        declaration = leaves[0]
+    if len(declaration) != 2 or isinstance(declaration[1], QuotedString):
+        raise ValueError("via treatment setup requires one yes/no/none value")
+    token = str(declaration[1])
+    if token not in {"yes", "no", "none"}:
+        raise ValueError("via treatment setup requires yes/no/none")
+    return None if token == "none" else token == "yes"
+
 def _parse_pcb_header_and_setup(pcb: "KiCadPcb", sexp: list) -> None:
     pcb.version = int(get_value(sexp, 'version', KICAD_PCB_FILE_VERSION))
     pcb.generator = unquote_string(get_value(sexp, 'generator', KICAD_PCB_GENERATOR))
@@ -287,10 +383,20 @@ def _parse_pcb_header_and_setup(pcb: "KiCadPcb", sexp: list) -> None:
 
     general = find_element(sexp, 'general')
     if general:
-        pcb.thickness = float(get_value(general, 'thickness', KICAD_DEFAULT_BOARD_THICKNESS_MM))
-        pcb.legacy_teardrops = get_value(general, 'legacy_teardrops') == 'yes'
+        from .kicad_sexp_preserve import SexpReader
 
-    pcb.paper = unquote_string(get_value(sexp, 'paper', KICAD_DEFAULT_PAPER))
+        gen_r = SexpReader(general)
+        pcb.thickness = float(gen_r.take_value('thickness', KICAD_DEFAULT_BOARD_THICKNESS_MM))
+        pcb.legacy_teardrops = gen_r.take_value('legacy_teardrops') == 'yes'
+        pcb._general_unknown = gen_r.remaining()
+
+    paper_elem = find_element(sexp, 'paper')
+    if paper_elem and len(paper_elem) > 1:
+        pcb.paper = unquote_string(paper_elem[1])
+        pcb._paper_extra = list(paper_elem[2:]) if len(paper_elem) > 2 else []
+    else:
+        pcb.paper = KICAD_DEFAULT_PAPER
+        pcb._paper_extra = []
 
     title_block_elem = find_element(sexp, 'title_block')
     if title_block_elem:
@@ -339,6 +445,11 @@ def _parse_pcb_collections(pcb: "KiCadPcb", sexp: list) -> None:
     _parse_pcb_variants(pcb, sexp)
     for element_name, attr_name, factory in _PCB_COLLECTION_PARSERS:
         _append_parsed_elements(getattr(pcb, attr_name), sexp, element_name, factory)
+    from .kicad_footprint_primary_fields import _capture_primary_source_snapshot
+
+    source_version = int(get_value(sexp, 'version', 0))
+    for footprint in pcb.footprints:
+        _capture_primary_source_snapshot(footprint, file_version=source_version)
 
 
 def _pcb_net_lookup_tables(pcb: "KiCadPcb") -> tuple[dict[int, str], dict[str, int]]:
@@ -390,14 +501,23 @@ def _resolve_pcb_net_bound_items(pcb: "KiCadPcb", sexp: list) -> None:
 def _parse_pcb_embedded_files(pcb: "KiCadPcb", sexp: list) -> None:
     pcb.embedded_fonts = get_value(sexp, 'embedded_fonts') == 'yes'
     embedded_files_elem = find_element(sexp, 'embedded_files')
+    pcb._has_embedded_files = embedded_files_elem is not None
+    pcb._embedded_files_unknown = []
     if embedded_files_elem:
-        _append_parsed_elements(pcb.embedded_files, embedded_files_elem, 'file', EmbeddedFile)
+        for child in embedded_files_elem[1:]:
+            if isinstance(child, list) and child and child[0] == 'file':
+                pcb.embedded_files.append(EmbeddedFile.from_sexp(child))
+            else:
+                pcb._embedded_files_unknown.append(child)
 
 
 def _preserve_unknown_pcb_elements(pcb: "KiCadPcb", sexp: list) -> None:
+    pcb._unknown_atoms = []
     for elem in sexp[1:]:
         if isinstance(elem, list) and len(elem) > 0 and elem[0] not in _PCB_KNOWN_ELEMENTS:
             pcb.unknown_elements.append(UnknownElement(name=elem[0], raw_sexp=elem))
+        elif type(elem) is str:
+            pcb._unknown_atoms.append(elem)
 
 
 _PCB_GRAPHIC_SEXP_ATTRS: tuple[str, ...] = (
@@ -420,12 +540,18 @@ def _append_serialized_items(result: list, items: Any) -> None:
 
 
 def _append_pcb_header(result: list, pcb: "KiCadPcb") -> None:
-    result.append([
+    from .kicad_sexp_preserve import append_unclaimed
+
+    general_elem: list = [
         'general',
         ['thickness', pcb.thickness],
         ['legacy_teardrops', 'yes' if pcb.legacy_teardrops else 'no'],
-    ])
-    result.append(['paper', QuotedString(pcb.paper)])
+    ]
+    append_unclaimed(general_elem, getattr(pcb, '_general_unknown', ()))
+    result.append(general_elem)
+    paper_elem: list = ['paper', QuotedString(pcb.paper)]
+    append_unclaimed(paper_elem, getattr(pcb, '_paper_extra', ()))
+    result.append(paper_elem)
     if pcb.title_block:
         result.append(pcb.title_block.to_sexp())
 
@@ -454,10 +580,13 @@ def _append_pcb_attr_collections(
 
 
 def _append_pcb_embedded_files(result: list, pcb: "KiCadPcb") -> None:
+    from .kicad_sexp_preserve import append_unclaimed
+
     result.append(['embedded_fonts', 'yes' if pcb.embedded_fonts else 'no'])
-    if pcb.embedded_files:
-        ef_elem = ['embedded_files']
+    if pcb.embedded_files or getattr(pcb, '_has_embedded_files', False) or getattr(pcb, '_embedded_files_unknown', None):
+        ef_elem: list = ['embedded_files']
         _append_serialized_items(ef_elem, pcb.embedded_files)
+        append_unclaimed(ef_elem, getattr(pcb, '_embedded_files_unknown', ()))
         result.append(ef_elem)
 
 
@@ -538,6 +667,16 @@ def _default_setup_sexp() -> list:
             ["outputdirectory", QuotedString("")],
         ],
     ]
+
+
+def _read_board_source(path: Path) -> tuple[str, str]:
+    """A board file's text, as ``read_text(encoding='utf-8')`` gives it, and
+    the SHA-256 of its bytes, from one read."""
+    data = path.read_bytes()
+    text = data.decode("utf-8")
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text, hashlib.sha256(data).hexdigest()
 
 
 @public_api
@@ -629,8 +768,11 @@ class KiCadPcb:
         self.embedded_fonts: bool = False
         self.embedded_files: list = []
 
-        # Source/project context
+        # Source/project context. ``source_sha256`` is the SHA-256 of the bytes
+        # the board was read from, or None when it was not read from a file;
+        # it names the source as read, and edits do not change it.
         self.source_path = None
+        self.source_sha256: str | None = None
         self.project = None
 
         # Unknown elements
@@ -642,9 +784,10 @@ class KiCadPcb:
 
     def _load_from_file(self, path: Path) -> None:
         """Parse a .kicad_pcb file into this instance."""
-        content = path.read_text(encoding='utf-8')
+        content, source_sha256 = _read_board_source(path)
         parsed = self.from_string(content)
         parsed.source_path = path
+        parsed.source_sha256 = source_sha256
         project_path = find_adjacent_kicad_project_path(path)
         if project_path is not None:
             parsed.project = KiCadProjectSidecar.from_file(project_path)
@@ -654,9 +797,10 @@ class KiCadPcb:
     def from_file(cls, path: Union[str, Path]) -> 'KiCadPcb':
         """Load a KiCad PCB file. Deprecated: use ``KiCadPcb(path)``."""
         path = Path(path)
-        content = path.read_text(encoding='utf-8')
+        content, source_sha256 = _read_board_source(path)
         pcb = cls.from_string(content)
         pcb.source_path = path
+        pcb.source_sha256 = source_sha256
         project_path = find_adjacent_kicad_project_path(path)
         if project_path is not None:
             pcb.project = KiCadProjectSidecar.from_file(project_path)
@@ -666,7 +810,11 @@ class KiCadPcb:
     def from_string(cls, content: str) -> 'KiCadPcb':
         """Parse KiCad PCB content from string."""
         sexp = parse_sexp(content)
-        return cls.from_sexp(sexp)
+        pcb = cls.from_sexp(sexp)
+        from .kicad_profile_source import _capture_board_profile_source
+
+        _capture_board_profile_source(pcb, content)
+        return pcb
 
     @classmethod
     @public_api
@@ -757,6 +905,8 @@ class KiCadPcb:
 
         # Unknown elements (preserved for round-trip compatibility)
         _append_serialized_items(result, self.unknown_elements)
+        for atom in getattr(self, '_unknown_atoms', ()):
+            result.append(atom)
 
         return result
 
@@ -881,6 +1031,40 @@ class KiCadPcb:
     def iter_properties(self) -> Iterator[BoardProperty]:
         """Iterate over board properties."""
         return iter(self.properties)
+
+    @public_api
+    @property
+    def grid_origin_mm(self) -> tuple[float, float] | None:
+        """Read authored setup/grid_origin, preserving absence and zero.
+
+        KiCad caf7377e9cb6fa1535ec3596dcb8c99bf44a996e parsePCB_SETUP's
+        T_grid_origin branch reads two board coordinates, requires RIGHT, and
+        updates SetGridOrigin in source order. Every declaration is validated;
+        the final declaration wins. Original setup rows remain unchanged.
+        """
+        import math
+
+        if self.setup_sexp is None:
+            return None
+        if not isinstance(self.setup_sexp, list):
+            raise ValueError("grid_origin requires an owning setup source record")
+        origin = None
+        for declaration in find_all_elements(self.setup_sexp, "grid_origin"):
+            if len(declaration) != 3:
+                raise ValueError("grid_origin requires exactly two finite numeric coordinates")
+            coordinates = []
+            for value in declaration[1:]:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError("grid_origin requires exactly two finite numeric coordinates")
+                try:
+                    coordinate = float(value)
+                except OverflowError as error:
+                    raise ValueError("grid_origin requires exactly two finite numeric coordinates") from error
+                if not math.isfinite(coordinate):
+                    raise ValueError("grid_origin requires exactly two finite numeric coordinates")
+                coordinates.append(coordinate)
+            origin = (coordinates[0], coordinates[1])
+        return origin
 
     @public_api
     @property
@@ -1124,6 +1308,34 @@ class KiCadPcb:
             profile=profile,
             options=options,
         )
+
+    def fab(
+        self,
+        *,
+        variant: Optional[str] = None,
+        stem: Optional[str] = None,
+    ) -> Any:
+        """Build an analytic :class:`kicad_monkey.fab.Fab` facade for this PCB.
+
+        Provides normalized ``FabView`` queries, all 17 virtual fab layers,
+        SVG, Gerber X2/X1, Excellon NC drill, IPC-2581B, PnP/BOM, and
+        Micro-STEP outputs from one shared board draw.
+        """
+        from .fab import Fab
+
+        return Fab.from_pcb(self, variant=variant, stem=stem)
+
+    def bake_virtual_layers(
+        self,
+        options: Any = None,
+        *,
+        variant: Optional[str] = None,
+    ) -> Any:
+        """Bake selected virtual fab layers into KiCad ``User.*`` layers in place."""
+        from .fab.virtual import bake_virtual_layers_to_pcb
+
+        view = self.fab(variant=variant).view()
+        return bake_virtual_layers_to_pcb(self, view, options=options)
 
 # =============================================================================
 # Convenience Functions

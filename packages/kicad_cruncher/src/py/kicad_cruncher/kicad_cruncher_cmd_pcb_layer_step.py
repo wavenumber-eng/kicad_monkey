@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import time
 from pathlib import Path
 
+from kicad_cruncher._cruncher_console import CruncherUI, format_size
 from kicad_cruncher.kicad_cruncher_cmd_pcb_svg import (
     _resolve_project_pcb as _resolve_project_pcb_from_svg,
 )
@@ -30,38 +32,82 @@ log = logging.getLogger(__name__)
 
 def cmd_pcb_layer_step(args: argparse.Namespace) -> int:
     """Generate a STEP alignment model for one selected PCB layer."""
+    ui = CruncherUI.from_args(args)
     if bool(getattr(args, "init_config", False)):
-        return _cmd_init_pcb_layer_step_config(args)
+        return _cmd_init_pcb_layer_step_config(args, ui=ui)
 
-    input_files = _resolve_input_files(args.file)
+    started = time.perf_counter()
+    raw_file = getattr(args, "file", None)
+    input_files = _resolve_input_files(raw_file)
     if not input_files:
         return 1
+
+    output_dir = resolve_output_dir(args.output, "pcb-layer-step")
+    raw_config = getattr(args, "config", None)
+    if raw_config:
+        config_display = str(Path(raw_config).resolve())
+    elif len(input_files) == 1:
+        config_display = str(_auto_config_path_for_input(input_files[0]))
+    else:
+        config_display = f"{PCB_LAYER_STEP_CONFIG_FILENAME} beside each input"
+
+    auto_detected: str | None = None
+    if not raw_file:
+        auto_detected = (
+            input_files[0].name if len(input_files) == 1 else f"{len(input_files)} input file(s)"
+        )
+    subject = input_files[0].name if len(input_files) == 1 else f"{len(input_files)} input(s)"
+    header_rows: list[tuple[str, str]] = []
+    if not auto_detected:
+        header_rows.append(
+            (
+                "Input" if len(input_files) == 1 else "Inputs",
+                str(input_files[0]) if len(input_files) == 1 else f"{len(input_files)} file(s)",
+            )
+        )
+    header_rows.extend([("Output", str(output_dir)), ("Config", config_display)])
+    ui.header("PCB Layer STEP", subject, rows=header_rows, auto_detected=auto_detected)
 
     try:
         config_by_input, created_configs = resolve_pcb_layer_step_configs(args, input_files)
     except ValueError as exc:
         log.error(str(exc))
+        ui.step_err("Configuration error:", str(exc))
         return 1
 
     if created_configs:
         for config_path in created_configs:
             log.info("Created pcb-layer-step config template: %s", config_path)
+            ui.step_info("Created config template:", str(config_path))
         log.info("pcb-layer-step config template created and defaulted for this invocation.")
 
-    output_dir = resolve_output_dir(args.output, "pcb-layer-step")
-    written = 0
+    step_count = 0
+    total_bytes = 0
     for input_file in input_files:
         generated = _generate_layer_steps_for_input(
             input_file=input_file,
             config=config_by_input[input_file.resolve()],
             output_dir=output_dir,
             args=args,
+            ui=ui,
         )
         if generated is None:
             return 1
-        written += generated
+        count_i, bytes_i = generated
+        step_count += count_i
+        total_bytes += bytes_i
 
-    log.info("Generated %d PCB layer STEP artifact file(s) in %s", written, output_dir)
+    log.info("Generated %d PCB layer STEP artifact file(s) in %s", step_count * 2, output_dir)
+    ui.summary_banner(
+        "PCB Layer STEP",
+        "complete",
+        elapsed_s=time.perf_counter() - started,
+        ok=True,
+        kv_rows=(
+            ("Output", str(output_dir)),
+            ("Files", f"{step_count} STEP + {step_count} manifest ({format_size(total_bytes)})"),
+        ),
+    )
     return 0
 
 
@@ -71,21 +117,43 @@ def _generate_layer_steps_for_input(
     config: PcbLayerStepConfig,
     output_dir: Path,
     args: argparse.Namespace,
-) -> int | None:
+    ui: CruncherUI | None = None,
+) -> tuple[int, int] | None:
+    t_load = time.perf_counter()
     try:
-        pcb, pcb_path = _load_kicad_pcb(input_file, getattr(args, "pcbdoc", None) or config.pcbdoc)
+        if ui is not None:
+            with ui.spinner(f"Loading PCB input {input_file.name}..."):
+                pcb, pcb_path = _load_kicad_pcb(
+                    input_file, getattr(args, "pcbdoc", None) or config.pcbdoc
+                )
+        else:
+            pcb, pcb_path = _load_kicad_pcb(
+                input_file, getattr(args, "pcbdoc", None) or config.pcbdoc
+            )
     except Exception as exc:
         log.error("Failed loading PCB input %s: %s", input_file.name, exc)
+        if ui is not None:
+            ui.step_err(f"Failed loading {input_file.name}:", str(exc))
         return None
 
+    if ui is not None:
+        ui.step_ok(
+            "Loaded",
+            f"{input_file.name} (1 board(s))",
+            elapsed_s=time.perf_counter() - t_load,
+        )
+
     board_key = pcb_path.stem
-    written = 0
+    step_count = 0
+    total_bytes = 0
     for output_config in _iter_output_configs(config):
         try:
             options = _options_from_config_and_args(output_config, args)
             output_path = _output_path_for_config(output_dir, board_key, output_config, options)
         except (OutputPathTemplateError, ValueError) as exc:
             log.error(str(exc))
+            if ui is not None:
+                ui.step_err("Output configuration error:", str(exc))
             return None
         log.info(
             "Generating PCB layer STEP request for %s (%s) -> %s",
@@ -93,20 +161,46 @@ def _generate_layer_steps_for_input(
             options.layer,
             output_path.name,
         )
+        t_step = time.perf_counter()
         try:
-            result = export_pcb_layer_step(
-                pcb,
-                output_path,
-                options=options,
-                board_name=board_key,
-                source_input=str(pcb_path),
-            )
+            if ui is not None:
+                with ui.spinner(f"Generating {options.layer} STEP -> {output_path.name}..."):
+                    result = export_pcb_layer_step(
+                        pcb,
+                        output_path,
+                        options=options,
+                        board_name=board_key,
+                        source_input=str(pcb_path),
+                    )
+            else:
+                result = export_pcb_layer_step(
+                    pcb,
+                    output_path,
+                    options=options,
+                    board_name=board_key,
+                    source_input=str(pcb_path),
+                )
         except Exception as exc:
             log.error(
                 "Failed generating PCB layer STEP for %s (%s): %s", board_key, options.layer, exc
             )
+            if ui is not None:
+                ui.step_err(f"Failed generating {board_key} ({options.layer}):", str(exc))
             return None
-        written += 2
+        elapsed_s = time.perf_counter() - t_step
+        size_bytes = result.output_path.stat().st_size if result.output_path.exists() else 0
+        body_count = getattr(result, "body_count", 0) or (
+            getattr(result, "copper_body_count", 0) + getattr(result, "outline_body_count", 0)
+        )
+        if ui is not None:
+            ui.step_ok(
+                f"{options.layer:<10}",
+                f"{body_count:>2} bodies  {format_size(size_bytes):>8}",
+                target=result.output_path.name,
+                elapsed_s=elapsed_s,
+            )
+        step_count += 1
+        total_bytes += size_bytes
         log.info(
             "PCB layer STEP (%s %s): %s, %s",
             board_key,
@@ -114,19 +208,27 @@ def _generate_layer_steps_for_input(
             result.output_path.name,
             result.manifest_path.name,
         )
-    return written
+    return step_count, total_bytes
 
 
-def _cmd_init_pcb_layer_step_config(args: argparse.Namespace) -> int:
+def _cmd_init_pcb_layer_step_config(
+    args: argparse.Namespace,
+    *,
+    ui: CruncherUI | None = None,
+) -> int:
     paths = _init_config_paths(args)
     if not paths:
         return 1
     for config_path in paths:
         if config_path.exists() and not bool(getattr(args, "force_config", False)):
             log.info("pcb-layer-step config already exists: %s", config_path)
+            if ui is not None:
+                ui.step_info("Config already exists:", str(config_path))
             continue
         write_default_pcb_layer_step_config(config_path)
         log.info("Wrote pcb-layer-step config template: %s", config_path)
+        if ui is not None:
+            ui.step_ok("Wrote config template", target=str(config_path))
     return 0
 
 
@@ -597,7 +699,7 @@ def register_parser(
         action="store_true",
         help=(
             "preserve primitive-level copper and board-outline regions instead "
-            "of requesting Geometer 2D fusion"
+            "of requesting 2D copper fusion"
         ),
     )
     parser.add_argument(
@@ -605,6 +707,12 @@ def register_parser(
         type=int,
         default=None,
         help="fallback sampling resolution for elliptical pads and slots (default: 32)",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="disable ANSI colors and animated spinners",
     )
     parser.set_defaults(handler=cmd_pcb_layer_step)
     return parser

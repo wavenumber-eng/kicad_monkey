@@ -14,7 +14,9 @@ import pytest
 
 log = logging.getLogger(__name__)
 
-from conftest import PROJECT_DIR
+from conftest import PROJECT_DIR, REAL_WORLD_PROJECT_DIRS
+
+pytestmark = pytest.mark.release
 
 
 # ============================================================================
@@ -22,10 +24,8 @@ from conftest import PROJECT_DIR
 # ============================================================================
 
 def get_project_dirs() -> list[Path]:
-    """Get shared project directories used by application tests."""
-    if PROJECT_DIR.exists() and list(PROJECT_DIR.glob("*.kicad_pro")):
-        return [PROJECT_DIR]
-    return []
+    """Every real_world project's input directory."""
+    return [path for path in REAL_WORLD_PROJECT_DIRS if list(path.glob("*.kicad_pro"))]
 
 
 def get_project_pcbs() -> list[Path]:

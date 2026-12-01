@@ -1,8 +1,8 @@
 //! Native worksheet semantic projection and exact-write gate.
 
 use kicad_monkey_core::{
-    WorksheetCorner, WorksheetDocument, WorksheetFormat, WorksheetItem, WorksheetLimits,
-    WorksheetPoint, WorksheetRepeat,
+    WorksheetCorner, WorksheetDocument, WorksheetFormat, WorksheetItem, WorksheetPoint,
+    WorksheetRepeat,
 };
 use serde_json::{Value, json};
 use std::io::{BufReader, Cursor};
@@ -28,9 +28,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn project(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
-    let limits = WorksheetLimits::default();
     let file = std::fs::File::open(path)?;
-    let document = WorksheetDocument::from_reader(BufReader::new(file), limits)?;
+    let document = WorksheetDocument::from_reader(BufReader::new(file))?;
     let view = document.view()?;
     let metadata = view.metadata()?;
     let setup = view.setup()?;
@@ -40,7 +39,7 @@ fn project(path: &Path) -> Result<Value, Box<dyn std::error::Error>> {
     if first_write != document.source().as_bytes() {
         return Err(format!("exact write changed {}", path.display()).into());
     }
-    let reparsed = WorksheetDocument::from_reader(Cursor::new(&first_write), limits)?;
+    let reparsed = WorksheetDocument::from_reader(Cursor::new(&first_write))?;
     let second = reparsed.view()?.items().collect::<Result<Vec<_>, _>>()?;
     if second != items {
         return Err(format!("worksheet semantics changed for {}", path.display()).into());

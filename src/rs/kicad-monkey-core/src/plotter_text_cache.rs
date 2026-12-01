@@ -7,14 +7,12 @@
 
 use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position};
 use crate::{
-    TextBlockLayoutLimits, TextBlockLayoutRequest, TextHorizontalAlignment, TextLayoutRequest,
-    TextLinebreakLimits, TextRenderCache, TextRenderCacheErrorKind, TextRenderCacheLimits,
-    TextVerticalAlignment, generate_text_render_cache_a0,
+    TextBlockLayoutRequest, TextHorizontalAlignment, TextLayoutRequest, TextRenderCache,
+    TextRenderCacheErrorKind, TextVerticalAlignment, generate_text_render_cache_a0,
     generate_text_render_cache_block_hinted_a0, layout_text_block_hinted_a0,
     linebreak_text_block_hinted_a0,
 };
-use kicad_monkey_contracts::generated::shaping_record::ShapingInput;
-use kicad_monkey_contracts::validate_shaping_input_contract;
+use cad_text_realization::ShapingInput;
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -34,44 +32,16 @@ pub struct PlotterTextFont<'a> {
     pub fake_italic: bool,
 }
 
-/// Independent sidecar and accepted-engine ceilings.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PlotterTextCacheLimits {
-    pub max_fonts: usize,
-    pub max_face_bytes: usize,
-    /// Aggregate bytes across every supplied font buffer.
-    pub max_font_bytes: usize,
-    /// Aggregate font bytes hashed during validation and carrier sessions.
-    pub max_hash_bytes: usize,
-    pub max_selection_bytes: usize,
-    pub linebreak: TextLinebreakLimits,
-    pub layout: TextBlockLayoutLimits,
-    pub cache: TextRenderCacheLimits,
-    /// KiCad outline flattening error in internal face units.
-    pub max_error: f64,
-}
-
-impl Default for PlotterTextCacheLimits {
-    fn default() -> Self {
-        Self {
-            max_fonts: 4096,
-            max_face_bytes: 16 * 1024 * 1024,
-            max_font_bytes: 256 * 1024 * 1024,
-            max_hash_bytes: 2 * 1024 * 1024 * 1024,
-            max_selection_bytes: 64 * 1024 * 1024,
-            linebreak: TextLinebreakLimits::default(),
-            layout: TextBlockLayoutLimits::default(),
-            cache: TextRenderCacheLimits::default(),
-            max_error: 2.0,
-        }
-    }
-}
+/// KiCad's outline flattening error in internal face units, the default for
+/// [`PlotterTextCacheResources::max_error`].
+pub const PLOTTER_TEXT_MAX_ERROR: f64 = 2.0;
 
 /// Read-only font/cache generation resources shared across plotter carriers.
 #[derive(Clone, Copy, Debug)]
 pub struct PlotterTextCacheResources<'a> {
     pub fonts: &'a [PlotterTextFont<'a>],
-    pub limits: PlotterTextCacheLimits,
+    /// KiCad outline flattening error in internal face units.
+    pub max_error: f64,
 }
 
 /// Per-document work state over immutable caller-supplied font resources.
@@ -113,7 +83,6 @@ pub(crate) struct PlotterTextMetrics {
 
 impl PlotterTextCacheResources<'_> {
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        validate_resource_header(self)?;
         let mut retained = 0usize;
         for (index, font) in self.fonts.iter().enumerate() {
             let metadata_bytes = shaping_metadata_bytes(&font.shaping)?;
@@ -133,12 +102,11 @@ impl PlotterTextCacheResources<'_> {
             block_request(
                 layout,
                 &shaping,
-                self.limits.max_error,
+                self.max_error,
                 font.fake_bold,
                 font.fake_italic,
             ),
             column_width,
-            self.limits.linebreak,
         )
         .map_err(text_pipeline_error)
     }
@@ -146,24 +114,20 @@ impl PlotterTextCacheResources<'_> {
     pub(crate) fn generate(
         &self,
         layout: PlotterTextLayout<'_>,
-        max_retained_points: usize,
-        max_polygons: usize,
-        max_contours: usize,
+        _max_retained_points: usize,
+        _max_polygons: usize,
+        _max_contours: usize,
     ) -> Result<TextRenderCache, Error> {
         let (font, shaping) = self.selection_and_shaping(layout)?;
-        let (layout_limits, cache_limits) =
-            bounded_generation_limits(self.limits, max_retained_points, max_polygons, max_contours);
         generate_text_render_cache_block_hinted_a0(
             font.font_bytes,
             block_request(
                 layout,
                 &shaping,
-                self.limits.max_error,
+                self.max_error,
                 font.fake_bold,
                 font.fake_italic,
             ),
-            layout_limits,
-            cache_limits,
         )
         .map_err(|error| match error.kind {
             TextRenderCacheErrorKind::ResourceLimit => resource(error.message),
@@ -181,11 +145,10 @@ impl PlotterTextCacheResources<'_> {
             block_request(
                 layout,
                 &shaping,
-                self.limits.max_error,
+                self.max_error,
                 font.fake_bold,
                 font.fake_italic,
             ),
-            self.limits.layout,
         )
         .map_err(|error| match error.kind {
             crate::TextContourErrorKind::ResourceLimit => resource(error.message),
@@ -230,12 +193,13 @@ fn hinted_line_height(
         // The Python authority requests a 1433/64 point face at 1152 dpi,
         // then reduces FreeType's 26.6 metrics by 16. The resulting values
         // occupy a four-unit grid on KiCad's 1433-unit outline face.
-        ((f64::from(metric).abs() * crate::KICAD_OUTLINE_FACE_SCALER / units_per_em / 4.0).ceil())
+        ((f64::from(metric).abs() * cad_text_realization::OUTLINE_FACE_SCALER / units_per_em / 4.0)
+            .ceil())
             * 4.0
     };
     let size_y_iu = (layout.size_y * 10_000.0).round_ties_even();
     let scale =
-        size_y_iu / crate::KICAD_OUTLINE_FACE_SCALER * crate::KICAD_OUTLINE_SIZE_COMPENSATION;
+        size_y_iu / cad_text_realization::OUTLINE_FACE_SCALER * crate::KICAD_OUTLINE_EM_PER_SIZE;
     let height_iu =
         (hinted(face.ascender()) * scale) as i64 + (hinted(face.descender()) * scale) as i64;
     Ok(height_iu as f64 / 10_000.0)
@@ -281,33 +245,27 @@ impl<'a> PlotterTextCacheSession<'a> {
     pub(crate) fn generate_single_line_unhinted(
         &self,
         layout: PlotterTextLayout<'_>,
-        max_retained_points: usize,
-        max_polygons: usize,
-        max_contours: usize,
+        _max_retained_points: usize,
+        _max_polygons: usize,
+        _max_contours: usize,
     ) -> Result<TextRenderCache, Error> {
         self.charge_session_hashes(layout)?;
         let (font, shaping) = self.resources.selection_and_shaping(layout)?;
-        let (_, cache_limits) = bounded_generation_limits(
-            self.resources.limits,
-            max_retained_points,
-            max_polygons,
-            max_contours,
-        );
         generate_text_render_cache_a0(
             font.font_bytes,
             TextLayoutRequest {
                 shaping: &shaping,
-                size_x: layout.size_x,
-                size_y: layout.size_y,
+                em_x: layout.size_x * crate::KICAD_OUTLINE_EM_PER_SIZE,
+                em_y: layout.size_y * crate::KICAD_OUTLINE_EM_PER_SIZE,
+                alignment_height: layout.size_y,
                 position_x: layout.position_x,
                 position_y: layout.position_y,
                 angle_degrees: layout.angle_degrees,
                 mirrored: layout.mirrored,
                 horizontal_alignment: layout.horizontal_alignment,
                 vertical_alignment: layout.vertical_alignment,
-                max_error: self.resources.limits.max_error,
+                max_error: self.resources.max_error,
             },
-            cache_limits,
         )
         .map_err(|error| match error.kind {
             TextRenderCacheErrorKind::ResourceLimit => resource(error.message),
@@ -335,34 +293,10 @@ impl<'a> PlotterTextCacheSession<'a> {
             .hash_bytes
             .get()
             .checked_add(amount)
-            .filter(|bytes| *bytes <= self.resources.limits.max_hash_bytes)
             .ok_or_else(|| resource("Native plotter font hash work exceeds max_hash_bytes"))?;
         self.hash_bytes.set(next);
         Ok(())
     }
-}
-
-fn validate_resource_header(resources: &PlotterTextCacheResources<'_>) -> Result<(), Error> {
-    if !resources.limits.max_error.is_finite() || resources.limits.max_error <= 0.0 {
-        return Err(invalid(
-            "Native plotter text max_error must be positive and finite",
-        ));
-    }
-    if resources.fonts.len() > resources.limits.max_fonts {
-        return Err(resource("Native plotter text font count exceeds max_fonts"));
-    }
-    let font_bytes = total_font_bytes(resources).ok();
-    if font_bytes.is_none_or(|bytes| bytes > resources.limits.max_font_bytes) {
-        return Err(resource(
-            "Native plotter font buffers exceed max_font_bytes",
-        ));
-    }
-    if font_bytes.is_none_or(|bytes| bytes > resources.limits.max_hash_bytes) {
-        return Err(resource(
-            "Native plotter font validation exceeds max_hash_bytes",
-        ));
-    }
-    Ok(())
 }
 
 fn total_font_bytes(resources: &PlotterTextCacheResources<'_>) -> Result<usize, Error> {
@@ -382,26 +316,21 @@ fn validate_font(
     metadata_bytes: usize,
     retained: usize,
 ) -> Result<usize, Error> {
-    if font.face.len() > resources.limits.max_face_bytes {
-        return Err(resource("Native plotter font face exceeds max_face_bytes"));
-    }
     if index > 0 && font_key(&resources.fonts[index - 1]).cmp(&font_key(font)) != Ordering::Less {
         return Err(invalid(
             "Native plotter font selection keys must be strictly sorted and unique",
         ));
     }
     validate_font_identity(font)?;
-    validate_font_engine_limits(resources.limits, font, metadata_bytes)?;
     retained
         .checked_add(font.face.len())
         .and_then(|value| value.checked_add(font.shaping.text.len()))
         .and_then(|value| value.checked_add(metadata_bytes))
-        .filter(|value| *value <= resources.limits.max_selection_bytes)
         .ok_or_else(|| resource("Native plotter font selections exceed max_selection_bytes"))
 }
 
 fn validate_font_identity(font: &PlotterTextFont<'_>) -> Result<(), Error> {
-    if validate_shaping_input_contract(&font.shaping).is_err() {
+    if cad_text_realization::validate_shaping_input(&font.shaping).is_err() {
         return Err(invalid("Native plotter shaping template is invalid"));
     }
     if font
@@ -427,57 +356,8 @@ fn validate_font_identity(font: &PlotterTextFont<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_font_engine_limits(
-    limits: PlotterTextCacheLimits,
-    font: &PlotterTextFont<'_>,
-    metadata_bytes: usize,
-) -> Result<(), Error> {
-    let contour_limits = [
-        limits.linebreak.layout.contours,
-        limits.layout.contours,
-        limits.cache.contours,
-    ];
-    if contour_limits.iter().any(|limits| {
-        font.font_bytes.len() > limits.shaping.max_font_bytes
-            || font.font_bytes.len() > limits.outline.max_font_bytes
-            || font.shaping.features.len() > limits.shaping.max_features
-            || font.shaping.variations.len() > limits.shaping.max_variations
-            || font.shaping.variations.len() > limits.outline.max_variations
-            || metadata_bytes > limits.shaping.max_metadata_bytes
-            || metadata_bytes > limits.outline.max_metadata_bytes
-    }) {
-        return Err(resource(
-            "Native plotter font or shaping metadata exceeds engine limits",
-        ));
-    }
-    Ok(())
-}
-
 fn font_key<'a>(font: &'a PlotterTextFont<'_>) -> (&'a str, bool, bool) {
     (font.face, font.bold, font.italic)
-}
-
-fn bounded_generation_limits(
-    limits: PlotterTextCacheLimits,
-    max_retained_points: usize,
-    max_polygons: usize,
-    max_contours: usize,
-) -> (TextBlockLayoutLimits, TextRenderCacheLimits) {
-    let mut layout = limits.layout;
-    let mut cache = limits.cache;
-    // Bound the engine's primary topology by the board remainder before it is
-    // materialized. Attachment then accounts for the legacy exterior
-    // projection exactly; using the full primary ceiling avoids rejecting a
-    // valid hole-heavy cache whose duplicated exterior is comparatively small.
-    let source_points = max_retained_points;
-    layout.contours.max_points = layout.contours.max_points.min(source_points);
-    layout.contours.max_contours = layout.contours.max_contours.min(max_contours);
-    cache.contours.max_points = cache.contours.max_points.min(source_points);
-    cache.contours.max_contours = cache.contours.max_contours.min(max_contours);
-    cache.max_points = cache.max_points.min(source_points);
-    cache.max_polygons = cache.max_polygons.min(max_polygons);
-    cache.max_contours = cache.max_contours.min(max_contours);
-    (layout, cache)
 }
 
 fn shaping_metadata_bytes(input: &ShapingInput) -> Result<usize, Error> {

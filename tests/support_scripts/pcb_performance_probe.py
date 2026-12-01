@@ -200,11 +200,19 @@ def synthetic_cases(scale: int) -> list[ProbeCase]:
 
 
 def discover_corpus_cases(repo_root: Path, *, limit: int) -> list[ProbeCase]:
-    """Return the largest local corpus project boards, if available."""
-    projects = repo_root / "tests" / "corpus" / ".unpacked" / "kicad" / "projects"
-    if not projects.exists():
+    """Return the largest real_world corpus boards, if WN_TEST_CORPUS is set."""
+    del repo_root
+    from kicad_monkey.testing.corpus import real_world_cases
+
+    try:
+        cases = real_world_cases()
+    except (OSError, RuntimeError):
         return []
-    boards = sorted(projects.rglob("*.kicad_pcb"), key=lambda path: path.stat().st_size, reverse=True)
+    boards = sorted(
+        (case.board for case in cases if case.board is not None),
+        key=lambda path: path.stat().st_size,
+        reverse=True,
+    )
     return [
         ProbeCase(name=f"corpus:{path.parent.parent.name}/{path.name}", kind="corpus", source=path)
         for path in boards[:limit]

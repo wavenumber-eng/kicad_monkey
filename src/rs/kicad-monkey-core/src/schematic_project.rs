@@ -1,18 +1,16 @@
 use crate::{
-    ProjectBusAlias, ProjectDocument, ProjectErrorKind, ProjectLimits, ProjectView,
-    SchematicBundleLimits, SchematicSubpartSettings, SourceBundleError, SourceBundleErrorKind,
-    SourceFile,
+    ProjectBusAlias, ProjectDocument, ProjectErrorKind, ProjectView, SchematicSubpartSettings,
+    SourceBundleError, SourceBundleErrorKind, SourceFile,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ProjectSchematicSettings {
     pub(crate) subparts: SchematicSubpartSettings,
     pub(crate) bus_aliases: Vec<ProjectBusAlias>,
 }
 
-pub(crate) fn project_schematic_settings_with_limits(
+pub(crate) fn project_schematic_settings(
     project: Option<&SourceFile>,
-    limits: SchematicBundleLimits,
 ) -> Result<ProjectSchematicSettings, SourceBundleError> {
     let Some(project) = project else {
         return Ok(ProjectSchematicSettings {
@@ -20,18 +18,7 @@ pub(crate) fn project_schematic_settings_with_limits(
             bus_aliases: Vec::new(),
         });
     };
-    let document = ProjectDocument::from_reader(
-        project.bytes(),
-        ProjectLimits {
-            max_source_bytes: project.bytes().len(),
-            max_output_bytes: project.bytes().len(),
-            max_bus_aliases: limits.max_bus_aliases_per_source,
-            max_bus_alias_members: limits.max_bus_alias_members_per_source,
-            max_typed_string_bytes: limits.max_decoded_string_bytes,
-            ..ProjectLimits::default()
-        },
-    )
-    .map_err(|error| {
+    let document = ProjectDocument::from_reader(project.bytes()).map_err(|error| {
         SourceBundleError::new(
             project_error_kind(error.kind),
             Some(project.path()),

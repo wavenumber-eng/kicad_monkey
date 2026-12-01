@@ -10,6 +10,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from colorama import Fore, Style
+
+from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.kicad_cruncher_plugin_installer import (
     candidate_config_roots,
     candidate_documents_roots,
@@ -66,7 +69,11 @@ def cmd_kicad(args: argparse.Namespace) -> int:
         return _cmd_stop(args)
     if action == "prefs":
         return _cmd_prefs(args)
-    print("kicad subcommand required")
+    kicad_parser = getattr(args, "kicad_parser", None)
+    if kicad_parser is not None:
+        kicad_parser.print_help(sys.stderr)
+    else:
+        print("kicad subcommand required", file=sys.stderr)
     return 2
 
 
@@ -76,11 +83,24 @@ def _cmd_installs(args: argparse.Namespace) -> int:
     if bool(getattr(args, "json", False)):
         print(json.dumps(payload, indent=2))
         return 0
+    ui = CruncherUI.from_args(args)
+    ui.section("KiCad Installs", f"{len(records)} found")
     if not records:
-        print("No KiCad installs discovered.")
+        ui.step_info("No KiCad installs discovered.")
         return 0
-    for record in records:
-        print(_install_summary(record))
+    rows = [
+        (
+            f"{r['version']}{' (nightly)' if r.get('nightly') else ''}",
+            str(r.get("reported_version") or "-"),
+            str(r.get("install_root") or ""),
+        )
+        for r in records
+    ]
+    ui.table(
+        ("VERSION", "REPORTED", "INSTALL ROOT"),
+        rows,
+        col_colors={0: f"{Fore.CYAN}{Style.BRIGHT}", 1: Style.DIM},
+    )
     return 0
 
 
@@ -97,18 +117,32 @@ def _cmd_running(args: argparse.Namespace) -> int:
     if bool(getattr(args, "json", False)):
         print(json.dumps(payload, indent=2))
         return 0
+    ui = CruncherUI.from_args(args)
+    ui.section("Running KiCad Processes", f"{len(processes)} found")
     if not processes:
-        print("No running KiCad processes found.")
+        ui.step_info("No running KiCad processes found.")
         return 0
-    for process in processes:
-        version = process.version or "unknown-version"
-        executable = process.executable or "unknown-executable"
-        print(f"{process.pid} {process.name} {version} {executable}")
+    rows = [
+        (
+            str(p.pid),
+            p.name,
+            p.version or "unknown",
+            p.executable or "unknown",
+        )
+        for p in processes
+    ]
+    ui.table(
+        ("PID", "NAME", "VERSION", "EXECUTABLE"),
+        rows,
+        right_align=(0,),
+        col_colors={0: Fore.YELLOW, 1: Style.BRIGHT, 2: Fore.CYAN, 3: Style.DIM},
+    )
     return 0
 
 
 def _cmd_launch(args: argparse.Namespace) -> int:
     app = str(getattr(args, "app", "kicad"))
+    ui = CruncherUI.from_args(args)
     try:
         executable = _resolve_launch_executable(
             app=app,
@@ -116,13 +150,13 @@ def _cmd_launch(args: argparse.Namespace) -> int:
             explicit=getattr(args, "exe", None),
         )
     except RuntimeError as exc:
-        print(f"error: {exc}")
+        ui.step_err("KiCad launch failed:", str(exc))
         return 1
 
     command = [str(executable)]
     if bool(getattr(args, "new", False)):
         if app != "kicad":
-            print("error: --new is only supported when launching --app kicad")
+            ui.step_err("--new is only supported when launching --app kicad")
             return 1
         command.append("--new")
     project = getattr(args, "project", None)
@@ -189,11 +223,12 @@ def _cmd_prefs(args: argparse.Namespace) -> int:
     version = getattr(args, "version", None)
     records = preference_records(version=version)
     open_target = getattr(args, "open_target", None)
+    ui = CruncherUI.from_args(args)
     if open_target:
         try:
             opened = _open_preference_target(records, open_target)
         except RuntimeError as exc:
-            print(f"error: {exc}")
+            ui.step_err("Failed to open preference target:", str(exc))
             return 1
     else:
         opened = None
@@ -207,13 +242,54 @@ def _cmd_prefs(args: argparse.Namespace) -> int:
     if bool(getattr(args, "json", False)):
         print(json.dumps(payload, indent=2))
         return 0
+    ui.section("KiCad Preferences", f"{len(records)} profile(s)")
     if not records:
-        print("No KiCad preference directories discovered.")
+        ui.step_info("No KiCad preference directories discovered.")
         return 0
-    for record in records:
-        print(_preference_summary(record))
+    rows = [
+        (
+            f"{r['version']}{' (nightly)' if r.get('nightly') else ''}",
+            "enabled" if r.get("api_enabled") else "off",
+            str(r.get("config_path") or ""),
+            str(r.get("plugins_dir") or ""),
+        )
+        for r in records
+    ]
+    ui.table(
+        ("VERSION", "API", "CONFIG", "PLUGINS"),
+        rows,
+        col_colors={0: f"{Fore.CYAN}{Style.BRIGHT}", 1: Fore.GREEN, 3: Style.DIM},
+    )
+    # Surface resolved 3D model search variables & directories from KiCadEnvironment.
+    model_vars: dict[str, str] = {}
+    env_vars: dict[str, str] = {}
+    extra_dirs: list[str] = []
+    for rec in records:
+        mv = rec.get("model_dir_vars")
+        if isinstance(mv, dict):
+            model_vars.update({str(k): str(v) for k, v in mv.items()})
+        ev = rec.get("env_vars")
+        if isinstance(ev, dict):
+            env_vars.update({str(k): str(v) for k, v in ev.items()})
+        ed = rec.get("extra_3d_search_dirs")
+        if isinstance(ed, list):
+            for d in ed:
+                if str(d) not in extra_dirs:
+                    extra_dirs.append(str(d))
+    if model_vars or env_vars or extra_dirs:
+        ui.section("3D Model Variables & Search Paths")
+        var_rows: list[tuple[str, str, str]] = [
+            (k, "install", v) for k, v in sorted(model_vars.items())
+        ]
+        var_rows.extend((k, "kicad_common", v) for k, v in sorted(env_vars.items()))
+        var_rows.extend(("extra_3d_dir", "kicad_common", d) for d in extra_dirs)
+        ui.table(
+            ("VARIABLE", "SOURCE", "PATH"),
+            var_rows,
+            col_colors={0: Fore.YELLOW, 1: Style.DIM, 2: Fore.CYAN},
+        )
     if opened is not None:
-        print(f"Opened {open_target}: {opened}")
+        ui.step_ok(f"Opened {open_target}", target=str(opened))
     return 0
 
 
@@ -242,7 +318,11 @@ def install_records(*, version: str | None = None) -> list[dict[str, object]]:
 
 
 def preference_records(*, version: str | None = None) -> list[dict[str, object]]:
-    """Return KiCad config/documents/plugin directory records."""
+    """Return KiCad config/documents/plugin directory and 3D model path records."""
+    from kicad_monkey.kicad_environment import KiCadEnvironment
+
+    env = KiCadEnvironment()
+    model_dir_vars = env.model_directory_variables()
     versions = [version] if version else discovered_kicad_versions()
     records: list[dict[str, object]] = []
     for item in versions:
@@ -250,11 +330,27 @@ def preference_records(*, version: str | None = None) -> list[dict[str, object]]
         documents_root = _documents_root_for_version(item)
         plugins_dir = documents_root / "plugins"
         python_path = api.interpreter_path or find_default_python_interpreter(item)
+        config_path = kicad_common_path(item)
+        config_dir = config_path.parent
+        parts = item.split(".")
+        parsed_ver = (
+            (int(parts[0]), int(parts[1]))
+            if len(parts) == 2 and all(p.isdigit() for p in parts)
+            else None
+        )
+        env_vars = env.config_path_variables(version=parsed_ver) if parsed_ver is not None else {}
+        extra_3d = (
+            [str(p) for p in env.extra_3d_model_search_dirs(version=parsed_ver)]
+            if parsed_ver is not None
+            else []
+        )
+        fp_table = config_dir / "fp-lib-table"
+        sym_table = config_dir / "sym-lib-table"
         records.append(
             {
                 "version": item,
                 "nightly": is_nightly_version(item),
-                "config_path": str(kicad_common_path(item)),
+                "config_path": str(config_path),
                 "config_exists": api.config_exists,
                 "documents_root": str(documents_root),
                 "documents_exists": documents_root.exists(),
@@ -263,6 +359,13 @@ def preference_records(*, version: str | None = None) -> list[dict[str, object]]
                 "api_enabled": api.api_enabled,
                 "python_interpreter": str(python_path) if python_path else None,
                 "python_exists": python_path.exists() if python_path else None,
+                "model_dir_vars": model_dir_vars,
+                "env_vars": env_vars,
+                "extra_3d_search_dirs": extra_3d,
+                "fp_lib_table": str(fp_table),
+                "fp_lib_table_exists": fp_table.is_file(),
+                "sym_lib_table": str(sym_table),
+                "sym_lib_table_exists": sym_table.is_file(),
             }
         )
     return records
@@ -686,5 +789,5 @@ def register_parser(
     prefs_parser.add_argument("--json", action="store_true")
     prefs_parser.set_defaults(handler=cmd_kicad)
 
-    parser.set_defaults(handler=cmd_kicad)
+    parser.set_defaults(handler=cmd_kicad, kicad_parser=parser)
     return parser

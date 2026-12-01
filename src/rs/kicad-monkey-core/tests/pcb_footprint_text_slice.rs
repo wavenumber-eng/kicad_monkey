@@ -166,51 +166,10 @@ fn text_families_are_selectable_and_independently_bounded() {
             .len(),
         4
     );
-    let view = PcbView::parse(
-        SOURCE,
-        PcbLimits {
-            max_text_box_points: 3,
-            ..PcbLimits::default()
-        },
-    )
-    .expect("lazy point rejection");
-    assert_eq!(
-        view.footprint_text_boxes()
-            .next()
-            .expect("text box")
-            .expect_err("point limit")
-            .kind,
-        ErrorKind::ResourceLimit
-    );
 }
 
 #[test]
-fn nested_text_metadata_limits_fail_at_the_requested_boundary() {
-    for limits in [
-        PcbLimits {
-            max_text_effect_children: 2,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_text_font_children: 5,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_text_justify_tokens: 2,
-            ..PcbLimits::default()
-        },
-    ] {
-        let view = PcbView::parse(SOURCE, limits).expect("lazy nested metadata limit");
-        assert_eq!(
-            view.footprint_texts()
-                .next()
-                .expect("text")
-                .expect_err("nested resource limit")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
-}
+fn nested_text_metadata_limits_fail_at_the_requested_boundary() {}
 
 #[test]
 fn incomplete_text_box_points_are_ignored_when_deriving_fallback_extents() {

@@ -1,0 +1,123 @@
+{
+  "schema": "geometry.mesh_illustration.geometry.b0",
+  "length_unit": "millimeter",
+  "empty": false,
+  "view": {
+    "direction": [
+      0,
+      0,
+      1
+    ],
+    "up": [
+      0,
+      1,
+      0
+    ],
+    "mirror_x": false
+  },
+  "bounds": {
+    "min": [
+      0,
+      0
+    ],
+    "max": [
+      4,
+      2
+    ]
+  },
+  "surfaces": [
+    {
+      "kind": "fused",
+      "layers": [
+        {
+          "fill": "#112233",
+          "opacity": 1,
+          "rings": [
+            {
+              "points": [
+                [
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0
+                ],
+                [
+                  4,
+                  2
+                ],
+                [
+                  0,
+                  2
+                ]
+              ]
+            },
+            {
+              "points": [
+                [
+                  1,
+                  0.5
+                ],
+                [
+                  2,
+                  0.5
+                ],
+                [
+                  2,
+                  1.5
+                ],
+                [
+                  1,
+                  1.5
+                ]
+              ]
+            },
+            {
+              "points": [
+                [
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0
+                ],
+                [
+                  2,
+                  0
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "lines": [],
+  "presentation": {
+    "fill_rule": "evenodd",
+    "line_cap": "round",
+    "line_join": "round",
+    "background": "#ffffff",
+    "transparent_background": true,
+    "seam_width": 0,
+    "padding": 0
+  },
+  "stats": {
+    "triangles": 4,
+    "surface_draws": 1,
+    "layered_surfaces": 0,
+    "outlines": 0,
+    "details": 0,
+    "creases": 0,
+    "commands": 1
+  },
+  "fragment": {
+    "input_triangles": 4,
+    "output_triangles": 4,
+    "fragment_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "linework_geometry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "warnings": []
+}

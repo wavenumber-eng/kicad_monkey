@@ -1,29 +1,31 @@
-"""Shared corpus helpers for kicad_monkey tests."""
+"""Shared corpus helpers for kicad_monkey tests.
+
+The KiCad test corpus lives outside the repository. ``WN_TEST_CORPUS`` names
+its root and the KiCad content is ``<root>/kicad``, so moving the corpus (for
+example to a network share) changes only that variable.
+
+Real-world projects are case folders ``kicad/real_world/<key>/``. Each one
+describes itself in ``case_metadata.json``: ``input/`` holds the project and
+``reference_output/`` holds kicad-cli's references. :func:`real_world_cases`
+collects the folders at run time, so adding a case edits no shared list.
+
+The corpus is shared test input and these helpers only read it. A test that
+runs kicad-cli (which writes a ``.kicad_prl`` next to any project it opens) or
+writes anything else copies its inputs to a temporary folder first.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import shutil
-import tempfile
-import tomllib
-import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from pathlib import PurePosixPath
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_CORPUS_ARCHIVE = PACKAGE_ROOT / "tests" / "corpus" / "kicad.zip"
-DEFAULT_CORPUS_ARCHIVE_MANIFEST = DEFAULT_CORPUS_ARCHIVE.with_name(
-    "kicad.archive.toml"
-)
-DEFAULT_CORPUS_AUTHORING_ROOT = PACKAGE_ROOT / "tests" / "corpus"
-DEFAULT_CORPUS_CACHE_ROOT = DEFAULT_CORPUS_AUTHORING_ROOT / ".unpacked"
-CORPUS_ARCHIVE_ENV = "KM_CORPUS"
-CORPUS_ROOT_ENV = "KM_CORPUS_ROOT"
-CORPUS_RESOLVED_FROM_ENV = "KM_CORPUS_RESOLVED_FROM"
+CORPUS_ENV = "WN_TEST_CORPUS"
+REAL_WORLD_FOLDER = "real_world"
+CASE_METADATA_FILE = "case_metadata.json"
 
 
 def _require_dir(path: Path, *, label: str) -> Path:
@@ -34,170 +36,138 @@ def _require_dir(path: Path, *, label: str) -> Path:
     return path
 
 
-def _is_inside(child: Path, parent: Path) -> bool:
-    try:
-        child.resolve().relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return True
-
-
-def _stream_digest(source: Any) -> str:
-    digest = hashlib.sha256()
-    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-        digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _archive_digest(archive: Path) -> str:
-    with archive.open("rb") as source:
-        return _stream_digest(source)
-
-
-def _validate_reviewed_default_archive(archive: Path, digest: str) -> None:
-    if archive.resolve() != DEFAULT_CORPUS_ARCHIVE.resolve():
-        return
-    manifest_path = DEFAULT_CORPUS_ARCHIVE_MANIFEST
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Package corpus archive manifest not found: {manifest_path}"
-        )
-    metadata = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    if (
-        metadata.get("schema") != "kicad_monkey.corpus_archive.v1"
-        or metadata.get("archive") != archive.name
-    ):
-        raise RuntimeError(f"Invalid package corpus archive manifest: {manifest_path}")
-    try:
-        expected_size = int(metadata["size"])
-        expected_digest = str(metadata["sha256"]).lower()
-    except (KeyError, TypeError, ValueError) as error:
-        raise RuntimeError(
-            f"Invalid package corpus archive manifest: {manifest_path}"
-        ) from error
-    if (
-        expected_size < 0
-        or len(expected_digest) != 64
-        or any(character not in "0123456789abcdef" for character in expected_digest)
-        or archive.stat().st_size != expected_size
-        or digest != expected_digest
-    ):
-        raise RuntimeError(
-            f"Package corpus archive does not match its reviewed manifest: {archive}"
-        )
-
-
-def _archive_cache_root(archive: Path) -> Path:
-    if archive.resolve() == DEFAULT_CORPUS_ARCHIVE.resolve():
-        return DEFAULT_CORPUS_CACHE_ROOT
-    identity = hashlib.sha256(str(archive.resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / "kicad-monkey-corpus" / identity
-
-
-def _validate_archive_members(archive: zipfile.ZipFile, target: Path) -> None:
-    target_root = target.resolve()
-    for member in archive.infolist():
-        name = member.filename.replace("\\", "/")
-        rel = PurePosixPath(name)
-        if rel.is_absolute() or ".." in rel.parts or not rel.parts:
-            raise RuntimeError(f"Unsafe corpus archive member: {member.filename!r}")
-        if rel.parts[0] != "kicad":
-            raise RuntimeError(
-                "Corpus archive must contain a top-level kicad/ directory: "
-                f"{member.filename!r}"
-            )
-        destination = (target / Path(*rel.parts)).resolve()
-        if not _is_inside(destination, target_root):
-            raise RuntimeError(f"Unsafe corpus archive destination: {destination}")
-
-
-def _extract_corpus_archive(archive: Path) -> Path:
-    cache_root = _archive_cache_root(archive)
-    cache_root.mkdir(parents=True, exist_ok=True)
-    with archive.open("rb") as archive_stream:
-        digest = _stream_digest(archive_stream)
-        _validate_reviewed_default_archive(archive, digest)
-        version_root = cache_root / digest
-        extracted_root = version_root / "kicad"
-        if version_root.exists():
-            if extracted_root.is_dir():
-                return version_root
-            raise RuntimeError(
-                "Incomplete content-addressed corpus cache; remove this path and retry: "
-                f"{version_root}"
-            )
-
-        temp_root = Path(
-            tempfile.mkdtemp(prefix=f".{digest}.", suffix=".extracting", dir=cache_root)
-        )
-        try:
-            if extracted_root.is_dir():
-                return version_root
-            archive_stream.seek(0)
-            with zipfile.ZipFile(archive_stream) as zipped:
-                _validate_archive_members(zipped, temp_root)
-                zipped.extractall(temp_root)
-            unpacked_kicad = temp_root / "kicad"
-            if not unpacked_kicad.is_dir():
-                raise RuntimeError(f"Corpus archive did not produce kicad/: {archive}")
-            try:
-                temp_root.rename(version_root)
-            except OSError:
-                if not extracted_root.is_dir():
-                    raise
-        except zipfile.BadZipFile as error:
-            raise RuntimeError(
-                f"KM_CORPUS is not a valid ZIP archive: {archive}"
-            ) from error
-        finally:
-            shutil.rmtree(temp_root, ignore_errors=True)
-    return version_root
-
-
-def resolve_test_corpus_root(value: str | os.PathLike[str] | None = None) -> Path:
-    """Resolve the canonical ZIP carrier to a directory containing ``kicad/``.
-
-    ``KM_CORPUS`` canonically names a ZIP archive. A directory containing a
-    top-level ``kicad/`` is accepted only for fixture-authoring workflows.
-    Invalid explicit values fail closed instead of falling back silently.
-    """
-
-    configured = value if value is not None else os.environ.get(CORPUS_ARCHIVE_ENV)
-    if configured is not None and str(configured).strip():
-        carrier = Path(configured).expanduser()
-        if carrier.is_dir():
-            return _require_dir(carrier / "kicad", label="KM_CORPUS kicad root").parent
-        if not carrier.is_file():
-            raise FileNotFoundError(f"KM_CORPUS not found: {carrier}")
-        return _extract_corpus_archive(carrier)
-
-    if not DEFAULT_CORPUS_ARCHIVE.is_file():
-        raise FileNotFoundError(
-            "KiCad corpus archive not found; restore tests/corpus/kicad.zip or set "
-            "KM_CORPUS to a reviewed kicad.zip"
-        )
-    return _extract_corpus_archive(DEFAULT_CORPUS_ARCHIVE)
-
-
 def get_test_corpus_root() -> Path:
-    configured = os.environ.get(CORPUS_ARCHIVE_ENV)
-    resolved = os.environ.get(CORPUS_ROOT_ENV)
-    if (
-        configured
-        and resolved
-        and os.environ.get(CORPUS_RESOLVED_FROM_ENV)
-        == str(Path(configured).expanduser().resolve())
-    ):
-        root = _require_dir(Path(resolved), label=CORPUS_ROOT_ENV)
-        _require_dir(root / "kicad", label="KiCad corpus root")
-        return root
-    if configured:
-        return resolve_test_corpus_root()
-    return resolve_test_corpus_root()
+    """Return the test corpus root that ``WN_TEST_CORPUS`` names.
+
+    The root holds the ``kicad/`` tree. There is no default and no fallback:
+    an unset variable or a missing folder is an error.
+    """
+    value = os.environ.get(CORPUS_ENV, "").strip()
+    if not value:
+        raise RuntimeError(
+            f"{CORPUS_ENV} is not set; point it at the test corpus root "
+            "(the folder that holds kicad/)"
+        )
+    return _require_dir(Path(value).expanduser(), label=CORPUS_ENV)
 
 
 def get_kicad_corpus_root() -> Path:
+    """Return ``<WN_TEST_CORPUS>/kicad``."""
     return _require_dir(get_test_corpus_root() / "kicad", label="KiCad corpus root")
+
+
+# ---------------------------------------------------------------------------
+# Real-world cases: kicad/real_world/<key>/case_metadata.json
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RealWorldCase:
+    """One ``kicad/real_world/<key>/`` folder, read from its metadata.
+
+    ``project`` is ``input/<root_project>``. The reference paths are the
+    metadata's ``references`` resolved against the case folder, or ``None``
+    when the metadata does not name one.
+    """
+
+    key: str
+    origin: str
+    case_dir: Path
+    input_dir: Path
+    project: Path
+    netlist: Path | None
+    sch_svg: Path | None
+    sch_svg_bare: Path | None
+    capture: Path | None
+    kicad_cli_version: str | None
+    metadata: Mapping[str, Any] = field(compare=False, repr=False)
+
+    @property
+    def root_schematic(self) -> Path:
+        """The root schematic, ``<project stem>.kicad_sch``."""
+        return self.project.with_suffix(".kicad_sch")
+
+    @property
+    def board(self) -> Path | None:
+        """The board, ``<project stem>.kicad_pcb``, or ``None`` without one."""
+        path = self.project.with_suffix(".kicad_pcb")
+        return path if path.is_file() else None
+
+
+def _metadata_text(metadata: Mapping[str, Any], name: str, *, source: Path) -> str:
+    value = metadata.get(name)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{source}: {name} must be a non-empty string")
+    return value
+
+
+def _reference_path(
+    case_dir: Path,
+    references: Mapping[str, Any],
+    name: str,
+    *,
+    source: Path,
+) -> Path | None:
+    value = references.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{source}: references.{name} must be a non-empty string")
+    return case_dir / value
+
+
+def read_real_world_case(case_dir: Path) -> RealWorldCase:
+    """Read one case folder's ``case_metadata.json``."""
+    source = case_dir / CASE_METADATA_FILE
+    metadata = json.loads(source.read_text(encoding="utf-8-sig"))
+    if not isinstance(metadata, dict):
+        raise ValueError(f"{source}: case metadata must be a JSON object")
+    key = _metadata_text(metadata, "key", source=source)
+    if key != case_dir.name:
+        raise ValueError(f"{source}: key {key!r} differs from its folder name")
+    references = metadata.get("references") or {}
+    if not isinstance(references, dict):
+        raise ValueError(f"{source}: references must be a JSON object")
+    version = references.get("kicad_cli_version")
+    input_dir = case_dir / "input"
+    return RealWorldCase(
+        key=key,
+        origin=str(metadata.get("origin") or ""),
+        case_dir=case_dir,
+        input_dir=input_dir,
+        project=input_dir / _metadata_text(metadata, "root_project", source=source),
+        netlist=_reference_path(case_dir, references, "netlist", source=source),
+        sch_svg=_reference_path(case_dir, references, "sch_svg", source=source),
+        sch_svg_bare=_reference_path(
+            case_dir, references, "sch_svg_bare", source=source
+        ),
+        capture=_reference_path(case_dir, references, "capture", source=source),
+        kicad_cli_version=None if version is None else str(version),
+        metadata=metadata,
+    )
+
+
+def get_kicad_real_world_dir(kicad_root: Path | None = None) -> Path:
+    """Return ``kicad/real_world``."""
+    root = kicad_root if kicad_root is not None else get_kicad_corpus_root()
+    return _require_dir(root / REAL_WORLD_FOLDER, label="KiCad real_world cases")
+
+
+def real_world_cases(kicad_root: Path | None = None) -> tuple[RealWorldCase, ...]:
+    """Collect every ``kicad/real_world/*/case_metadata.json`` case, by key."""
+    folder = get_kicad_real_world_dir(kicad_root)
+    return tuple(
+        read_real_world_case(metadata.parent)
+        for metadata in sorted(folder.glob(f"*/{CASE_METADATA_FILE}"))
+    )
+
+
+def real_world_case(key: str, kicad_root: Path | None = None) -> RealWorldCase:
+    """Return the ``kicad/real_world/<key>`` case."""
+    case_dir = get_kicad_real_world_dir(kicad_root) / key
+    if not (case_dir / CASE_METADATA_FILE).is_file():
+        raise KeyError(f"KiCad real_world case not found: {case_dir}")
+    return read_real_world_case(case_dir)
 
 
 def get_kicad_corpus_manifest_path() -> Path:
@@ -206,10 +176,11 @@ def get_kicad_corpus_manifest_path() -> Path:
 
 
 def load_kicad_corpus_manifest(*, required: bool = True) -> dict[str, Any] | None:
-    """Load the resolved ``KM_CORPUS`` archive's ``kicad/manifest.json``.
+    """Load ``WN_TEST_CORPUS/kicad/manifest.json``.
 
-    The manifest is the registry for promoted KiCad test assets. Legacy tests
-    still have path helpers below while coverage migrates to manifest queries.
+    The manifest is a generated index of the corpus, built by
+    ``scripts/build_kicad_corpus_manifest.py``. Tests that need the real-world
+    cases themselves use :func:`real_world_cases` instead.
     """
     manifest_path = get_kicad_corpus_manifest_path()
     if not manifest_path.exists():
@@ -278,6 +249,74 @@ def resolve_kicad_manifest_path(case: dict[str, Any], key: str) -> Path | None:
     return get_kicad_corpus_root() / str(value)
 
 
+MIN_SUPPORTED_PCB_KICAD_MAJOR = 7
+
+
+def _infer_kicad_major(feats: dict[str, Any]) -> int | None:
+    major = feats.get("kicad_major")
+    if isinstance(major, int):
+        return major
+    ver = feats.get("pcb_version")
+    if not isinstance(ver, int):
+        return None
+    if ver >= 20260000:
+        return 10
+    if ver >= 20241200:
+        return 9
+    if ver >= 20240000:
+        return 8
+    if ver >= 20221000:
+        return 7
+    if ver >= 20200000:
+        return 6
+    return 5
+
+
+def iter_kicad_pcb_cases(
+    *,
+    origin: str | None = None,
+    size_tier: str | None = None,
+    feature: str | None = None,
+    include_stubs: bool = False,
+    min_kicad_major: int | None = MIN_SUPPORTED_PCB_KICAD_MAJOR,
+) -> tuple[dict[str, Any], ...]:
+    """Return deduplicated routed PCB manifest cases filtered by origin/tier/feature.
+
+    ``origin`` may be ``"real_world"``, ``"synthetic"``, or ``None`` (all).
+    ``size_tier`` may be ``"fast"``, ``"standard"``, ``"stress"``, or ``None``.
+    ``feature`` matches boolean flags in ``pcb_features`` (for example
+    ``"blind_buried_vias"``, ``"microvias"``, ``"custom_pads"``,
+    ``"oval_slots"``, ``"teardrops"``).
+    ``min_kicad_major`` defaults to ``7`` (KiCad 7+ test boundary); pass ``None``
+    or ``0`` to include legacy pre-KiCad-7 files.
+    """
+    seen_boards: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for case in iter_kicad_corpus_cases(origin=origin, status="active"):
+        board_rel = case.get("board_file")
+        if not board_rel or not isinstance(board_rel, str):
+            continue
+        feats = case.get("pcb_features") or {}
+        if not include_stubs and feats.get("is_stub"):
+            continue
+        if min_kicad_major:
+            major = _infer_kicad_major(feats)
+            if major is not None and major < min_kicad_major:
+                continue
+        if size_tier is not None and feats.get("size_tier") != size_tier:
+            continue
+        if feature is not None:
+            flag_key = feature if feature.startswith("has_") else f"has_{feature}"
+            if not feats.get(flag_key):
+                continue
+        norm = board_rel.lower()
+        if norm in seen_boards:
+            continue
+        seen_boards.add(norm)
+        out.append(case)
+    return tuple(out)
+
+
 def get_kicad_common_dir() -> Path:
     return _require_dir(get_kicad_corpus_root() / "common", label="KiCad common corpus")
 
@@ -301,13 +340,6 @@ def get_kicad_topic_input_dir(topic: str) -> Path:
 def get_kicad_common_boards_dir() -> Path:
     return _require_dir(
         get_kicad_common_dir() / "board" / "input", label="KiCad common boards input"
-    )
-
-
-def get_kicad_common_board_case_dir(case_name: str) -> Path:
-    return _require_dir(
-        get_kicad_common_boards_dir() / case_name,
-        label=f"KiCad common board case '{case_name}'",
     )
 
 
@@ -337,14 +369,6 @@ def get_kicad_common_reference_worksheets_dir() -> Path:
         get_kicad_common_dir() / "reference_worksheets" / "input",
         label="KiCad reference worksheets input",
     )
-
-
-def get_kicad_common_board_case_file(case_name: str, filename: str) -> Path:
-    case_dir = _require_dir(
-        get_kicad_common_boards_dir() / case_name,
-        label=f"KiCad board case '{case_name}'",
-    )
-    return case_dir / filename
 
 
 def get_kicad_topic_case_file(topic: str, case_name: str, filename: str) -> Path:

@@ -1,6 +1,5 @@
 use kicad_monkey_core::{
-    ErrorKind, FootprintLimits, FootprintView, PcbLimits, PcbPadPolygonPoint,
-    PcbPadPrimitiveGeometry, PcbView,
+    FootprintLimits, FootprintView, PcbLimits, PcbPadPolygonPoint, PcbPadPrimitiveGeometry, PcbView,
 };
 
 const SOURCE: &str = r#"(kicad_pcb
@@ -232,27 +231,6 @@ fn assert_padstack_source_records() {
         row.custom_primitives[0].geometry,
         Some(PcbPadPrimitiveGeometry::Circle { .. })
     ));
-    for limits in [
-        PcbLimits {
-            max_pad_custom_points: 3,
-            ..exact
-        },
-        PcbLimits {
-            max_pad_custom_primitives: 1,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            PcbView::parse(source, limits)
-                .unwrap()
-                .pads()
-                .next()
-                .unwrap()
-                .unwrap_err()
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
 }
 
 fn assert_all_custom_geometry() {
@@ -339,34 +317,4 @@ fn pad_detail_limits_accept_exact_boundaries_and_fail_closed_above_them() {
     .collect::<Result<Vec<_>, _>>()
     .expect("exact limits");
     assert_eq!(exact.len(), 2);
-
-    for limits in [
-        PcbLimits {
-            max_pad_header_scalars: 2,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_pad_chamfer_corners: 1,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_pad_custom_primitives: 1,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_pad_custom_point_forms: 3,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_pad_custom_points: 4,
-            ..PcbLimits::default()
-        },
-    ] {
-        let view = PcbView::parse(SOURCE, limits).expect("lazy pad detail limit");
-        let error = view
-            .pads()
-            .collect::<Result<Vec<_>, _>>()
-            .expect_err("resource limit");
-        assert_eq!(error.kind, ErrorKind::ResourceLimit);
-    }
 }

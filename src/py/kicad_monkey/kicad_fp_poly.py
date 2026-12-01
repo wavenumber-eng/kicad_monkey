@@ -7,9 +7,10 @@ One class per file.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 from .kicad_sexpr import QuotedString
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
@@ -17,9 +18,7 @@ if TYPE_CHECKING:
 from .kicad_base import (
     FillType,
     FRONT_SILKSCREEN_LAYER,
-    find_element,
     find_all_elements,
-    get_value,
     unquote_string,
 )
 from .kicad_primitives import Stroke
@@ -34,17 +33,27 @@ class FpPoly:
     fill: FillType = FillType.NO
     uuid: Optional[str] = None
     _raw_sexp: Optional[list] = field(default=None, repr=False)
+    pts_segments: List[list] = field(default_factory=list)
+    layers: Optional[List[str]] = field(default=None, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'FpPoly':
-        pts_elem = find_element(sexp, 'pts')
+        reader = SexpReader(sexp)
+        pts_elem = reader.take_last('pts')
         points = []
         if pts_elem:
             for xy in find_all_elements(pts_elem, 'xy'):
                 if len(xy) >= 3:
                     points.append((float(xy[1]), float(xy[2])))
+        # Match GrPoly's public ordered source view. Never silently discard a
+        # curved/unknown child when downstream code requests analytic mapping.
+        segments = list(pts_elem[1:]) if pts_elem and any(
+            not isinstance(child, list) or len(child) != 3 or child[0] != 'xy'
+            for child in pts_elem[1:]) else []
 
-        fill_val = get_value(sexp, 'fill', 'no')
+        fill_val = reader.take_value('fill', 'no')
         # Handle both "fill yes" and "fill solid" formats
         if fill_val == 'yes':
             fill = FillType.YES
@@ -53,13 +62,34 @@ class FpPoly:
         else:
             fill = FillType.NO
 
+        layers_elem = reader.take_last('layers')
+        single_layer = reader.take_value('layer')
+        if layers_elem and len(layers_elem) > 1:
+            layers_list: Optional[List[str]] = [unquote_string(tok) for tok in layers_elem[1:]]
+            layer = layers_list[0]
+        else:
+            layers_list = None
+            layer = unquote_string(single_layer) if single_layer is not None else FRONT_SILKSCREEN_LAYER
+
+        stroke_elem = reader.take_last('stroke')
+        if stroke_elem is not None:
+            stroke = Stroke.from_sexp(['fp_poly', stroke_elem])
+        else:
+            legacy_w = reader.take_value('width')
+            stroke = Stroke(width=float(legacy_w)) if legacy_w is not None else Stroke()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+
         return cls(
             points=points,
-            layer=unquote_string(get_value(sexp, 'layer', FRONT_SILKSCREEN_LAYER)),
-            stroke=Stroke.from_sexp(sexp),
+            layer=layer,
+            stroke=stroke,
             fill=fill,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
-            _raw_sexp=sexp
+            uuid=uuid,
+            _raw_sexp=sexp,
+            pts_segments=segments,
+            layers=layers_list,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
         )
 
     def get_bounds(self) -> 'BoundingBox':
@@ -111,13 +141,19 @@ class FpPoly:
             ]
 
     def to_sexp(self) -> list:
-        pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
+        pts = ['pts'] + (list(self.pts_segments) if self.pts_segments else [['xy', p[0], p[1]] for p in self.points])
+        layer_elem = (
+            ['layers'] + [QuotedString(l) for l in self.layers]
+            if self.layers
+            else ['layer', QuotedString(self.layer)]
+        )
         result = ['fp_poly', pts,
                   self.stroke.to_sexp(),
                   ['fill', self.fill.value],
-                  ['layer', QuotedString(self.layer)]]
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+                  layer_elem]
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         return result
 
     @property

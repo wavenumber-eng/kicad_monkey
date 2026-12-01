@@ -1,9 +1,8 @@
 use crate::schematic_bus::expand_schematic_bus_label_from_map;
 use crate::schematic_segment_index::{SchematicSegment, SchematicSegmentIndex};
 use crate::{
-    SchematicBusExpansionErrorKind, SchematicBusExpansionLimits, SchematicDefinition,
-    SchematicLabelScope, SchematicPoint, SourceBundleError, SourceBundleErrorKind,
-    is_schematic_bus_label,
+    SchematicBusExpansionErrorKind, SchematicDefinition, SchematicLabelScope, SchematicPoint,
+    SourceBundleError, SourceBundleErrorKind, is_schematic_bus_label,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -59,52 +58,17 @@ pub struct SchematicBusSubgraph {
     pub chosen_priority: SchematicDriverPriority,
     pub chosen_kind: Option<SchematicBusDriverKind>,
     pub members: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SchematicBusConnectivityLimits {
-    pub max_segments: usize,
-    pub max_segment_index_nodes: usize,
-    pub max_segment_query_work: usize,
-    pub max_subgraphs: usize,
-    pub max_drivers: usize,
-    pub max_taps: usize,
-    pub max_aliases: usize,
-    pub max_graph_points: usize,
-    pub max_retained_points: usize,
-    pub max_retained_string_bytes: usize,
-    pub max_expanded_members: usize,
-    pub max_expanded_member_bytes: usize,
-    pub expansion: SchematicBusExpansionLimits,
-}
-
-impl Default for SchematicBusConnectivityLimits {
-    fn default() -> Self {
-        Self {
-            max_segments: 8_000_000,
-            max_segment_index_nodes: 16_000_000,
-            max_segment_query_work: 128_000_000,
-            max_subgraphs: 8_000_000,
-            max_drivers: 8_000_000,
-            max_taps: 8_000_000,
-            max_aliases: 1_000_000,
-            max_graph_points: 16_000_000,
-            max_retained_points: 16_000_000,
-            max_retained_string_bytes: 512 * 1024 * 1024,
-            max_expanded_members: 16_000_000,
-            max_expanded_member_bytes: 512 * 1024 * 1024,
-            expansion: SchematicBusExpansionLimits::default(),
-        }
-    }
+    /// Aliases the chosen name's expansion met again inside their own
+    /// expansion; each is one scalar member of `members`.
+    pub repeated_aliases: Vec<String>,
 }
 
 pub fn build_schematic_bus_subgraphs(
     definition: &SchematicDefinition,
-    limits: SchematicBusConnectivityLimits,
 ) -> Result<Vec<SchematicBusSubgraph>, SourceBundleError> {
-    let aliases = collect_schematic_bus_aliases(definition, limits)?;
-    let mut geometry = SchematicConnectivityGeometry::build(definition, limits)?;
-    build_schematic_bus_subgraphs_with_geometry(definition, limits, &aliases, &mut geometry)
+    let aliases = collect_schematic_bus_aliases(definition)?;
+    let mut geometry = SchematicConnectivityGeometry::build(definition)?;
+    build_schematic_bus_subgraphs_with_geometry(definition, &aliases, &mut geometry)
 }
 
 pub(crate) struct SchematicConnectivityGeometry {
@@ -114,22 +78,11 @@ pub(crate) struct SchematicConnectivityGeometry {
 }
 
 impl SchematicConnectivityGeometry {
-    pub(crate) fn build(
-        definition: &SchematicDefinition,
-        limits: SchematicBusConnectivityLimits,
-    ) -> Result<Self, SourceBundleError> {
-        let (bus_segments, bus_union) = collect_bus_segments(definition, limits)?;
-        let wire_segments = collect_wire_segments(definition, limits, bus_segments.len())?;
-        let bus_index = SchematicSegmentIndex::build(
-            bus_segments,
-            limits.max_segment_index_nodes,
-            &definition.source_path,
-        )?;
-        let remaining_nodes = limits
-            .max_segment_index_nodes
-            .saturating_sub(bus_index.node_count());
-        let wire_index =
-            SchematicSegmentIndex::build(wire_segments, remaining_nodes, &definition.source_path)?;
+    pub(crate) fn build(definition: &SchematicDefinition) -> Result<Self, SourceBundleError> {
+        let (bus_segments, bus_union) = collect_bus_segments(definition);
+        let wire_segments = collect_wire_segments(definition);
+        let bus_index = SchematicSegmentIndex::build(bus_segments, &definition.source_path)?;
+        let wire_index = SchematicSegmentIndex::build(wire_segments, &definition.source_path)?;
         Ok(Self {
             bus_union,
             bus_index,
@@ -148,23 +101,15 @@ impl SchematicConnectivityGeometry {
 
 pub(crate) fn build_schematic_bus_subgraphs_with_geometry<'a>(
     definition: &'a SchematicDefinition,
-    limits: SchematicBusConnectivityLimits,
     aliases: &HashMap<&'a str, &'a [String]>,
     geometry: &mut SchematicConnectivityGeometry,
 ) -> Result<Vec<SchematicBusSubgraph>, SourceBundleError> {
-    BusBuilder::new(definition, limits, aliases, geometry)?.build()
+    BusBuilder::new(definition, aliases, geometry)?.build()
 }
 
 pub(crate) fn collect_schematic_bus_aliases(
     definition: &SchematicDefinition,
-    limits: SchematicBusConnectivityLimits,
 ) -> Result<HashMap<&str, &[String]>, SourceBundleError> {
-    if definition.bus_aliases.len() > limits.max_aliases {
-        return Err(limit_error(
-            definition,
-            "schematic bus alias index count exceeds its limit",
-        ));
-    }
     let mut aliases = HashMap::with_capacity(definition.bus_aliases.len());
     for alias in &definition.bus_aliases {
         aliases.insert(alias.name.as_str(), alias.members.as_slice());
@@ -174,37 +119,24 @@ pub(crate) fn collect_schematic_bus_aliases(
 
 struct BusBuilder<'a, 'g> {
     definition: &'a SchematicDefinition,
-    limits: SchematicBusConnectivityLimits,
     aliases: &'g HashMap<&'a str, &'a [String]>,
     bus_union: &'g mut PointUnion,
     bus_index: &'g SchematicSegmentIndex,
     wire_index: &'g SchematicSegmentIndex,
-    query_work: usize,
-    retained_points: usize,
-    retained_string_bytes: usize,
-    expanded_members: usize,
-    expanded_member_bytes: usize,
 }
 
 impl<'a, 'g> BusBuilder<'a, 'g> {
     fn new(
         definition: &'a SchematicDefinition,
-        limits: SchematicBusConnectivityLimits,
         aliases: &'g HashMap<&'a str, &'a [String]>,
         geometry: &'g mut SchematicConnectivityGeometry,
     ) -> Result<Self, SourceBundleError> {
         Ok(Self {
             definition,
-            limits,
             aliases,
             bus_union: &mut geometry.bus_union,
             bus_index: &geometry.bus_index,
             wire_index: &geometry.wire_index,
-            query_work: 0,
-            retained_points: 0,
-            retained_string_bytes: 0,
-            expanded_members: 0,
-            expanded_member_bytes: 0,
         })
     }
 
@@ -227,28 +159,14 @@ impl<'a, 'g> BusBuilder<'a, 'g> {
     fn collect_taps(&mut self) -> Result<Vec<(SchematicPoint, SchematicPoint)>, SourceBundleError> {
         let mut taps = Vec::new();
         for entry in &self.definition.bus_entries {
-            if taps.len() >= self.limits.max_taps {
-                return Err(limit_error(
-                    self.definition,
-                    "schematic bus tap count exceeds its limit",
-                ));
-            }
             let a = entry.at;
             let b = entry
                 .wire_end()
                 .ok_or_else(|| schematic_error(self.definition, "bus-entry endpoint overflows"))?;
             let (bus_side, wire_side) = self.classify_tap(a, b)?;
-            let bus_point = self.bus_union.add_bounded(
-                bus_side,
-                self.limits.max_graph_points,
-                self.definition,
-            )?;
+            let bus_point = self.bus_union.add(bus_side);
             if let Some(segment) = self.first_bus_segment(bus_side)? {
-                let endpoint = self.bus_union.add_bounded(
-                    segment.a,
-                    self.limits.max_graph_points,
-                    self.definition,
-                )?;
+                let endpoint = self.bus_union.add(segment.a);
                 self.bus_union.union(bus_point, endpoint);
             }
             taps.push((bus_side, wire_side));
@@ -284,10 +202,7 @@ impl<'a, 'g> BusBuilder<'a, 'g> {
         &mut self,
         taps: Vec<(SchematicPoint, SchematicPoint)>,
     ) -> Result<(Vec<SchematicBusSubgraph>, HashMap<usize, usize>), SourceBundleError> {
-        self.retain_points(self.bus_union.len())?;
-        let groups = self
-            .bus_union
-            .groups_bounded(self.limits.max_subgraphs, self.definition)?;
+        let groups = self.bus_union.groups();
         let mut out = Vec::with_capacity(groups.len());
         let mut root_to_index = HashMap::with_capacity(groups.len());
         for (root, mut coords) in groups {
@@ -356,17 +271,6 @@ impl<'a, 'g> BusBuilder<'a, 'g> {
         kind: SchematicBusDriverKind,
         source_uuid: &str,
     ) -> Result<(), SourceBundleError> {
-        if drivers.len() >= self.limits.max_drivers {
-            return Err(limit_error(
-                self.definition,
-                "schematic bus driver count exceeds its limit",
-            ));
-        }
-        let bytes = text
-            .len()
-            .checked_add(source_uuid.len())
-            .ok_or_else(|| limit_error(self.definition, "bus driver bytes overflow"))?;
-        self.retain_string_bytes(bytes)?;
         drivers.push(SchematicBusDriver {
             text: text.to_owned(),
             at,
@@ -410,20 +314,11 @@ impl<'a, 'g> BusBuilder<'a, 'g> {
         for driver in orphans {
             let index = if let Some(group) = by_text.get_mut(&driver.text) {
                 if !group.coords.contains(&driver.at) {
-                    self.retain_points(1)?;
                     group.coords.insert(driver.at);
                     out[group.output_index].coords.push(driver.at);
                 }
                 group.output_index
             } else {
-                if out.len() >= self.limits.max_subgraphs {
-                    return Err(limit_error(
-                        self.definition,
-                        "schematic bus subgraph count exceeds its limit",
-                    ));
-                }
-                self.retain_points(1)?;
-                self.retain_string_bytes(driver.text.len())?;
                 let index = out.len();
                 by_text.insert(
                     driver.text.clone(),
@@ -457,53 +352,16 @@ impl<'a, 'g> BusBuilder<'a, 'g> {
             let Some(best) = best else {
                 continue;
             };
-            self.retain_string_bytes(best.text.len())?;
             let chosen_name = best.text.clone();
             let chosen_priority = best.priority;
             let chosen_kind = best.kind;
-            let member_limit = self
-                .limits
-                .max_expanded_members
-                .saturating_sub(self.expanded_members);
-            let byte_limit = self
-                .limits
-                .max_expanded_member_bytes
-                .saturating_sub(self.expanded_member_bytes);
-            let members = expand_schematic_bus_label_from_map(
-                &chosen_name,
-                self.aliases,
-                SchematicBusExpansionLimits {
-                    max_expanded_members: self
-                        .limits
-                        .expansion
-                        .max_expanded_members
-                        .min(member_limit),
-                    max_expanded_output_bytes: self
-                        .limits
-                        .expansion
-                        .max_expanded_output_bytes
-                        .min(byte_limit),
-                    ..self.limits.expansion
-                },
-            )
-            .map_err(|error| bus_expansion_error(self.definition, error))?;
-            let member_bytes = members.iter().try_fold(0_usize, |total, member| {
-                total
-                    .checked_add(member.len())
-                    .ok_or_else(|| limit_error(self.definition, "bus member bytes overflow"))
-            })?;
-            self.expanded_members = self
-                .expanded_members
-                .checked_add(members.len())
-                .ok_or_else(|| limit_error(self.definition, "bus member count overflows"))?;
-            self.expanded_member_bytes = self
-                .expanded_member_bytes
-                .checked_add(member_bytes)
-                .ok_or_else(|| limit_error(self.definition, "bus member bytes overflow"))?;
+            let expansion = expand_schematic_bus_label_from_map(&chosen_name, self.aliases)
+                .map_err(|error| bus_expansion_error(self.definition, error))?;
             subgraph.chosen_name = chosen_name;
             subgraph.chosen_priority = chosen_priority;
             subgraph.chosen_kind = Some(chosen_kind);
-            subgraph.members = members;
+            subgraph.members = expansion.members;
+            subgraph.repeated_aliases = expansion.repeated_aliases;
         }
         Ok(())
     }
@@ -512,117 +370,54 @@ impl<'a, 'g> BusBuilder<'a, 'g> {
         if self.aliases.contains_key(text) {
             return Ok(true);
         }
-        is_schematic_bus_label(text, self.limits.expansion)
-            .map_err(|error| bus_expansion_error(self.definition, error))
+        is_schematic_bus_label(text).map_err(|error| bus_expansion_error(self.definition, error))
     }
 
     fn on_bus(&mut self, point: SchematicPoint) -> Result<bool, SourceBundleError> {
-        self.bus_index.any_containing(
-            point,
-            &mut self.query_work,
-            self.limits.max_segment_query_work,
-        )
+        self.bus_index.any_containing(point)
     }
 
     fn on_wire(&mut self, point: SchematicPoint) -> Result<bool, SourceBundleError> {
-        self.wire_index.any_containing(
-            point,
-            &mut self.query_work,
-            self.limits.max_segment_query_work,
-        )
+        self.wire_index.any_containing(point)
     }
 
     fn first_bus_segment(
         &mut self,
         point: SchematicPoint,
     ) -> Result<Option<SchematicSegment>, SourceBundleError> {
-        self.bus_index.first_containing(
-            point,
-            &mut self.query_work,
-            self.limits.max_segment_query_work,
-        )
-    }
-
-    fn retain_points(&mut self, count: usize) -> Result<(), SourceBundleError> {
-        self.retained_points = self
-            .retained_points
-            .checked_add(count)
-            .ok_or_else(|| limit_error(self.definition, "bus retained point count overflows"))?;
-        if self.retained_points > self.limits.max_retained_points {
-            return Err(limit_error(
-                self.definition,
-                "schematic bus retained points exceed their limit",
-            ));
-        }
-        Ok(())
-    }
-
-    fn retain_string_bytes(&mut self, bytes: usize) -> Result<(), SourceBundleError> {
-        self.retained_string_bytes = self
-            .retained_string_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| limit_error(self.definition, "bus retained string bytes overflow"))?;
-        if self.retained_string_bytes > self.limits.max_retained_string_bytes {
-            return Err(limit_error(
-                self.definition,
-                "schematic bus retained string bytes exceed their limit",
-            ));
-        }
-        Ok(())
+        self.bus_index.first_containing(point)
     }
 }
 
-fn collect_bus_segments(
-    definition: &SchematicDefinition,
-    limits: SchematicBusConnectivityLimits,
-) -> Result<(Vec<SchematicSegment>, PointUnion), SourceBundleError> {
+fn collect_bus_segments(definition: &SchematicDefinition) -> (Vec<SchematicSegment>, PointUnion) {
     let mut segments = Vec::new();
     let mut union = PointUnion::default();
     for bus in &definition.buses {
         let mut previous = None;
         for point in &bus.points {
-            let current = union.add_bounded(*point, limits.max_graph_points, definition)?;
+            let current = union.add(*point);
             if let Some((previous_index, previous_point)) = previous
                 && let Some(segment) = SchematicSegment::new(previous_point, *point, segments.len())
             {
-                if segments.len() >= limits.max_segments {
-                    return Err(limit_error(
-                        definition,
-                        "schematic segment count exceeds its limit",
-                    ));
-                }
                 union.union(previous_index, current);
                 segments.push(segment);
             }
             previous = Some((current, *point));
         }
     }
-    Ok((segments, union))
+    (segments, union)
 }
 
-fn collect_wire_segments(
-    definition: &SchematicDefinition,
-    limits: SchematicBusConnectivityLimits,
-    prior_segments: usize,
-) -> Result<Vec<SchematicSegment>, SourceBundleError> {
+fn collect_wire_segments(definition: &SchematicDefinition) -> Vec<SchematicSegment> {
     let mut segments = Vec::new();
     for wire in &definition.wires {
         for points in wire.points.windows(2) {
             if let Some(segment) = SchematicSegment::new(points[0], points[1], segments.len()) {
-                let total = prior_segments
-                    .checked_add(segments.len())
-                    .ok_or_else(|| limit_error(definition, "schematic segment count overflows"))?;
-                if total >= limits.max_segments {
-                    return Err(limit_error(
-                        definition,
-                        "schematic segment count exceeds its limit",
-                    ));
-                }
                 segments.push(segment);
             }
         }
     }
-    Ok(segments)
+    segments
 }
 
 fn label_driver_type(
@@ -661,6 +456,7 @@ fn empty_subgraph(coords: Vec<SchematicPoint>) -> SchematicBusSubgraph {
         chosen_priority: SchematicDriverPriority::None,
         chosen_kind: None,
         members: Vec::new(),
+        repeated_aliases: Vec::new(),
     }
 }
 
@@ -673,31 +469,16 @@ struct PointUnion {
 }
 
 impl PointUnion {
-    fn len(&self) -> usize {
-        self.points.len()
-    }
-
-    fn add_bounded(
-        &mut self,
-        point: SchematicPoint,
-        max_points: usize,
-        definition: &SchematicDefinition,
-    ) -> Result<usize, SourceBundleError> {
+    fn add(&mut self, point: SchematicPoint) -> usize {
         if let Some(index) = self.index_by_point.get(&point) {
-            return Ok(*index);
-        }
-        if self.points.len() >= max_points {
-            return Err(limit_error(
-                definition,
-                "schematic bus graph point count exceeds its limit",
-            ));
+            return *index;
         }
         let index = self.points.len();
         self.index_by_point.insert(point, index);
         self.points.push(point);
         self.parent.push(index);
         self.rank.push(0);
-        Ok(index)
+        index
     }
 
     fn root(&mut self, index: usize) -> usize {
@@ -734,34 +515,16 @@ impl PointUnion {
         }
     }
 
-    fn groups_bounded(
-        &mut self,
-        max_groups: usize,
-        definition: &SchematicDefinition,
-    ) -> Result<Vec<(usize, Vec<SchematicPoint>)>, SourceBundleError> {
+    fn groups(&mut self) -> Vec<(usize, Vec<SchematicPoint>)> {
         let mut groups = BTreeMap::<usize, Vec<SchematicPoint>>::new();
         for index in 0..self.points.len() {
             let root = self.root(index);
-            if !groups.contains_key(&root) && groups.len() >= max_groups {
-                return Err(limit_error(
-                    definition,
-                    "schematic bus subgraph count exceeds its limit",
-                ));
-            }
             groups.entry(root).or_default().push(self.points[index]);
         }
         let mut groups = groups.into_iter().collect::<Vec<_>>();
         groups.sort_by_key(|(_, points)| points.iter().min().copied());
-        Ok(groups)
+        groups
     }
-}
-
-fn limit_error(definition: &SchematicDefinition, message: &str) -> SourceBundleError {
-    SourceBundleError::new(
-        SourceBundleErrorKind::ResourceLimit,
-        Some(&definition.source_path),
-        message,
-    )
 }
 
 fn schematic_error(

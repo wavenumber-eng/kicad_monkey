@@ -346,22 +346,6 @@ fn root_family_nested_and_output_limits_fail_closed() {
     let view = PcbView::parse(
         SOURCE,
         PcbLimits {
-            max_pad_children: 2,
-            ..PcbLimits::default()
-        },
-    )
-    .expect("pad child limit remains lazy");
-    assert_eq!(
-        view.pads()
-            .next()
-            .expect("pad")
-            .expect_err("pad child limit")
-            .kind,
-        ErrorKind::ResourceLimit
-    );
-    let view = PcbView::parse(
-        SOURCE,
-        PcbLimits {
             max_model_children: 2,
             ..PcbLimits::default()
         },
@@ -488,6 +472,30 @@ fn absent_routing_and_zone_nets_match_python_net_zero_defaults() {
             .ordinal,
         Some(0)
     );
+}
+
+#[test]
+fn routing_exposes_all_layer_lock_and_mask_margin_spellings() {
+    let source = r#"(kicad_pcb
+  (segment (start 0 0) (end 1 0) (width 0.1) (layers "F.Cu" "B.Cu")
+    (solder_mask_margin 0.05) (locked yes))
+  (arc locked (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layers "F&B.Cu")
+    (solder_mask_margin -0.02)))"#;
+    let view = PcbView::parse(source, PcbLimits::default()).expect("board");
+    let segment = view.segments().next().unwrap().unwrap();
+    assert_eq!(segment.layer, None);
+    assert_eq!(
+        segment.layers.as_deref(),
+        Some(["F.Cu".into(), "B.Cu".into()].as_slice())
+    );
+    assert_eq!(segment.solder_mask_margin, Some(0.05));
+    assert!(segment.locked);
+
+    let arc = view.arcs().next().unwrap().unwrap();
+    assert_eq!(arc.layer, None);
+    assert_eq!(arc.layers.as_deref(), Some(["F&B.Cu".into()].as_slice()));
+    assert_eq!(arc.solder_mask_margin, Some(-0.02));
+    assert!(arc.locked);
 }
 
 #[test]
@@ -1181,4 +1189,40 @@ fn expanded_carrier_and_nested_collection_limits_fail_closed() {
             .kind,
         ErrorKind::ResourceLimit
     );
+}
+
+#[test]
+fn shape_outline_width_follows_pcbnew_load_defaults() {
+    // kicad-cli 10.0.5 `pcb upgrade`: an unfilled shape stored with a width
+    // that is not positive gets 0.1 mm; a filled one keeps it and draws no
+    // outline.
+    for (shape, expected) in [
+        (
+            r#"(gr_line (start 0 0) (end 1 0) (stroke (width 0) (type solid)) (layer "F.SilkS"))"#,
+            0.1,
+        ),
+        (
+            r#"(gr_line (start 0 0) (end 1 0) (stroke (width -0.000001) (type solid)) (layer "F.SilkS"))"#,
+            0.1,
+        ),
+        (
+            r#"(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width -0.000001) (type solid)) (fill solid) (layer "B.SilkS"))"#,
+            0.0,
+        ),
+        (
+            r#"(gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (stroke (width 0) (type solid)) (fill hatch) (layer "F.SilkS"))"#,
+            0.0,
+        ),
+        (
+            r#"(gr_rect (start 0 0) (end 1 1) (stroke (width 0.2) (type solid)) (fill no) (layer "F.SilkS"))"#,
+            0.2,
+        ),
+    ] {
+        let source = format!("(kicad_pcb {shape})");
+        let view = PcbView::parse(&source, PcbLimits::default()).unwrap();
+        let graphic = view.graphics().next().unwrap().unwrap();
+        let layer = graphic.layer.clone().unwrap();
+        let width = graphic.effective_stroke_width_for_layer(&layer);
+        assert!((width - expected).abs() < 1e-12, "{shape}: {width}");
+    }
 }

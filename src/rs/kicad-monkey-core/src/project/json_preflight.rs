@@ -1,125 +1,86 @@
-use super::{PROJECT_MAX_JSON_DEPTH, ProjectError, ProjectLimits, check_count, limit_error};
+use super::{PROJECT_MAX_JSON_DEPTH, ProjectError, limit_error};
 
-/// Count JSON values and container nesting without allocating the generic DOM.
+/// Container nesting and value count of one JSON text.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct JsonShape {
+    pub(crate) depth: usize,
+    pub(crate) nodes: usize,
+}
+
+/// Measure a JSON text without allocating the generic DOM.
 ///
-/// Serde remains the authoritative JSON parser. This pass only recognizes the
-/// token boundaries needed to reject dense or deeply nested input before
-/// `serde_json::Value` can amplify it in memory. Malformed input that cannot be
-/// classified conservatively is left for Serde's structured syntax error.
-pub(super) fn preflight_json_structure(
-    source: &str,
-    limits: ProjectLimits,
-) -> Result<(), ProjectError> {
-    JsonPreflight::new(source.as_bytes(), limits).scan()
-}
-
-struct JsonPreflight<'a> {
-    bytes: &'a [u8],
-    index: usize,
-    nodes: usize,
-    depth: usize,
-    limits: ProjectLimits,
-}
-
-impl<'a> JsonPreflight<'a> {
-    const fn new(bytes: &'a [u8], limits: ProjectLimits) -> Self {
-        Self {
-            bytes,
-            index: 0,
-            nodes: 0,
-            depth: 0,
-            limits,
-        }
-    }
-
-    fn scan(mut self) -> Result<(), ProjectError> {
-        while self.index < self.bytes.len() {
-            self.scan_token()?;
-        }
-        Ok(())
-    }
-
-    fn scan_token(&mut self) -> Result<(), ProjectError> {
-        match self.bytes[self.index] {
-            b'{' | b'[' => self.open_container(),
+/// Containers, scalar values and non-key strings each count as a node. Serde
+/// remains the authoritative parser; malformed input is measured
+/// conservatively and left for Serde's structured syntax error.
+pub(crate) fn json_shape(source: &str) -> JsonShape {
+    let bytes = source.as_bytes();
+    let mut shape = JsonShape::default();
+    let mut depth = 0_usize;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' | b'[' => {
+                shape.nodes += 1;
+                depth += 1;
+                shape.depth = shape.depth.max(depth);
+                index += 1;
+            }
             b'}' | b']' => {
-                self.depth = self.depth.saturating_sub(1);
-                self.index += 1;
-                Ok(())
+                depth = depth.saturating_sub(1);
+                index += 1;
             }
-            b'"' => self.scan_string(),
-            b'-' | b'0'..=b'9' => self.scan_number(),
-            b't' | b'f' | b'n' => self.scan_literal(),
-            _ => {
-                self.index += 1;
-                Ok(())
-            }
-        }
-    }
-
-    fn open_container(&mut self) -> Result<(), ProjectError> {
-        self.bump_node()?;
-        self.depth = self
-            .depth
-            .checked_add(1)
-            .ok_or_else(|| limit_error("project JSON depth overflows"))?;
-        check_count(
-            self.depth,
-            self.limits.max_json_depth.min(PROJECT_MAX_JSON_DEPTH),
-            "project JSON depth",
-        )?;
-        self.index += 1;
-        Ok(())
-    }
-
-    fn scan_string(&mut self) -> Result<(), ProjectError> {
-        self.index += 1;
-        while self.index < self.bytes.len() {
-            match self.bytes[self.index] {
-                b'\\' => self.index = self.index.saturating_add(2),
-                b'"' => {
-                    self.index += 1;
-                    break;
+            b'"' => {
+                index += 1;
+                while index < bytes.len() {
+                    match bytes[index] {
+                        b'\\' => index += 2,
+                        b'"' => {
+                            index += 1;
+                            break;
+                        }
+                        _ => index += 1,
+                    }
                 }
-                _ => self.index += 1,
+                let mut lookahead = index;
+                while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() {
+                    lookahead += 1;
+                }
+                if bytes.get(lookahead) != Some(&b':') {
+                    shape.nodes += 1;
+                }
             }
-        }
-        let mut lookahead = self.index;
-        while lookahead < self.bytes.len() && self.bytes[lookahead].is_ascii_whitespace() {
-            lookahead += 1;
-        }
-        if self.bytes.get(lookahead) == Some(&b':') {
-            Ok(())
-        } else {
-            self.bump_node()
+            b'-' | b'0'..=b'9' => {
+                shape.nodes += 1;
+                index += 1;
+                while index < bytes.len() && !json_scalar_delimiter(bytes[index]) {
+                    index += 1;
+                }
+            }
+            b't' | b'f' | b'n' => {
+                shape.nodes += 1;
+                index += 1;
+                while index < bytes.len() && bytes[index].is_ascii_alphabetic() {
+                    index += 1;
+                }
+            }
+            _ => index += 1,
         }
     }
+    shape
+}
 
-    fn scan_number(&mut self) -> Result<(), ProjectError> {
-        self.bump_node()?;
-        self.index += 1;
-        while self.index < self.bytes.len() && !json_scalar_delimiter(self.bytes[self.index]) {
-            self.index += 1;
-        }
-        Ok(())
+/// Refuse project JSON nested deeper than `PROJECT_MAX_JSON_DEPTH`.
+///
+/// serde_json builds, clones, serializes and drops `Value` recursively, so
+/// deeper input could overflow the stack. This is the only bound on a
+/// project file, and the schematic still loads without the project.
+pub(crate) fn preflight_json_structure(source: &str) -> Result<(), ProjectError> {
+    if json_shape(source).depth > PROJECT_MAX_JSON_DEPTH {
+        return Err(limit_error(
+            "project JSON nesting exceeds the stack-safety bound",
+        ));
     }
-
-    fn scan_literal(&mut self) -> Result<(), ProjectError> {
-        self.bump_node()?;
-        self.index += 1;
-        while self.index < self.bytes.len() && self.bytes[self.index].is_ascii_alphabetic() {
-            self.index += 1;
-        }
-        Ok(())
-    }
-
-    fn bump_node(&mut self) -> Result<(), ProjectError> {
-        self.nodes = self
-            .nodes
-            .checked_add(1)
-            .ok_or_else(|| limit_error("project JSON node count overflows"))?;
-        check_count(self.nodes, self.limits.max_json_nodes, "project JSON nodes")
-    }
+    Ok(())
 }
 
 const fn json_scalar_delimiter(byte: u8) -> bool {

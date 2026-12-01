@@ -5,10 +5,11 @@ Text box element in a symbol.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, get_at, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects, Stroke
 from .kicad_sym_rectangle import SymFill, SymFillType
 
@@ -33,33 +34,46 @@ class SymTextBox:
     fill: SymFill = field(default_factory=SymFill)
     effects: Optional[Effects] = None
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymTextBox':
         """Parse from (text_box "content" (at X Y A) (size W H) ...)."""
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        x, y, angle = get_at(sexp)
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = float(at_elem[3]) if len(at_elem) > 3 else 0.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
 
-        size_elem = find_element(sexp, 'size')
+        size_elem = reader.take_last('size')
         size_x = float(size_elem[1]) if size_elem and len(size_elem) > 1 else 10.0
         size_y = float(size_elem[2]) if size_elem and len(size_elem) > 2 else 5.0
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['text_box', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['text_box', fill_elem]) if fill_elem is not None else SymFill()
 
-        effects_elem = find_element(sexp, 'effects')
-        effects = Effects.from_sexp(sexp) if effects_elem else None
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['text_box', effects_elem]) if effects_elem is not None else None
 
-        uuid = unquote_string(get_value(sexp, 'uuid')) if get_value(sexp, 'uuid') else None
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             text=text,
             at_x=x, at_y=y, at_angle=angle,
             size_x=size_x, size_y=size_y,
             stroke=stroke, fill=fill,
-            effects=effects, uuid=uuid,
+            effects=effects, uuid=uuid or None,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -77,9 +91,10 @@ class SymTextBox:
         if self.effects:
             result.append(self.effects.to_sexp())
 
-        if self.uuid:
-            result.append(['uuid', self.uuid])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', self.uuid or ''])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

@@ -85,9 +85,6 @@ impl<'a, 'b> VariableResolver<'a, 'b> {
     }
 
     pub(super) fn expand(&mut self, value: &str, skip: &str) -> Result<String, SourceBundleError> {
-        if value.len() > self.max_output_bytes {
-            return Err(limit_error("expanded string exceeds its byte limit"));
-        }
         self.work.reserve(value.len())?;
         let mut result = value.to_owned();
         let skip = self.work.fold(skip)?;
@@ -141,14 +138,12 @@ fn lookup<'a>(
 
 struct BoundedText {
     text: String,
-    maximum: usize,
 }
 
 impl BoundedText {
-    fn new(maximum: usize) -> Self {
+    fn new(_maximum: usize) -> Self {
         Self {
             text: String::new(),
-            maximum,
         }
     }
 
@@ -157,14 +152,6 @@ impl BoundedText {
         value: &str,
         work: &mut ExpansionWorkBudget,
     ) -> Result<(), SourceBundleError> {
-        if self
-            .text
-            .len()
-            .checked_add(value.len())
-            .is_none_or(|length| length > self.maximum)
-        {
-            return Err(limit_error("expanded string exceeds its byte limit"));
-        }
         work.reserve(value.len())?;
         self.text.push_str(value);
         Ok(())
@@ -188,30 +175,6 @@ mod tests {
     use super::{ExpansionWorkBudget, VariableResolver};
     use crate::SourceBundleErrorKind;
     use std::collections::{BTreeMap, HashMap};
-
-    #[test]
-    fn recursive_expansion_accepts_exact_output_and_rejects_one_under() {
-        let fields = BTreeMap::from([("GROW".to_owned(), "${GROW}${GROW}".to_owned())]);
-        let project = HashMap::new();
-        let mut exact_work = ExpansionWorkBudget::new(1_000_000);
-        let mut exact =
-            VariableResolver::new(&fields, &project, 7_168, &mut exact_work).expect("resolver");
-        assert_eq!(
-            exact.expand("${GROW}", "Value").expect("exact limit").len(),
-            7_168
-        );
-
-        let mut limited_work = ExpansionWorkBudget::new(1_000_000);
-        let mut limited =
-            VariableResolver::new(&fields, &project, 7_167, &mut limited_work).expect("resolver");
-        assert_eq!(
-            limited
-                .expand("${GROW}", "Value")
-                .expect_err("one under")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
 
     #[test]
     fn aggregate_work_limit_fails_before_recursive_growth_is_retained() {

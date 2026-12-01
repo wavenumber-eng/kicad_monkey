@@ -13,28 +13,12 @@
         },
         "selector": {
             "$ref": "#/$defs/Selector"
-        },
-        "max_source_bytes": {
-            "type": "string"
-        },
-        "max_depth": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-        },
-        "max_selected_forms": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
         }
     },
     "required": [
         "type",
         "version",
-        "selector",
-        "max_source_bytes",
-        "max_depth",
-        "max_selected_forms"
+        "selector"
     ],
     "unevaluatedProperties": {
         "not": {}

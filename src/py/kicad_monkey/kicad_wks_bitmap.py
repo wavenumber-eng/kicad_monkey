@@ -19,19 +19,17 @@ exact emit shape.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import find_element, unquote_string
 from .kicad_wks_primitives import WksPoint, WksCorner, WksRepeat, parse_option
 
 
 @dataclass
 class WksBitmap:
-    """Bitmap image element in a worksheet.
-
-    Bitmaps are embedded as base64-encoded PNG data.
-    """
+    """Bitmap image element in a worksheet."""
     pos: WksPoint = field(default_factory=WksPoint)
     scale: float = 1.0
     name: str = ""
@@ -39,10 +37,9 @@ class WksBitmap:
     option: str = ""
     repeat: WksRepeat = field(default_factory=WksRepeat)
 
-    # Base64-encoded PNG data, preserved as the original chunk list so
-    # round-tripping matches KiCad's FormatStreamData line breaks.
     data_chunks: List[str] = field(default_factory=list)
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @property
@@ -58,24 +55,28 @@ class WksBitmap:
     @classmethod
     def from_sexp(cls, sexp: list) -> 'WksBitmap':
         """Parse from (bitmap ...) element."""
-        pos = cls._parse_pos(sexp)
-        scale = float(get_value(sexp, 'scale', 1.0))
-        name = unquote_string(get_value(sexp, 'name', ''))
-        comment = unquote_string(get_value(sexp, 'comment', ''))
-        option = parse_option(sexp)
-        repeat = WksRepeat.from_sexp(sexp)
+        reader = SexpReader(sexp, start_index=1)
+        pos_elem = reader.take_last('pos')
+        pos = cls._parse_pos(['bitmap', pos_elem] if pos_elem else [])
+        scale = float(reader.take_value('scale', 1.0))
+        name = unquote_string(reader.take_value('name', ''))
+        comment = unquote_string(reader.take_value('comment', ''))
+        opt_elem = reader.take_last('option')
+        option = parse_option(['bitmap', opt_elem] if opt_elem else [])
+        repeat_count = int(reader.take_value('repeat', 1))
+        incr_x = float(reader.take_value('incrx', 0.0))
+        incr_y = float(reader.take_value('incry', 0.0))
+        incr_label = int(reader.take_value('incrlabel', 0))
+        repeat = WksRepeat(count=repeat_count, incr_x=incr_x, incr_y=incr_y, incr_label=incr_label)
 
-        # Parse bitmap data - try 'data' first (KiCad 9.0+), then 'pngdata' (legacy)
         data_chunks: List[str] = []
-        data_elem = find_element(sexp, 'data')
+        data_elem = reader.take_last('data')
         if data_elem:
-            # KiCad 9.0+ format: (data "line1" "line2" ...) — preserve chunks.
             for item in data_elem[1:]:
                 if isinstance(item, str):
                     data_chunks.append(unquote_string(item))
         else:
-            # Legacy format: (pngdata "...")
-            pngdata_elem = find_element(sexp, 'pngdata')
+            pngdata_elem = reader.take_last('pngdata')
             if pngdata_elem and len(pngdata_elem) > 1:
                 data_chunks.append(unquote_string(pngdata_elem[1]))
 
@@ -87,6 +88,7 @@ class WksBitmap:
             option=option,
             repeat=repeat,
             data_chunks=data_chunks,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -136,4 +138,5 @@ class WksBitmap:
                 data_elem.append(QuotedString(chunk))
             result.append(data_elem)
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

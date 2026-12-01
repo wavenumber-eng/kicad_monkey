@@ -1,0 +1,1043 @@
+{
+  "schema": "kicad.plotter_recorder.v1",
+  "canvas": {
+    "type": "A4",
+    "width_nm": 297002200,
+    "height_nm": 210007200,
+    "portrait": false
+  },
+  "ops": [
+    {
+      "kind": "SetPageSettings",
+      "payload": {
+        "type": "A4",
+        "width_nm": 297002200,
+        "height_nm": 210007200,
+        "portrait": false
+      }
+    },
+    {
+      "kind": "SetViewport",
+      "payload": {
+        "offset_x_nm": 0,
+        "offset_y_nm": 0,
+        "ius_per_decimil": 2540.0,
+        "scale": 1.0,
+        "mirror": false
+      }
+    },
+    {
+      "kind": "SetGerberCoordinatesFormat",
+      "payload": {
+        "resolution": 6,
+        "inches": false
+      }
+    },
+    {
+      "kind": "SetSvgCoordinatesFormat",
+      "payload": {
+        "precision": 4
+      }
+    },
+    {
+      "kind": "SetCreator",
+      "payload": {
+        "creator": "PCBNEW"
+      }
+    },
+    {
+      "kind": "SetColorMode",
+      "payload": {
+        "color_mode": true
+      }
+    },
+    {
+      "kind": "SetTextMode",
+      "payload": {
+        "mode": "DEFAULT"
+      }
+    },
+    {
+      "kind": "StartPlot",
+      "payload": {
+        "page_number": "Edge.Cuts"
+      }
+    },
+    {
+      "kind": "SetTitle",
+      "payload": {
+        "title": ""
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#000000FF"
+      }
+    },
+    {
+      "kind": "SetTextMode",
+      "payload": {
+        "mode": "DEFAULT"
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "SetCurrentLineWidth",
+      "payload": {
+        "width_nm": 50000,
+        "data": "present"
+      }
+    },
+    {
+      "kind": "PlotPoly",
+      "payload": {
+        "points": [
+          [
+            197750000,
+            102250000
+          ],
+          [
+            192750000,
+            99750000
+          ],
+          [
+            196000000,
+            94750000
+          ],
+          [
+            203000000,
+            95250000
+          ],
+          [
+            205000000,
+            92250000
+          ],
+          [
+            206750000,
+            98000000
+          ],
+          [
+            200000000,
+            100250000
+          ],
+          [
+            202750000,
+            104250000
+          ],
+          [
+            197000000,
+            104250000
+          ],
+          [
+            197750000,
+            102250000
+          ]
+        ],
+        "fill": "NO_FILL",
+        "width_nm": 50000,
+        "line_chain": {
+          "closed": true,
+          "point_count": 9
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "PlotPoly",
+      "payload": {
+        "points": [
+          [
+            132000000,
+            50000000
+          ],
+          [
+            210000000,
+            50000000
+          ],
+          [
+            210000000,
+            106000000
+          ],
+          [
+            132000000,
+            106000000
+          ],
+          [
+            132000000,
+            50000000
+          ]
+        ],
+        "fill": "NO_FILL",
+        "width_nm": 50000,
+        "line_chain": {
+          "closed": true,
+          "point_count": 4
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "PlotPoly",
+      "payload": {
+        "points": [
+          [
+            137532788,
+            77896102
+          ],
+          [
+            150532788,
+            77896102
+          ],
+          [
+            150532788,
+            98896102
+          ],
+          [
+            137532788,
+            98896102
+          ],
+          [
+            137532788,
+            77896102
+          ]
+        ],
+        "fill": "NO_FILL",
+        "width_nm": 50000,
+        "line_chain": {
+          "closed": true,
+          "point_count": 4
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickCircle",
+      "payload": {
+        "cx": 144090000,
+        "cy": 60529750,
+        "diameter_nm": 15620500,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 157250000,
+        "start_y": 84250000,
+        "end_x": 162000000,
+        "end_y": 84250000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 157250000,
+        "start_y": 86250000,
+        "end_x": 157250000,
+        "end_y": 84250000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 162000000,
+        "start_y": 78750000,
+        "end_x": 175250000,
+        "end_y": 78750000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 162000000,
+        "start_y": 84250000,
+        "end_x": 162000000,
+        "end_y": 78750000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 165000000,
+        "start_y": 65000000,
+        "end_x": 175000000,
+        "end_y": 65000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 165000000,
+        "start_y": 70000000,
+        "end_x": 165000000,
+        "end_y": 65000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 165250000,
+        "start_y": 82000000,
+        "end_x": 165250000,
+        "end_y": 86250000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 165250000,
+        "start_y": 86250000,
+        "end_x": 157250000,
+        "end_y": 86250000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "PlotPoly",
+      "payload": {
+        "points": [
+          [
+            169000000,
+            53000000
+          ],
+          [
+            204000000,
+            53000000
+          ],
+          [
+            204000000,
+            60000000
+          ],
+          [
+            169000000,
+            60000000
+          ],
+          [
+            169000000,
+            53000000
+          ]
+        ],
+        "fill": "NO_FILL",
+        "width_nm": 50000,
+        "line_chain": {
+          "closed": true,
+          "point_count": 4
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 172000000.0,
+        "cy": 95000000.0,
+        "start_angle_deg": -180.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            170000000.0,
+            95000000.0
+          ],
+          "mid": [
+            170585786.0,
+            93585786.0
+          ],
+          "end": [
+            172000000.0,
+            93000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 170000000,
+        "start_y": 99000000,
+        "end_x": 170000000,
+        "end_y": 95000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 171250000,
+        "start_y": 82000000,
+        "end_x": 165250000,
+        "end_y": 82000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 171250000,
+        "start_y": 85750000,
+        "end_x": 171250000,
+        "end_y": 82000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 172000000,
+        "start_y": 93000000,
+        "end_x": 175000000,
+        "end_y": 93000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 172000000.0,
+        "cy": 99000000.0,
+        "start_angle_deg": 90.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            172000000.0,
+            101000000.0
+          ],
+          "mid": [
+            170585786.0,
+            100414214.0
+          ],
+          "end": [
+            170000000.0,
+            99000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 175000000,
+        "start_y": 65000000,
+        "end_x": 175000000,
+        "end_y": 70000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 170000000.0,
+        "cy": 70000000.0,
+        "start_angle_deg": 0.0,
+        "sweep_angle_deg": 180.0,
+        "radius_nm": 5000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            175000000.0,
+            70000000.0
+          ],
+          "mid": [
+            170000000.0,
+            75000000.0
+          ],
+          "end": [
+            165000000.0,
+            70000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 175250000,
+        "start_y": 78750000,
+        "end_x": 175250000,
+        "end_y": 83000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 175250000,
+        "start_y": 83000000,
+        "end_x": 182000000,
+        "end_y": 83000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 177000000,
+        "start_y": 90000000,
+        "end_x": 177000000,
+        "end_y": 91000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 179000000.0,
+        "cy": 90000000.0,
+        "start_angle_deg": -180.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            177000000.0,
+            90000000.0
+          ],
+          "mid": [
+            177585786.0,
+            88585786.0
+          ],
+          "end": [
+            179000000.0,
+            88000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 175000000.0,
+        "cy": 91000000.0,
+        "start_angle_deg": 0.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            177000000.0,
+            91000000.0
+          ],
+          "mid": [
+            176414214.0,
+            92414214.0
+          ],
+          "end": [
+            175000000.0,
+            93000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 179000000,
+        "start_y": 88000000,
+        "end_x": 188000000,
+        "end_y": 88000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 181000000,
+        "start_y": 69000000,
+        "end_x": 187000000,
+        "end_y": 64000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 182000000,
+        "start_y": 83000000,
+        "end_x": 182000000,
+        "end_y": 85750000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 182000000,
+        "start_y": 85750000,
+        "end_x": 171250000,
+        "end_y": 85750000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 182000000,
+        "start_y": 101000000,
+        "end_x": 172000000,
+        "end_y": 101000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 182000000.0,
+        "cy": 99000000.0,
+        "start_angle_deg": 0.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            184000000.0,
+            99000000.0
+          ],
+          "mid": [
+            183414214.0,
+            100414214.0
+          ],
+          "end": [
+            182000000.0,
+            101000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 186000000.0,
+        "cy": 99000000.0,
+        "start_angle_deg": -180.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            184000000.0,
+            99000000.0
+          ],
+          "mid": [
+            184585786.0,
+            97585786.0
+          ],
+          "end": [
+            186000000.0,
+            97000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 186000000,
+        "start_y": 97000000,
+        "end_x": 188000000,
+        "end_y": 97000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 187000000,
+        "start_y": 64000000,
+        "end_x": 192000000,
+        "end_y": 69000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 188000000.0,
+        "cy": 90000000.0,
+        "start_angle_deg": -90.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            188000000.0,
+            88000000.0
+          ],
+          "mid": [
+            189414214.0,
+            88585786.0
+          ],
+          "end": [
+            190000000.0,
+            90000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickArc",
+      "payload": {
+        "cx": 188000000.0,
+        "cy": 95000000.0,
+        "start_angle_deg": 0.0,
+        "sweep_angle_deg": 90.0,
+        "radius_nm": 2000000.0,
+        "width_nm": 50000,
+        "shape": {
+          "start": [
+            190000000.0,
+            95000000.0
+          ],
+          "mid": [
+            189414214.0,
+            96414214.0
+          ],
+          "end": [
+            188000000.0,
+            97000000.0
+          ]
+        }
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "ThickSegment",
+      "payload": {
+        "start_x": 190000000,
+        "start_y": 95000000,
+        "end_x": 190000000,
+        "end_y": 90000000,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "BezierCurve",
+      "payload": {
+        "start_x": 194000000,
+        "start_y": 72000000,
+        "ctrl1_x": 178000000,
+        "ctrl1_y": 80000000,
+        "ctrl2_x": 197000000,
+        "ctrl2_y": 92000000,
+        "end_x": 201000000,
+        "end_y": 85000000,
+        "tolerance_nm": 0,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#D0D2CDFF"
+      }
+    },
+    {
+      "kind": "BezierCurve",
+      "payload": {
+        "start_x": 201000000,
+        "start_y": 85000000,
+        "ctrl1_x": 205000000,
+        "ctrl1_y": 78000000,
+        "ctrl2_x": 194000000,
+        "ctrl2_y": 72000000,
+        "end_x": 194000000,
+        "end_y": 72000000,
+        "tolerance_nm": 0,
+        "width_nm": 50000
+      }
+    },
+    {
+      "kind": "StartBlock",
+      "payload": {}
+    },
+    {
+      "kind": "EndBlock",
+      "payload": {}
+    },
+    {
+      "kind": "StartBlock",
+      "payload": {}
+    },
+    {
+      "kind": "EndBlock",
+      "payload": {}
+    },
+    {
+      "kind": "StartBlock",
+      "payload": {}
+    },
+    {
+      "kind": "EndBlock",
+      "payload": {}
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#FFFFFFFF"
+      }
+    },
+    {
+      "kind": "SetColor",
+      "payload": {
+        "color": "#000000FF"
+      }
+    },
+    {
+      "kind": "EndPlot",
+      "payload": {}
+    }
+  ],
+  "format": "SVG",
+  "output_file": "cutout_test-Edge_Cuts.svg",
+  "plotter_config": {
+    "creator": "PCBNEW",
+    "title": "",
+    "color_mode": true,
+    "negative": false,
+    "header_extra_lines": [],
+    "layers_to_export": [],
+    "pslike": {
+      "text_mode": "STROKE",
+      "scale_adjust_x": 1.0,
+      "scale_adjust_y": 1.0
+    }
+  }
+}

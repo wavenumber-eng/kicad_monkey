@@ -2,10 +2,11 @@
 use super::layer_policy::BoardLayerFlashResolver;
 use super::text::{
     BoardTextHAlign, BoardTextOperation, BoardTextRenderCacheCoordinateSpace, BoardTextVAlign,
+    knockout_margin_nm,
 };
 use super::text_cache::{
-    apply_knockout, attach_authored_cache_mapped, attach_native_cache_mapped,
-    cache_is_valid_without_angle, parse_render_cache,
+    AuthoredRenderCache, KnockoutFrame, apply_knockout, attach_authored_cache_mapped,
+    attach_native_cache_mapped, cache_is_valid_without_angle,
 };
 use super::{
     BoardFootprintBlock, BoardFootprintBlockAttributes, BoardFootprintChildAttributes,
@@ -30,7 +31,7 @@ use crate::plotter_text_cache::{PlotterTextCacheSession, PlotterTextLayout};
 use crate::plotter_types::{
     PlotterFill, PlotterOperation, PlotterRect, PlotterText, PlotterTextHAlign, PlotterTextVAlign,
 };
-use crate::sexpr::{Error, ErrorKind, ErrorPhase, Limits, Position, parse_with_limits};
+use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position};
 use crate::{TextHorizontalAlignment, TextVerticalAlignment};
 use std::ops::Range;
 
@@ -41,6 +42,7 @@ struct FootprintInputs {
     text_boxes: Vec<PcbFootprintTextBox>,
     graphics: Vec<PcbFootprintGraphic>,
     pads: Vec<PcbPad>,
+    text_origins: std::collections::BTreeMap<usize, (&'static str, usize)>,
 }
 
 pub(super) struct FootprintAppendContext<'a, 'source, 'font> {
@@ -56,6 +58,7 @@ pub(super) struct FootprintAppendContext<'a, 'source, 'font> {
 struct FootprintRenderContext<'a, 'font> {
     source: &'a str,
     footprint: &'a PcbFootprint,
+    text_origins: &'a std::collections::BTreeMap<usize, (&'static str, usize)>,
     variables: &'a BoardTextVariables,
     placement: BoardFootprintPlacement,
     net_classes: &'a BoardNetClassAssignments,
@@ -80,8 +83,7 @@ struct ChildDescriptor<'a> {
 }
 
 struct CacheDescriptor<'a> {
-    range: Range<usize>,
-    has_authored_cache: bool,
+    cache_range: Option<&'a Range<usize>>,
     effects: &'a crate::KiCadTextEffects,
     native_context: NativeCacheContext,
     knockout: bool,
@@ -92,12 +94,15 @@ pub(super) fn append_footprint_records(
     budget: &mut BudgetTracker,
     decoded_inputs: &mut (usize, usize),
     records: &mut Vec<BoardPlotRecord>,
+    primary_errors: Option<&mut Vec<Error>>,
 ) -> Result<(), Error> {
     let inputs = decode_inputs(
         context.view,
         context.limits,
         &mut decoded_inputs.0,
         &mut decoded_inputs.1,
+        primary_errors,
+        false,
     )?;
     for input in inputs {
         budget.ensure_capacity(0, 0)?;
@@ -107,7 +112,27 @@ pub(super) fn append_footprint_records(
     Ok(())
 }
 
+pub(super) fn import_text_records(
+    context: FootprintAppendContext<'_, '_, '_>,
+    budget: &mut BudgetTracker,
+    primary_errors: &mut Vec<Error>,
+) -> Result<Vec<BoardFootprintRecord>, Error> {
+    let inputs = decode_inputs(
+        context.view,
+        context.limits,
+        &mut 0,
+        &mut 0,
+        Some(primary_errors),
+        true,
+    )?;
+    inputs
+        .into_iter()
+        .map(|input| footprint_record(&context, input, budget))
+        .collect()
+}
+
 #[allow(
+    clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "bounded family collection is kept explicit"
 )]
@@ -116,6 +141,8 @@ fn decode_inputs(
     limits: BoardPlotLimits,
     decoded_input_points: &mut usize,
     decoded_input_polygons: &mut usize,
+    mut primary_errors: Option<&mut Vec<Error>>,
+    text_only: bool,
 ) -> Result<Vec<FootprintInputs>, Error> {
     let footprints = view
         .footprints()
@@ -130,6 +157,7 @@ fn decode_inputs(
             text_boxes: Vec::new(),
             graphics: Vec::new(),
             pads: Vec::new(),
+            text_origins: std::collections::BTreeMap::new(),
         })
         .collect::<Vec<_>>();
     let mut carriers = inputs.len();
@@ -143,69 +171,161 @@ fn decode_inputs(
     for property in view.footprint_properties() {
         let property = property.map_err(normalize_input_limit_error)?;
         charge_carrier()?;
-        input_mut(&mut inputs, property.footprint_index)?
-            .properties
-            .push(property);
+        let input = input_mut(&mut inputs, property.footprint_index)?;
+        input.text_origins.insert(
+            property.source_range.start,
+            ("property", input.properties.len()),
+        );
+        input.properties.push(property);
     }
     for text in view.footprint_texts() {
         let text = text.map_err(normalize_input_limit_error)?;
         charge_carrier()?;
-        input_mut(&mut inputs, text.footprint_index)?
-            .texts
-            .push(text);
+        let input = input_mut(&mut inputs, text.footprint_index)?;
+        input
+            .text_origins
+            .insert(text.source_range.start, ("fp_text", input.texts.len()));
+        input.texts.push(text);
     }
-    for text_box in view.footprint_text_boxes() {
-        let text_box = text_box.map_err(normalize_input_limit_error)?;
-        charge_carrier()?;
-        *decoded_input_points = decoded_input_points
-            .checked_add(text_box.polygon_points.len())
-            .filter(|count| *count <= limits.max_input_points)
-            .ok_or_else(input_point_limit_error)?;
-        input_mut(&mut inputs, text_box.footprint_index)?
-            .text_boxes
-            .push(text_box);
-    }
-    for graphic in view.footprint_graphics() {
-        let graphic = graphic.map_err(normalize_input_limit_error)?;
-        charge_carrier()?;
-        if graphic.graphic.kind == PcbGraphicKind::Poly {
+    if !text_only {
+        for text_box in view.footprint_text_boxes() {
+            let text_box = text_box.map_err(normalize_input_limit_error)?;
+            charge_carrier()?;
+            *decoded_input_points = decoded_input_points
+                .checked_add(text_box.polygon_points.len())
+                .filter(|count| *count <= limits.max_input_points)
+                .ok_or_else(input_point_limit_error)?;
+            input_mut(&mut inputs, text_box.footprint_index)?
+                .text_boxes
+                .push(text_box);
+        }
+        for graphic in view.footprint_graphics() {
+            let graphic = graphic.map_err(normalize_input_limit_error)?;
+            charge_carrier()?;
+            if graphic.graphic.kind == PcbGraphicKind::Poly {
+                *decoded_input_polygons = decoded_input_polygons
+                    .checked_add(1)
+                    .filter(|count| *count <= limits.max_input_polygons)
+                    .ok_or_else(input_polygon_limit_error)?;
+            }
+            *decoded_input_points = decoded_input_points
+                .checked_add(graphic.graphic.points.len())
+                .filter(|count| *count <= limits.max_input_points)
+                .ok_or_else(input_point_limit_error)?;
+            input_mut(&mut inputs, graphic.footprint_index)?
+                .graphics
+                .push(graphic);
+        }
+        for pad in view.pads() {
+            let pad = pad.map_err(normalize_input_limit_error)?;
+            charge_carrier()?;
+            let pad_polygons = pad
+                .custom_primitives
+                .iter()
+                .filter(|primitive| primitive.kind == "gr_poly")
+                .count();
+            let pad_points = pad
+                .custom_primitives
+                .iter()
+                .try_fold(0usize, |count, primitive| {
+                    count.checked_add(primitive.points.len())
+                })
+                .ok_or_else(input_point_limit_error)?;
             *decoded_input_polygons = decoded_input_polygons
-                .checked_add(1)
+                .checked_add(pad_polygons)
                 .filter(|count| *count <= limits.max_input_polygons)
                 .ok_or_else(input_polygon_limit_error)?;
+            *decoded_input_points = decoded_input_points
+                .checked_add(pad_points)
+                .filter(|count| *count <= limits.max_input_points)
+                .ok_or_else(input_point_limit_error)?;
+            input_mut(&mut inputs, pad.footprint_index)?.pads.push(pad);
         }
-        *decoded_input_points = decoded_input_points
-            .checked_add(graphic.graphic.points.len())
-            .filter(|count| *count <= limits.max_input_points)
-            .ok_or_else(input_point_limit_error)?;
-        input_mut(&mut inputs, graphic.footprint_index)?
-            .graphics
-            .push(graphic);
     }
-    for pad in view.pads() {
-        let pad = pad.map_err(normalize_input_limit_error)?;
-        charge_carrier()?;
-        let pad_polygons = pad
-            .custom_primitives
-            .iter()
-            .filter(|primitive| primitive.kind == "gr_poly")
-            .count();
-        let pad_points = pad
-            .custom_primitives
-            .iter()
-            .try_fold(0usize, |count, primitive| {
-                count.checked_add(primitive.points.len())
-            })
-            .ok_or_else(input_point_limit_error)?;
-        *decoded_input_polygons = decoded_input_polygons
-            .checked_add(pad_polygons)
-            .filter(|count| *count <= limits.max_input_polygons)
-            .ok_or_else(input_polygon_limit_error)?;
-        *decoded_input_points = decoded_input_points
-            .checked_add(pad_points)
-            .filter(|count| *count <= limits.max_input_points)
-            .ok_or_else(input_point_limit_error)?;
-        input_mut(&mut inputs, pad.footprint_index)?.pads.push(pad);
+    for (index, input) in inputs.iter_mut().enumerate() {
+        // Import facts acquire primary history once. Ordinary complete plots
+        // retain their original per-slot acquisition and error ordering.
+        let (values, mut prepared_fields, prepared_version) = if text_only {
+            let batch = view.effective_footprint_primary_batch(index)?;
+            let version = batch.version();
+            let (values, fields) = batch.into_parts();
+            (values, Some(fields.into_iter()), Some(version))
+        } else {
+            (view.effective_footprint_primary_values(index)?, None, None)
+        };
+        input.footprint.reference = values.get("Reference").cloned();
+        input.footprint.value = values.get("Value").cloned();
+        let mut effective = Vec::new();
+        for name in ["Reference", "Value", "Description"] {
+            let field = if let Some(fields) = &mut prepared_fields {
+                fields
+                    .next()
+                    .expect("batch has three ordered primary slots")
+                    .1
+            } else {
+                view.effective_footprint_primary_field(index, name)
+            };
+            match field {
+                Ok(Some(row)) => effective.push(row),
+                Ok(None) => {}
+                Err(error)
+                    if error.phase == ErrorPhase::Build
+                        && error.kind == ErrorKind::UnexpectedToken
+                        && error.position.is_none() =>
+                {
+                    match primary_errors.as_deref_mut() {
+                        Some(errors) => errors.push(error.with_token(name)),
+                        None => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let version = if let Some(version) = prepared_version {
+            version
+        } else {
+            view.metadata()?.version
+        };
+        let mut other = Vec::new();
+        for row in std::mem::take(&mut input.properties) {
+            if crate::footprint_primary_property_name(&row.name, version)?.is_none() {
+                other.push(row);
+            }
+        }
+        input.properties = other;
+        input
+            .texts
+            .retain(|row| !matches!(row.kind.as_str(), "reference" | "value"));
+        for row in effective {
+            if input.text_origins[&row.source_range.start].0 == "fp_text" {
+                if row.graphical {
+                    input.texts.push(PcbFootprintText {
+                        footprint_index: row.footprint_index,
+                        kind: if row.name == "Reference" {
+                            "reference"
+                        } else {
+                            "value"
+                        }
+                        .to_owned(),
+                        text: row.value,
+                        at: row.at,
+                        angle: row.angle,
+                        layer: row.layer,
+                        knockout: row.knockout,
+                        hidden: row.hidden,
+                        unlocked: row.unlocked,
+                        uuid: row.uuid,
+                        effects: row.effects,
+                        render_cache_range: row.render_cache_range,
+                        source_range: row.source_range,
+                    });
+                }
+            } else {
+                input.properties.push(row);
+            }
+        }
+        input.properties.sort_by_key(|row| row.source_range.start);
+        input.texts.sort_by_key(|row| row.source_range.start);
     }
     Ok(inputs)
 }
@@ -233,6 +353,7 @@ fn footprint_record(
         text_boxes,
         graphics,
         pads,
+        text_origins,
     } = input;
     let x = footprint.at_x.unwrap_or(0.0);
     let y = footprint.at_y.unwrap_or(0.0);
@@ -246,12 +367,21 @@ fn footprint_record(
     let variables = BoardTextVariables::from_entries(
         properties
             .iter()
-            .map(|property| (&property.name, &property.value)),
+            .filter(|property| !matches!(property.name.as_str(), "Reference" | "Value"))
+            .map(|property| (property.name.as_str(), property.value.as_str()))
+            .chain(
+                footprint
+                    .reference
+                    .as_deref()
+                    .map(|value| ("Reference", value)),
+            )
+            .chain(footprint.value.as_deref().map(|value| ("Value", value))),
     );
     let mut operations = Vec::new();
     let context = FootprintRenderContext {
         source: outer.source,
         footprint: &footprint,
+        text_origins: &text_origins,
         variables: &variables,
         placement,
         net_classes: outer.net_classes,
@@ -286,21 +416,31 @@ fn append_properties(
     operations: &mut Vec<BoardFootprintOperation>,
     budget: &mut BudgetTracker,
 ) -> Result<(), Error> {
-    let reference = properties
-        .iter()
-        .position(|property| property.name == "Reference");
-    let value = properties
-        .iter()
-        .position(|property| property.name == "Value");
+    let reference = properties.iter().position(|row| row.name == "Reference");
+    let value = properties.iter().position(|row| row.name == "Value");
     let ordered = reference.into_iter().chain(value).chain(
         properties
             .iter()
             .enumerate()
-            .filter(|(_, property)| !matches!(property.name.as_str(), "Reference" | "Value"))
+            .filter(|(_, row)| !matches!(row.name.as_str(), "Reference" | "Value"))
             .map(|(index, _)| index),
     );
     for (object_index, property_index) in ordered.enumerate() {
         let property = &properties[property_index];
+        let &(family, _) = context
+            .text_origins
+            .get(&property.source_range.start)
+            .expect("decoded effective fields retain their original declaration range");
+        let legacy_kind = match property.name.as_str() {
+            "Reference" => "reference",
+            "Value" => "value",
+            _ => "",
+        };
+        let object_id = if family == "fp_text" {
+            format!("{legacy_kind}:{object_index}")
+        } else {
+            property.name.clone()
+        };
         if property.hidden || property.value.is_empty() || !property.graphical {
             continue;
         }
@@ -327,8 +467,7 @@ fn append_properties(
         attach_footprint_cache(
             context,
             CacheDescriptor {
-                range: property.source_range.clone(),
-                has_authored_cache: property.render_cache_range.is_some(),
+                cache_range: property.render_cache_range.as_ref(),
                 effects: &property.effects,
                 native_context: NativeCacheContext::Simple {
                     unlocked: property.unlocked,
@@ -342,15 +481,15 @@ fn append_properties(
             context,
             ChildDescriptor {
                 source_uuid: property.uuid.as_deref(),
-                data_ref: "property",
+                data_ref: family,
                 primitive: "footprint-text",
-                object_id: &property.name,
+                object_id: &object_id,
                 index: object_index,
                 sub_index: None,
                 layer: &property.layer,
                 text_role: Some(text_role(&property.name, Some(&property.name))),
-                property_name: Some(property.name.clone()),
-                fp_text_type: None,
+                property_name: (family == "property").then(|| property.name.clone()),
+                fp_text_type: (family == "fp_text").then(|| legacy_kind.to_owned()),
                 graphic_kind: None,
             },
             operation,
@@ -367,7 +506,11 @@ fn append_texts(
     operations: &mut Vec<BoardFootprintOperation>,
     budget: &mut BudgetTracker,
 ) -> Result<(), Error> {
-    for (index, text) in texts.iter().enumerate() {
+    for text in texts {
+        let &(_, index) = context
+            .text_origins
+            .get(&text.source_range.start)
+            .expect("decoded texts retain their original declaration range");
         if text.hidden {
             continue;
         }
@@ -386,7 +529,7 @@ fn append_texts(
         };
         let resolved = context
             .variables
-            .substitute_bounded(raw, budget.remaining_text_bytes()?)?;
+            .substitute_footprint_bounded(raw, budget.remaining_text_bytes()?)?;
         if resolved.is_empty() {
             continue;
         }
@@ -407,8 +550,7 @@ fn append_texts(
         attach_footprint_cache(
             context,
             CacheDescriptor {
-                range: text.source_range.clone(),
-                has_authored_cache: text.render_cache_range.is_some(),
+                cache_range: text.render_cache_range.as_ref(),
                 effects: &text.effects,
                 native_context: NativeCacheContext::Simple {
                     unlocked: text.unlocked,
@@ -574,8 +716,7 @@ fn text_box_operations(
     attach_footprint_cache(
         context,
         CacheDescriptor {
-            range: text_box.source_range.clone(),
-            has_authored_cache: text_box.render_cache_range.is_some(),
+            cache_range: text_box.render_cache_range.as_ref(),
             effects: &effects,
             native_context: NativeCacheContext::TextBox,
             knockout: text_box.knockout.unwrap_or(false),
@@ -773,10 +914,18 @@ fn pad_block_layers(
     pad: &PcbPad,
     hole: bool,
 ) -> Option<(Vec<String>, Vec<String>)> {
+    resolved_pad_block_layers(context.layer_flash_resolver, pad, hole)
+}
+
+pub(super) fn resolved_pad_block_layers(
+    resolver: &BoardLayerFlashResolver,
+    pad: &PcbPad,
+    hole: bool,
+) -> Option<(Vec<String>, Vec<String>)> {
     let layers = match (hole, pad.kind.as_str()) {
         (true, "np_thru_hole") => Vec::new(),
-        (true, _) => context.layer_flash_resolver.pad_drill_layers(pad),
-        (false, _) => context.layer_flash_resolver.pad_item_layers(pad),
+        (true, _) => resolver.pad_drill_layers(pad),
+        (false, _) => resolver.pad_item_layers(pad),
     };
     let legacy_unlayered_flash = pad.layers.is_empty() && pad.remove_unused_layers != Some(true);
     if !hole && layers.is_empty() && !legacy_unlayered_flash {
@@ -934,6 +1083,10 @@ fn board_text_operation(value: PlotterText) -> BoardTextOperation {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "footprint text cache attachment handles stroke and outline branches explicitly"
+)]
 fn attach_footprint_cache(
     context: &FootprintRenderContext<'_, '_>,
     descriptor: CacheDescriptor<'_>,
@@ -941,20 +1094,41 @@ fn attach_footprint_cache(
     budget: &BudgetTracker,
 ) -> Result<(), Error> {
     let CacheDescriptor {
-        range,
-        has_authored_cache,
+        cache_range,
         effects,
         native_context,
         knockout,
     } = descriptor;
-    let cache = if has_authored_cache {
-        let form = parse_selected(context.source, range, context.limits)?;
-        parse_render_cache(
-            &form,
-            context.limits.max_input_points,
-            context.limits.max_cache_polygons,
-            context.limits.max_cache_contours,
-        )?
+    let cache = if let Some(range) = cache_range {
+        let bytes = context
+            .source
+            .as_bytes()
+            .get(range.clone())
+            .ok_or_else(|| {
+                Error::at(
+                    ErrorPhase::Tree,
+                    ErrorKind::InvalidBuildValue,
+                    "footprint render-cache range is outside its source",
+                    Position::START,
+                )
+            })?;
+        match crate::read_text_render_cache_a0(bytes) {
+            Ok(cache) => Some(AuthoredRenderCache::from_typed(cache)),
+            Err(error) if error.kind != crate::TextRenderCacheErrorKind::ResourceLimit => {
+                // A malformed optional cache is not absence or permission to
+                // regenerate it. Keep the authored operation with no cache;
+                // source-model readers retain the original range for diagnosis.
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(Error::at(
+                    ErrorPhase::Tree,
+                    ErrorKind::ResourceLimit,
+                    error.message,
+                    Position::START,
+                ));
+            }
+        }
     } else {
         None
     };
@@ -1006,10 +1180,29 @@ fn attach_footprint_cache(
         )?;
     }
     if knockout {
-        let margin = (effects.font.thickness.unwrap_or(0.0) / 2.0).max(effects.font.size_y / 9.0);
+        // The cache is footprint-local, so the box's frame is too: the local
+        // text position, and the draw rotation (pcbnew/pcb_text.cpp:219-238,
+        // keep-upright unless unlocked) less the footprint's.
+        let angle_deg = match native_context {
+            NativeCacheContext::Simple { unlocked } => {
+                let draw = if unlocked {
+                    operation.orient_deg
+                } else {
+                    crate::keep_upright_draw_angle(operation.orient_deg)
+                };
+                draw - context.placement.angle_deg
+            }
+            NativeCacheContext::TextBox => operation.orient_deg,
+        };
+        let frame = KnockoutFrame {
+            origin: [operation.x, operation.y],
+            angle_deg,
+        };
+        let font = &effects.font;
         apply_knockout(
             operation,
-            mm_to_nm(margin)?,
+            frame,
+            knockout_margin_nm(font.size_x, font.size_y, font.thickness, font.bold)?,
             budget.remaining_points()?,
             context.limits.max_cache_contours,
         )?;
@@ -1046,7 +1239,7 @@ fn footprint_native_layout<'a>(
                     if unlocked {
                         operation.orient_deg
                     } else {
-                        keep_upright_angle(operation.orient_deg)
+                        crate::keep_upright_draw_angle(operation.orient_deg)
                     },
                     h,
                     v,
@@ -1101,41 +1294,6 @@ fn native_effect_alignments(
                 PlotterTextVAlign::Bottom => BoardTextVAlign::Bottom,
             })
         }),
-    )
-}
-
-fn keep_upright_angle(angle: f64) -> f64 {
-    let mut angle = angle.rem_euclid(360.0);
-    while angle > 90.0 {
-        angle -= 180.0;
-    }
-    while angle <= -90.0 {
-        angle += 180.0;
-    }
-    angle
-}
-
-fn parse_selected(
-    source: &str,
-    range: Range<usize>,
-    limits: BoardPlotLimits,
-) -> Result<crate::sexpr::Sexp, Error> {
-    let selected = source.get(range).ok_or_else(|| {
-        Error::at(
-            ErrorPhase::Tree,
-            ErrorKind::InvalidSpan,
-            "Footprint child span is outside source",
-            Position::START,
-        )
-    })?;
-    parse_with_limits(
-        selected,
-        Limits {
-            max_source_bytes: selected.len(),
-            max_depth: limits.max_depth,
-            max_nodes: limits.max_parse_nodes,
-            max_decoded_string_bytes: selected.len(),
-        },
     )
 }
 
@@ -1439,5 +1597,80 @@ fn finite(value: f64, field: &'static str) -> Result<f64, Error> {
             field,
             Position::START,
         ))
+    }
+}
+
+#[cfg(test)]
+mod cache_recovery_tests {
+    use super::*;
+    use crate::{
+        BoardPlotLimits, BoardPlotRecord, PLOTTER_TEXT_MAX_ERROR, PlotterTextCacheResources,
+        board_plot_document, board_plot_document_with_text_cache_sidecar,
+    };
+
+    #[test]
+    fn malformed_optional_cache_keeps_authored_operation_and_good_peer() {
+        let source = r#"(kicad_pcb (version 20260101) (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+          (footprint "cache" (layer "F.Cu") (at 0 0)
+            (fp_text user "X" (at 0 0) (layer "F.Cu")
+              (effects (font (face "NoInstalledFont") (size 1 1))) (render_cache "X" bad))
+            (fp_text user "Y" (at 2 0) (layer "F.Cu")
+              (effects (font (face "NoInstalledFont") (size 1 1)))
+              (render_cache "Y" 0 (polygon (pts (xy 2 0) (xy 3 0) (xy 2 1)))))))"#;
+        for source in [
+            source.to_owned(),
+            source.replace("(render_cache \"X\" bad)", "(render_cache \"X\")"),
+            source.replace("(render_cache \"X\" bad)", "(render_cache \"X\" 0 (junk))"),
+        ] {
+            // An empty, valid sidecar fails if any font generation is attempted.
+            // A malformed PRESENT cache must not become such an opportunity.
+            let resources = PlotterTextCacheResources {
+                fonts: &[],
+                max_error: PLOTTER_TEXT_MAX_ERROR,
+            };
+            board_plot_document_with_text_cache_sidecar(
+                &source,
+                BoardPlotLimits::default(),
+                &Default::default(),
+                &Default::default(),
+                Some(&resources),
+            )
+            .unwrap();
+            let absent = source
+                .replace("(render_cache \"X\" bad)", "")
+                .replace("(render_cache \"X\")", "")
+                .replace("(render_cache \"X\" 0 (junk))", "");
+            assert!(
+                board_plot_document_with_text_cache_sidecar(
+                    &absent,
+                    BoardPlotLimits::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    Some(&resources)
+                )
+                .is_err()
+            );
+            let document = board_plot_document(&source, BoardPlotLimits::default()).unwrap();
+            let footprint = document
+                .records
+                .iter()
+                .find_map(|record| match record {
+                    BoardPlotRecord::Footprint(footprint) => Some(footprint),
+                    _ => None,
+                })
+                .unwrap();
+            let texts = footprint
+                .operations
+                .iter()
+                .filter_map(|operation| match operation {
+                    BoardFootprintOperation::Text { operation, .. } => Some(operation),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(texts.len(), 2);
+            assert_eq!(texts[0].text, "X");
+            assert!(texts[0].render_cache.is_none());
+            assert_eq!(texts[1].render_cache.as_ref().unwrap().text, "Y");
+        }
     }
 }

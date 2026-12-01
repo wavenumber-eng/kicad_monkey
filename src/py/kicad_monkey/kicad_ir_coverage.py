@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import tempfile
 from collections import Counter
 from datetime import datetime, timezone
@@ -12,24 +11,13 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .kicad_plotter_ir import KICAD_PLOTTER_IR_ACCEPTED_SCHEMAS, KiCadPlotterOpKind
-from .kicad_recorder_loader import load_recorder_file
+from .kicad_recorder_loader import RECORDER_NON_DRAWING_KINDS, load_recorder_file
 from .testing.corpus import get_kicad_corpus_root
 
 
 SCHEMA = "kicad_monkey.ir_coverage_report.v1"
 
-RECORDER_STATE_KINDS = {
-    "SetColor",
-    "SetCurrentLineWidth",
-    "SetDash",
-    "SetViewport",
-    "SetPageSettings",
-    "StartPlot",
-    "EndPlot",
-    "StartBlock",
-    "EndBlock",
-    "PenTo",
-}
+RECORDER_STATE_KINDS = set(RECORDER_NON_DRAWING_KINDS)
 
 SCHEMATIC_GEOMETRY_KINDS = {
     "ArcCenterAngle",
@@ -530,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         "--kicad-root",
         type=Path,
         default=None,
-        help="Path to the KiCad corpus root. Defaults to resolved KM_CORPUS.",
+        help="Path to the KiCad corpus root. Defaults to WN_TEST_CORPUS/kicad.",
     )
     parser.add_argument(
         "--status",
@@ -553,8 +541,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     kicad_root = args.kicad_root or get_kicad_corpus_root()
     generated_root = args.generated_root
-    if generated_root is None and os.environ.get("KM_CORPUS_OUTPUT_ROOT"):
-        generated_root = Path(os.environ["KM_CORPUS_OUTPUT_ROOT"])
 
     statuses = args.status if args.status is not None else ["active", "reference_only"]
     report = build_ir_coverage_report(

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from ._api_markers import public_api
 
@@ -19,6 +19,17 @@ if TYPE_CHECKING:
     from .kicad_pcb import KiCadPcb
     from .kicad_project_libraries import KiCadLibraryTable
     from .kicad_schematic import KiCadSchematic
+
+
+# The root sheet's name when nothing names it: KiCad's untranslated
+# ``_( "Root" )`` (eeschema/eeschema_helpers.cpp:194), as kicad-cli prints it.
+ROOT_SHEET_DEFAULT_NAME = "Root"
+
+
+def _normalized_sheet_file(path: str) -> str:
+    """A top-level sheet file as KiCad compares it: ``/``-separated, no ``./``."""
+    parts = str(path).replace("\\", "/").split("/")
+    return "/".join(part for part in parts if part not in ("", "."))
 
 
 @dataclass
@@ -396,6 +407,97 @@ class KiCadProject:
     def get_text_variable(self, name: str, default: str = "") -> str:
         """Return a project text variable value."""
         return self.text_variables.get(str(name), default)
+
+    @public_api
+    def top_level_sheets(self) -> list[tuple[str, str]]:
+        """``schematic.top_level_sheets``: each entry's ``(filename, name)``.
+
+        A field that is not a string reads as empty. Twin of the Rust
+        ``ProjectView::top_level_sheets``.
+        """
+        entries = self.get_path("schematic.top_level_sheets", None)
+        if not isinstance(entries, list):
+            return []
+        return [
+            (
+                entry.get("filename") if isinstance(entry.get("filename"), str) else "",
+                entry.get("name") if isinstance(entry.get("name"), str) else "",
+            )
+            for entry in entries
+            if isinstance(entry, dict)
+        ]
+
+    @public_api
+    def root_sheet_name(
+        self,
+        root_schematic_file: str,
+        *,
+        project_name: str | None = None,
+        file_exists: Callable[[str], bool] | None = None,
+    ) -> str:
+        """The name KiCad 10.0.8 gives the root sheet, as ``${SHEETNAME}`` shows it.
+
+        ``root_schematic_file`` is the loaded root schematic, ``/``-separated
+        and relative to the project directory. ``project_name`` defaults to
+        the project file's stem; ``file_exists`` takes a project-relative
+        file and defaults to a check beside the project file.
+
+        ``PROJECT_FILE::LoadFromFile`` (common/project/project_file.cpp:692-755)
+        gives a project without top-level sheets one entry named for the
+        project, ``<project_name>.kicad_sch``, and points an entry whose file
+        is missing at that file. ``EESCHEMA_HELPERS::LoadSchematic``
+        (eeschema/eeschema_helpers.cpp:140-196) then takes the name of the
+        entry for the loaded file. With one entry, an empty name or no
+        matching entry gives "Root"; with several, the entry's name is kept as
+        it is. Twin of the Rust ``ProjectView::root_sheet_name``.
+        """
+        if project_name is None:
+            project_name = self.project_path.stem if self.project_path is not None else ""
+        directory = self.project_path.parent if self.project_path is not None else None
+
+        def exists(name: str) -> bool:
+            if file_exists is not None:
+                return file_exists(name)
+            return directory is not None and (directory / name).is_file()
+
+        project_file = f"{project_name}.kicad_sch"
+        sheets = self.top_level_sheets() or [(project_file, project_name)]
+        sheets = [
+            (project_file, project_name)
+            if not exists(_normalized_sheet_file(filename)) and exists(project_file)
+            else (filename, name)
+            for filename, name in sheets
+        ]
+        root = _normalized_sheet_file(root_schematic_file)
+        named = next(
+            (name for filename, name in sheets if _normalized_sheet_file(filename) == root),
+            None,
+        )
+        if named is not None and (len(sheets) > 1 or named):
+            return named
+        return ROOT_SHEET_DEFAULT_NAME
+
+    @public_api
+    def exact_source_text_variables(self) -> tuple[tuple[str, str], ...]:
+        """Read exact supported string variables from the acquired raw snapshot.
+
+        This opt-in view never uses the legacy coerced typed dictionary and
+        never discovers files. Missing variables are empty; present malformed
+        names, values or containers refuse instead of becoming empty strings.
+        """
+        if "text_variables" not in self.raw:
+            return ()
+        variables = self.raw["text_variables"]
+        if not isinstance(variables, dict):
+            raise TypeError("Source text_variables must be an object")
+        result = []
+        for name, value in variables.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("Source text variable names must be nonempty strings")
+            if not isinstance(value, str):
+                raise TypeError("Source text variable values must be strings")
+            result.append((name, value))
+        return tuple(result)
 
     def set_text_variable(self, name: str, value: str) -> None:
         """Set a project text variable in both typed state and raw JSON."""

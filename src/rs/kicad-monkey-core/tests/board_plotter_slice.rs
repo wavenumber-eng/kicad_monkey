@@ -57,6 +57,65 @@ const LINE_BOARD: &str = r#"(kicad_pcb
 )"#;
 
 #[test]
+fn footprint_whole_aliases_resolve_plot_and_cache_without_rewriting_source() {
+    for (alias, expected) in [
+        ("%R", "U2"),
+        ("%V", "V2"),
+        ("${REFERENCE}", "U2"),
+        ("${VALUE}", "V2"),
+    ] {
+        let footprint = format!(
+            r#"(footprint "alias" (layer "F.Cu") (at 10 10)
+          (uuid "11111111-1111-4111-8111-111111111111")
+          (property "Reference" "U2") (property "Value" "V2")
+          (fp_text user "{alias}" (at 0 0) (layer "F.SilkS")
+            (uuid "22222222-2222-4222-8222-222222222222")
+            (effects (font (face "NoInstalledFont") (size 1 1)))
+            (render_cache "{expected}" 0 (polygon (pts (xy 10 10) (xy 11 10) (xy 11 11))))))"#
+        );
+        let source = format!(
+            r#"(kicad_pcb (version 20240108) (generator pcbnew)
+          (general (thickness 1.6)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user)) {footprint})"#
+        );
+        let view = kicad_monkey_core::PcbView::parse(&source, PcbLimits::default()).unwrap();
+        assert_eq!(view.footprint_texts().next().unwrap().unwrap().text, alias);
+        let document = board_plot_document(&source, BoardPlotLimits::default()).unwrap();
+        let record = document
+            .records
+            .iter()
+            .find_map(|r| match r {
+                BoardPlotRecord::Footprint(f) => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let operation = record
+            .operations
+            .iter()
+            .find_map(|r| match r {
+                BoardFootprintOperation::Text {
+                    operation,
+                    metadata,
+                } if metadata.data_ref == "fp_text" => Some(operation),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(operation.text, expected);
+        assert_eq!(operation.render_cache.as_ref().unwrap().text, expected);
+        let standalone = kicad_monkey_core::footprint_plot_document(
+            &footprint,
+            kicad_monkey_core::FootprintPlotLimits::default(),
+        )
+        .unwrap();
+        assert!(
+            standalone
+                .operations
+                .iter()
+                .any(|op| matches!(op, PlotterOperation::Text(t) if t.text == expected))
+        );
+    }
+}
+
+#[test]
 fn profiled_board_facts_preserve_the_normal_document() {
     let classes = BoardNetClassAssignments::default();
     let variables = BoardTextVariables::default();
@@ -142,33 +201,20 @@ fn board_plotter_reads_metadata_and_solid_lines_with_record_level_layers() {
 }
 
 #[test]
-fn board_source_bytes_and_depth_are_inclusive_boundaries() {
+fn board_source_bytes_are_an_inclusive_boundary_and_depth_has_none() {
     let exact = BoardPlotLimits {
         max_source_bytes: LINE_BOARD.len(),
-        // The deepest authored carriers are `(width ...)` and `(type ...)`
-        // at zero-based nesting depth three.
-        max_depth: 3,
+        // Nesting has no ceiling: the tree parser is iterative.
+        max_depth: 0,
         ..BoardPlotLimits::default()
     };
-    board_plot_document(LINE_BOARD, exact).expect("exact source and depth ceilings");
-
-    for limits in [
-        BoardPlotLimits {
-            max_source_bytes: LINE_BOARD.len() - 1,
-            ..exact
-        },
-        BoardPlotLimits {
-            max_depth: 2,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            board_plot_document(LINE_BOARD, limits)
-                .expect_err("one-under producer input ceiling")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
+    board_plot_document(LINE_BOARD, exact).expect("exact source ceiling, no depth ceiling");
+    // The board source byte ceiling went with the shared scanner's (#612).
+    let one_under = BoardPlotLimits {
+        max_source_bytes: LINE_BOARD.len() - 1,
+        ..exact
+    };
+    board_plot_document(LINE_BOARD, one_under).expect("no source byte ceiling");
 }
 
 #[test]
@@ -478,7 +524,7 @@ fn tracks_and_vias_follow_graphics_in_python_family_order() {
     clippy::cognitive_complexity,
     reason = "single parity assertion test intentionally verifies both segment states"
 )]
-fn segment_records_pin_bare_locked_flags_and_verbatim_widths() {
+fn segment_records_honor_bare_and_child_locks_and_verbatim_widths() {
     let source = r#"(kicad_pcb
       (net 0 "")
       (net 7 "GND")
@@ -504,15 +550,18 @@ fn segment_records_pin_bare_locked_flags_and_verbatim_widths() {
     assert_eq!(line.layer, None, "track operations are layerless");
     assert!(line.layers.is_empty());
 
-    let bare = segment(&document.records[1]);
+    let child_locked = segment(&document.records[1]);
     assert!(
-        !bare.locked,
-        "the (locked yes) child form is not the bare flag Python honors"
+        child_locked.locked,
+        "the (locked yes) child form is honored"
     );
-    assert_eq!(bare.layer, "", "missing layers default to the empty string");
-    assert_eq!(bare.net_id, Some(0));
-    assert_eq!(bare.net_name, None, "empty net names are omitted");
-    let PlotterOperation::ThickSegment(line) = &bare.operations[0] else {
+    assert_eq!(
+        child_locked.layer, "",
+        "missing layers default to the empty string"
+    );
+    assert_eq!(child_locked.net_id, Some(0));
+    assert_eq!(child_locked.net_name, None, "empty net names are omitted");
+    let PlotterOperation::ThickSegment(line) = &child_locked.operations[0] else {
         panic!("expected thick segment");
     };
     assert_eq!(line.width_nm, 0, "missing widths stay zero");
@@ -785,13 +834,17 @@ fn pth_policy_uses_exact_pad_layers_and_geometric_connectivity() {
                 )),
         _ => false,
     }));
+    // The pad's hole touches the via's always-flashed outer lands, so the
+    // two connect and the pad flashes on every layer the via spans
+    // (pcbnew's IsConnectedOnLayer).
     assert!(document.records.iter().any(|record| match record {
         BoardPlotRecord::Footprint(target) =>
             target.library_link == "Test:LayerTarget"
                 && target.operations.iter().any(|operation| matches!(
                     operation,
                     BoardFootprintOperation::StartBlock(block)
-                        if block.data_ref == "pad" && block.layers == ["F.Cu", "B.Cu"]
+                        if block.data_ref == "pad"
+                            && block.layers == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
                 ))
                 && !target.operations.iter().any(|operation| matches!(
                     operation,
@@ -800,6 +853,67 @@ fn pth_policy_uses_exact_pad_layers_and_geometric_connectivity() {
                 )),
         _ => false,
     }));
+}
+
+#[test]
+fn overlapping_same_net_vias_connect_as_items_and_flash_every_layer_the_other_spans() {
+    // speedy_processing_module's pairs: 0.8 mm vias 0.762 mm apart whose
+    // always-flashed outer lands overlap. kicad-cli flashes both on every
+    // inner layer. A pair whose lands are removed everywhere touches only by
+    // its holes, which do not meet, so it stays unflashed; a blind via
+    // flashes only the layers both span.
+    let source = r#"(kicad_pcb
+      (version 20250830)
+      (generator pcbnew)
+      (layers
+        (0 "F.Cu" signal)
+        (2 "In1.Cu" power)
+        (4 "In2.Cu" power)
+        (31 "B.Cu" signal))
+      (net 1 "N")
+      (net 2 "M")
+      (via (at 1 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers yes) (net 1) (uuid "pair-a"))
+      (via (at 1.762 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers yes) (net 1) (uuid "pair-b"))
+      (via (at 5 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers no) (net 1) (uuid "holes-a"))
+      (via (at 5.762 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers no) (net 1) (uuid "holes-b"))
+      (via (at 10 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers yes) (net 1) (uuid "through"))
+      (via blind (at 10.762 1) (size 0.8) (drill 0.4) (layers "F.Cu" "In1.Cu")
+        (remove_unused_layers yes) (keep_end_layers yes) (net 1) (uuid "blind"))
+      (via (at 15 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers yes) (net 1) (uuid "net-n"))
+      (via (at 15.762 1) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu")
+        (remove_unused_layers yes) (keep_end_layers yes) (net 2) (uuid "net-m")))"#;
+    let document = board_plot_document(source, BoardPlotLimits::default()).expect("via pairs");
+    let flashed = |uuid: &str| {
+        document
+            .records
+            .iter()
+            .find_map(|record| match record {
+                BoardPlotRecord::Via(via) if via.uuid == uuid => Some(
+                    via.operations
+                        .iter()
+                        .filter(|operation| operation.kind == BoardViaOperationKind::Aperture)
+                        .flat_map(|operation| operation.layers.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .expect("via record")
+    };
+    let all = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"];
+    assert_eq!(flashed("pair-a"), all);
+    assert_eq!(flashed("pair-b"), all);
+    assert!(flashed("holes-a").is_empty());
+    assert!(flashed("holes-b").is_empty());
+    assert_eq!(flashed("through"), ["F.Cu", "In1.Cu", "B.Cu"]);
+    assert_eq!(flashed("blind"), ["F.Cu", "In1.Cu"]);
+    assert_eq!(flashed("net-n"), ["F.Cu", "B.Cu"]);
+    assert_eq!(flashed("net-m"), ["F.Cu", "B.Cu"]);
 }
 
 #[test]
@@ -1308,10 +1422,6 @@ fn board_text_expansion_and_cache_structure_observe_independent_limits() {
         },
         BoardPlotLimits {
             max_cache_contours: 0,
-            ..BoardPlotLimits::default()
-        },
-        BoardPlotLimits {
-            max_parse_nodes: 1,
             ..BoardPlotLimits::default()
         },
     ] {

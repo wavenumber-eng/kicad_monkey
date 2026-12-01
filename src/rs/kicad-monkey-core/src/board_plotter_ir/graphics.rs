@@ -13,7 +13,8 @@ use crate::plotter_types::{
     ArcThreePoint, BezierCurve, PlotterCircle, PlotterFill, PlotterOperation, PlotterPoly,
     PlotterRect,
 };
-use crate::sexpr::{Error, Limits, Position, parse_with_limits};
+use crate::sexpr::parse as parse_form;
+use crate::sexpr::{Error, Position};
 
 /// Python `EDGE_CUTS_LAYER` default carried by gr_line/arc/circle/rect/poly.
 const DEFAULT_GRAPHIC_LAYER: &str = "Edge.Cuts";
@@ -123,20 +124,12 @@ struct BoardStroke {
 fn resolve_stroke(
     source: &str,
     graphic: &PcbGraphic,
-    limits: BoardPlotLimits,
+    _limits: BoardPlotLimits,
 ) -> Result<BoardStroke, Error> {
     let text = source
         .get(graphic.source_range.clone())
         .ok_or_else(|| model_error("Board graphic span is out of range", Position::START))?;
-    let form = parse_with_limits(
-        text,
-        Limits {
-            max_source_bytes: text.len(),
-            max_depth: limits.max_depth,
-            max_nodes: limits.max_parse_nodes,
-            max_decoded_string_bytes: limits.max_source_bytes,
-        },
-    )?;
+    let form = parse_form(text)?;
     let (width_mm, style_name) = if let Some(stroke) = child(&form, "stroke") {
         let width = match child(stroke, "width") {
             Some(value) => numeric_at(value, 1, Position::START)?,

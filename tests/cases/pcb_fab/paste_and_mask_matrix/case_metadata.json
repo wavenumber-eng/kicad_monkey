@@ -1,0 +1,76 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "paste_and_mask_matrix",
+  "origin": "authored_synthetic_project",
+  "root_project": "paste_and_mask_matrix.kicad_pro",
+  "purpose": "Top and bottom solder-mask and solder-paste margins, ratios, roundrect pads, and mask-only fiducials.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "paste_margin",
+    "paste_ratio",
+    "mask_margin",
+    "mask_only_fiducial"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "F.Mask",
+    "B.Mask",
+    "F.Paste",
+    "B.Paste",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/paste_and_mask_matrix.kicad_pcb",
+      "sha256": "222b8fd8571362e266556bef70cf5326af870b7cb180950d6c70e487ff7dfaeb"
+    },
+    {
+      "path": "input/paste_and_mask_matrix.kicad_pro",
+      "sha256": "dd01e30f790cc8d0bc5484739d99a0d0cf005bc75ae1ec90b431cebc2db354c5"
+    },
+    {
+      "path": "input/paste_and_mask_matrix.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/paste_and_mask_matrix-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/paste_and_mask_matrix kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber paste_and_mask_matrix.kicad_pcb",
+        "sha256": "5d4f30f5a5c4fd33751e6bf2d85a88203cceeaf8e321b9d414ec9ed3e07b760e"
+      },
+      {
+        "path": "reference_output/paste_and_mask_matrix-F_Mask.gts",
+        "kind": "pcb_gerber",
+        "layer": "F.Mask",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/paste_and_mask_matrix kicad-cli pcb export gerbers --layers F.Mask --output pcb_gerber paste_and_mask_matrix.kicad_pcb",
+        "sha256": "4858b886cc3e20fc7a9121d6573f160e70fbaf18ef6749927a8701af87bfa84c"
+      },
+      {
+        "path": "reference_output/paste_and_mask_matrix-F_Paste.gtp",
+        "kind": "pcb_gerber",
+        "layer": "F.Paste",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/paste_and_mask_matrix kicad-cli pcb export gerbers --layers F.Paste --output pcb_gerber paste_and_mask_matrix.kicad_pcb",
+        "sha256": "b1118459e0771614dbff3c7c11fd8de76f89d7c3dac58621473eece1aaadb356"
+      },
+      {
+        "path": "reference_output/paste_and_mask_matrix-B_Paste.gbp",
+        "kind": "pcb_gerber",
+        "layer": "B.Paste",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/paste_and_mask_matrix kicad-cli pcb export gerbers --layers B.Paste --output pcb_gerber paste_and_mask_matrix.kicad_pcb",
+        "sha256": "6bac95edc069682aa6d276f65e094a8a005d1cc6a6f4ddfc7ca2bf849c6ec5fd"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

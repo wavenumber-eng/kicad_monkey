@@ -121,7 +121,10 @@ def test_kicad_environment_reads_config_path_variables(tmp_path) -> None:
 
     # The highest non-beta config (10.0) wins over 9.0.
     assert environment.config_path_variables() == {"ANT3DMDL": "C:/models/ant"}
-    assert environment.extra_3d_model_search_dirs() == (Path("C:/extra/a"), Path("C:/extra/b"))
+    assert environment.extra_3d_model_search_dirs() == (
+        Path("C:/extra/a"),
+        Path("C:/extra/b"),
+    )
 
 
 def test_kicad_environment_handles_null_environment_vars(tmp_path) -> None:
@@ -141,7 +144,14 @@ def test_kicad_environment_path_variable_map_overlays_config(tmp_path) -> None:
     _write_kicad_common(
         home / ".config",
         "10.0",
-        {"environment": {"vars": {"KICAD10_3DMODEL_DIR": "C:/custom/models", "ANT3DMDL": "C:/ant"}}},
+        {
+            "environment": {
+                "vars": {
+                    "KICAD10_3DMODEL_DIR": "C:/custom/models",
+                    "ANT3DMDL": "C:/ant",
+                }
+            }
+        },
     )
 
     # Use linux config discovery to isolate this overlay test from real Windows
@@ -195,7 +205,9 @@ def test_setup_kicad_has_no_default_profile_name() -> None:
     assert setup_kicad.__kwdefaults__["dblib_name"] is None
 
 
-def test_setup_kicad_preferences_merges_source_preference_files(tmp_path, caplog) -> None:
+def test_setup_kicad_preferences_merges_source_preference_files(
+    tmp_path, caplog
+) -> None:
     preferences_source = tmp_path / "prefs-source"
     config_dir = tmp_path / "config" / "10.0"
     existing_editor = tmp_path / "editor.exe"
@@ -289,7 +301,9 @@ def test_setup_kicad_preferences_merges_source_preference_files(tmp_path, caplog
     assert "wavenumber" not in caplog.text.lower()
 
 
-def test_setup_kicad_preferences_skips_missing_optional_preference_files(tmp_path) -> None:
+def test_setup_kicad_preferences_skips_missing_optional_preference_files(
+    tmp_path,
+) -> None:
     preferences_source = tmp_path / "prefs-source"
     config_dir = tmp_path / "config" / "10.0"
     _write_json(
@@ -309,12 +323,16 @@ def test_setup_kicad_preferences_skips_missing_optional_preference_files(tmp_pat
 
     assert success is True
     assert backups == []
-    assert _read_json(config_dir / "eeschema.json")["appearance"]["color_theme"] == "beta"
+    assert (
+        _read_json(config_dir / "eeschema.json")["appearance"]["color_theme"] == "beta"
+    )
     assert _read_json(config_dir / "pcbnew.json")["pcb_display"]["origin_mode"] == 7
     assert not (config_dir / "gerbview.json").exists()
 
 
-def test_setup_kicad_preferences_preserves_command_style_editor_when_source_omits_it(tmp_path) -> None:
+def test_setup_kicad_preferences_preserves_command_style_editor_when_source_omits_it(
+    tmp_path,
+) -> None:
     preferences_source = tmp_path / "prefs-source"
     config_dir = tmp_path / "config" / "10.0"
     _write_json(
@@ -359,4 +377,7 @@ def test_setup_kicad_preferences_uses_source_text_editor_when_present(tmp_path) 
 
     assert success is True
     assert backups == []
-    assert _read_json(config_dir / "kicad_common.json")["system"]["text_editor"] == "source-editor --wait"
+    assert (
+        _read_json(config_dir / "kicad_common.json")["system"]["text_editor"]
+        == "source-editor --wait"
+    )

@@ -1,4 +1,4 @@
-//! Bounded schematic annotation-family projection from raw source forms.
+//! Schematic annotation-family projection from raw source forms.
 
 use super::*;
 use crate::plotter_text_cache::{PlotterTextCacheSession, PlotterTextLayout};
@@ -29,7 +29,6 @@ struct AnnotationContext<'a, 'font> {
     settings: SchematicDrawingSettings,
     variables: &'a BTreeMap<String, String>,
     session: Option<&'a PlotterTextCacheSession<'font>>,
-    limits: SchematicPlotLimits,
 }
 
 pub(super) fn append_annotation_records(
@@ -38,7 +37,6 @@ pub(super) fn append_annotation_records(
     settings: SchematicDrawingSettings,
     variables: &BTreeMap<String, String>,
     session: Option<&PlotterTextCacheSession<'_>>,
-    limits: SchematicPlotLimits,
     output: (&mut PlotBudget, &mut Vec<SchematicPlotRecord>),
 ) -> Result<(), Error> {
     let (budget, records) = output;
@@ -47,7 +45,6 @@ pub(super) fn append_annotation_records(
         settings,
         variables,
         session,
-        limits,
     };
     append_labels(
         &context,
@@ -86,92 +83,91 @@ fn append_labels(
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
-    for span in spans {
-        let form = parse_span(context.source, &span, context.limits)?;
-        let text = value_at(&form, 1).unwrap_or_default();
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let shape = if kind == SchematicAnnotationRecordKind::Label {
-            None
-        } else {
-            Some(
-                child_string(&form, "shape")
-                    .filter(|shape| valid_label_shape(shape))
-                    .unwrap_or_else(|| "input".to_owned()),
-            )
-        };
-        let at = parse_at(&form)?;
-        budget.charge_input_points(1)?;
-        let text_color = if looks_like_bus_label(&text) {
-            BUS_COLOR
-        } else {
-            role_color
-        };
-        let mut style = text_style(
-            &form,
-            text_color,
-            Some(context.settings.default_line_width_nm),
-        )?;
-        if matches!(
-            kind,
-            SchematicAnnotationRecordKind::GlobalLabel
-                | SchematicAnnotationRecordKind::HierarchicalLabel
-        ) {
-            style.v_align = PlotterTextVAlign::Center;
-        }
-        let spin = label_spin(&form, &style, at.angle);
-        let (dx, dy) = label_offset(
-            kind,
-            shape.as_deref(),
-            spin,
-            &style,
-            context.settings.text_offset_ratio,
-        )?;
-        let display = text.replace("{slash}", "/");
-        let text_op = schematic_text(
-            checked_add(at.x, dx)?,
-            checked_add(at.y, dy)?,
-            display.clone(),
-            if matches!(spin, 1 | 3) { 90.0 } else { 0.0 },
-            style.clone(),
-            false,
-        );
-        let mut operations = vec![text_op];
-        if let Some(shape) = shape.as_deref().filter(|shape| decoration_shape(shape)) {
-            let decoration = match kind {
-                SchematicAnnotationRecordKind::GlobalLabel => {
-                    global_decoration(&form, shape, at, spin, &style, context.session)?
-                }
-                SchematicAnnotationRecordKind::HierarchicalLabel => Some(template_decoration(
-                    shape,
-                    at,
-                    angle_spin(at.angle),
-                    style.size_y_nm,
-                )?),
-                _ => None,
+    for (scope_index, span) in spans.into_iter().enumerate() {
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(context.source, &span)?;
+            let text = value_at(&form, 1).unwrap_or_default();
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let shape = if kind == SchematicAnnotationRecordKind::Label {
+                None
+            } else {
+                Some(
+                    child_string(&form, "shape")
+                        .filter(|shape| valid_label_shape(shape))
+                        .unwrap_or_else(|| "input".to_owned()),
+                )
             };
-            if let Some(op) = decoration {
-                operations.push(op);
+            let at = parse_at(&form)?;
+            let text_color = if looks_like_bus_label(&text) {
+                BUS_COLOR
+            } else {
+                role_color
+            };
+            let mut style = text_style(
+                &form,
+                text_color,
+                Some(context.settings.default_line_width_nm),
+            )?;
+            if matches!(
+                kind,
+                SchematicAnnotationRecordKind::GlobalLabel
+                    | SchematicAnnotationRecordKind::HierarchicalLabel
+            ) {
+                style.v_align = PlotterTextVAlign::Center;
             }
-        }
-        let points = operations.iter().map(operation_points).sum();
-        charge_text_operations(budget, &operations)?;
-        budget.charge_metadata(
-            uuid.len()
-                .saturating_add(text.len().saturating_mul(2))
-                .saturating_add(shape.as_deref().map_or(0, str::len)),
-        )?;
-        budget.charge(1, operations.len(), points)?;
-        records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
-            uuid,
-            kind,
-            object_id: text.clone(),
-            text: Some(text),
-            shape,
-            at_x_nm: None,
-            at_y_nm: None,
-            length_nm: None,
-            operations,
-        }));
+            let spin = label_spin(&form, &style, at.angle);
+            let (dx, dy) = label_offset(
+                kind,
+                shape.as_deref(),
+                spin,
+                &style,
+                context.settings.text_offset_ratio,
+            )?;
+            let display = text.replace("{slash}", "/");
+            let text_op = schematic_text(
+                checked_add(at.x, dx)?,
+                checked_add(at.y, dy)?,
+                display.clone(),
+                if matches!(spin, 1 | 3) { 90.0 } else { 0.0 },
+                style.clone(),
+                false,
+            );
+            let mut operations = vec![text_op];
+            if let Some(shape) = shape.as_deref().filter(|shape| decoration_shape(shape)) {
+                let decoration =
+                    match kind {
+                        SchematicAnnotationRecordKind::GlobalLabel => {
+                            global_decoration(&form, shape, at, spin, &style, context.session)?
+                        }
+                        SchematicAnnotationRecordKind::HierarchicalLabel => Some(
+                            template_decoration(shape, at, angle_spin(at.angle), style.size_y_nm)?,
+                        ),
+                        _ => None,
+                    };
+                if let Some(op) = decoration {
+                    operations.push(op);
+                }
+            }
+            budget.capture_source(
+                records.len(),
+                None,
+                super::owned::NativePlotSource::Label { kind, scope_index },
+            );
+            records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
+                uuid,
+                kind,
+                object_id: text.clone(),
+                text: Some(text),
+                shape,
+                at_x_nm: None,
+                at_y_nm: None,
+                length_nm: None,
+                operations,
+            }));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (context.source, &span));
     }
     Ok(())
 }
@@ -182,60 +178,49 @@ fn append_netclass_flags(
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
-    let mut property_count = 0usize;
     for span in spans {
-        let form = parse_span(context.source, &span, context.limits)?;
-        let text = value_at(&form, 1).unwrap_or_default();
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let at = parse_at(&form)?;
-        let length = child(&form, "length")
-            .map_or_else(|| mm_to_nm(2.54), |value| mm_to_nm(number_at(value, 1)?))?;
-        let shape = child_string(&form, "shape").unwrap_or_else(|| "round".to_owned());
-        if !matches!(shape.as_str(), "round" | "dot" | "diamond" | "rectangle") {
-            return Err(model_error("Unsupported schematic netclass flag shape"));
-        }
-        budget.charge_input_points(1)?;
-        let style = text_style(
-            &form,
-            NETCLASS_COLOR,
-            Some(context.settings.default_line_width_nm),
-        )?;
-        let mut operations = directive_marker_ops(at, length, &shape, style.pen_width_nm)?;
-        for property in children(&form, "property") {
-            property_count = checked_limit(
-                property_count,
-                1,
-                context.limits.max_netclass_flag_properties,
-            )?;
-            budget.charge_input_points(1)?;
-            if let Some(op) = property_text(property, context.settings.default_line_width_nm)? {
-                operations.push(op);
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(context.source, &span)?;
+            let text = value_at(&form, 1).unwrap_or_default();
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let at = parse_at(&form)?;
+            let length = child(&form, "length")
+                .map_or_else(|| mm_to_nm(2.54), |value| mm_to_nm(number_at(value, 1)?))?;
+            let shape = child_string(&form, "shape").unwrap_or_else(|| "round".to_owned());
+            if !matches!(shape.as_str(), "round" | "dot" | "diamond" | "rectangle") {
+                return Err(model_error("Unsupported schematic netclass flag shape"));
             }
-        }
-        let points = operations.iter().map(operation_points).sum();
-        charge_text_operations(budget, &operations)?;
-        let object_id = if text.is_empty() {
-            uuid.clone()
-        } else {
-            text.clone()
-        };
-        budget.charge_metadata(
-            uuid.len()
-                .saturating_add(object_id.len())
-                .saturating_add(shape.len()),
-        )?;
-        budget.charge(1, operations.len(), points)?;
-        records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
-            uuid: uuid.clone(),
-            kind: SchematicAnnotationRecordKind::NetclassFlag,
-            object_id,
-            text: None,
-            shape: Some(shape),
-            at_x_nm: Some(at.x),
-            at_y_nm: Some(at.y),
-            length_nm: Some(length),
-            operations,
-        }));
+            let style = text_style(
+                &form,
+                NETCLASS_COLOR,
+                Some(context.settings.default_line_width_nm),
+            )?;
+            let mut operations = directive_marker_ops(at, length, &shape, style.pen_width_nm)?;
+            for property in children(&form, "property") {
+                if let Some(op) = property_text(property, context.settings.default_line_width_nm)? {
+                    operations.push(op);
+                }
+            }
+            let object_id = if text.is_empty() {
+                uuid.clone()
+            } else {
+                text.clone()
+            };
+            records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
+                uuid: uuid.clone(),
+                kind: SchematicAnnotationRecordKind::NetclassFlag,
+                object_id,
+                text: None,
+                shape: Some(shape),
+                at_x_nm: Some(at.x),
+                at_y_nm: Some(at.y),
+                length_nm: Some(length),
+                operations,
+            }));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (context.source, &span));
     }
     Ok(())
 }
@@ -247,53 +232,47 @@ fn append_texts(
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
     for span in spans {
-        let form = parse_span(context.source, &span, context.limits)?;
-        let raw_text = value_at(&form, 1).unwrap_or_default();
-        let expanded = expand_once_bounded(
-            &raw_text,
-            context.variables,
-            context
-                .limits
-                .max_text_bytes
-                .min(context.limits.max_metadata_bytes),
-        )?;
-        let plotted = expanded.strip_suffix('\n').unwrap_or(&expanded).to_owned();
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let at = parse_at(&form)?;
-        budget.charge_input_points(1)?;
-        let mut style = text_style(
-            &form,
-            NOTES_COLOR,
-            Some(context.settings.default_line_width_nm),
-        )?;
-        apply_center_defaults(&form, &mut style);
-        let adjustment = outline_adjust(&plotted, &style, context.session)?;
-        let (adjust_x, adjust_y) = rotate(0.0, -(adjustment as f64), -at.angle);
-        let op = schematic_text(
-            checked_add(at.x, ki_round_i64(adjust_x)?)?,
-            checked_add(
-                checked_add(at.y, -SCH_TEXT_PLOT_OFFSET_NM)?,
-                ki_round_i64(adjust_y)?,
-            )?,
-            plotted.clone(),
-            at.angle,
-            style,
-            plotted.contains('\n'),
-        );
-        charge_text_operations(budget, std::slice::from_ref(&op))?;
-        budget.charge_metadata(uuid.len().saturating_mul(2).saturating_add(expanded.len()))?;
-        budget.charge(1, 1, 0)?;
-        records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
-            uuid: uuid.clone(),
-            kind: SchematicAnnotationRecordKind::Text,
-            object_id: uuid,
-            text: Some(expanded),
-            shape: None,
-            at_x_nm: None,
-            at_y_nm: None,
-            length_nm: None,
-            operations: vec![op],
-        }));
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(context.source, &span)?;
+            let raw_text = value_at(&form, 1).unwrap_or_default();
+            let expanded = expand_once(&raw_text, context.variables)?;
+            let plotted = expanded.strip_suffix('\n').unwrap_or(&expanded).to_owned();
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let at = parse_at(&form)?;
+            let mut style = text_style(
+                &form,
+                NOTES_COLOR,
+                Some(context.settings.default_line_width_nm),
+            )?;
+            apply_center_defaults(&form, &mut style);
+            let adjustment = outline_adjust(&plotted, &style, context.session)?;
+            let (adjust_x, adjust_y) = rotate(0.0, -(adjustment as f64), -at.angle);
+            let op = schematic_text(
+                checked_add(at.x, ki_round_i64(adjust_x)?)?,
+                checked_add(
+                    checked_add(at.y, -SCH_TEXT_PLOT_OFFSET_NM)?,
+                    ki_round_i64(adjust_y)?,
+                )?,
+                plotted.clone(),
+                at.angle,
+                style,
+                plotted.contains('\n'),
+            );
+            records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
+                uuid: uuid.clone(),
+                kind: SchematicAnnotationRecordKind::Text,
+                object_id: uuid,
+                text: Some(expanded),
+                shape: None,
+                at_x_nm: None,
+                at_y_nm: None,
+                length_nm: None,
+                operations: vec![op],
+            }));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (context.source, &span));
     }
     Ok(())
 }
@@ -304,44 +283,26 @@ fn append_text_boxes(
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
-    let mut total_lines = 0usize;
     for span in spans {
-        let form = parse_span(context.source, &span, context.limits)?;
-        let uuid = child_string(&form, "uuid").unwrap_or_default();
-        let remaining_lines = context
-            .limits
-            .max_text_box_lines
-            .checked_sub(total_lines)
-            .ok_or_else(limit_error)?;
-        let rendered = render_text_box(
-            &form,
-            context.variables,
-            context.session,
-            context.limits,
-            remaining_lines,
-            budget.remaining_operations(),
-            budget,
-        )?;
-        total_lines = total_lines
-            .checked_add(rendered.line_count)
-            .ok_or_else(limit_error)?;
-        budget.charge_metadata(
-            uuid.len()
-                .saturating_mul(2)
-                .saturating_add(rendered.expanded.len()),
-        )?;
-        budget.charge(1, rendered.operations.len(), rendered.points)?;
-        records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
-            uuid: uuid.clone(),
-            kind: SchematicAnnotationRecordKind::TextBox,
-            object_id: uuid,
-            text: Some(rendered.expanded),
-            shape: None,
-            at_x_nm: None,
-            at_y_nm: None,
-            length_nm: None,
-            operations: rendered.operations,
-        }));
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(context.source, &span)?;
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            let rendered = render_text_box(&form, context.variables, context.session)?;
+            records.push(SchematicPlotRecord::Annotation(SchematicAnnotationRecord {
+                uuid: uuid.clone(),
+                kind: SchematicAnnotationRecordKind::TextBox,
+                object_id: uuid,
+                text: Some(rendered.expanded),
+                shape: None,
+                at_x_nm: None,
+                at_y_nm: None,
+                length_nm: None,
+                operations: rendered.operations,
+            }));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (context.source, &span));
     }
     Ok(())
 }
@@ -349,28 +310,17 @@ fn append_text_boxes(
 pub(super) struct RenderedTextBox {
     pub expanded: String,
     pub operations: Vec<SchematicPlotOperation>,
-    pub line_count: usize,
-    pub points: usize,
 }
 
 pub(super) fn render_text_box(
     form: &Sexp,
     variables: &BTreeMap<String, String>,
     metrics: Option<&PlotterTextCacheSession<'_>>,
-    limits: SchematicPlotLimits,
-    remaining_lines: usize,
-    remaining_operations: usize,
-    budget: &mut PlotBudget,
 ) -> Result<RenderedTextBox, Error> {
     let raw_text = value_at(form, 1).unwrap_or_default();
-    let expanded = expand_once_bounded(
-        &raw_text,
-        variables,
-        limits.max_text_bytes.min(limits.max_metadata_bytes),
-    )?;
+    let expanded = expand_once(&raw_text, variables)?;
     let at = parse_at(form)?;
     let [size_x, size_y] = child(form, "size").map_or(Ok([0, 0]), parse_point)?;
-    budget.charge_input_points(2)?;
     let mut style = text_style(form, NOTES_COLOR, None)?;
     apply_center_defaults(form, &mut style);
     let stroke = resolve_stroke(form, DEFAULT_WIRE_WIDTH_MM, NOTES_COLOR)?;
@@ -424,18 +374,9 @@ pub(super) fn render_text_box(
             margins,
             style: &style,
             metrics,
-            maximum_lines: remaining_lines,
         },
     )?;
     let line_count = lines.len();
-    let retained_lines = lines.iter().filter(|line| !line.is_empty()).count();
-    if operations
-        .len()
-        .checked_add(retained_lines)
-        .is_none_or(|count| count > remaining_operations)
-    {
-        return Err(limit_error());
-    }
     let positions = text_box_positions(at, size_x, size_y, margins, &style, line_count)?;
     for (line, (x, y)) in lines.drain(..).zip(positions) {
         if line.is_empty() {
@@ -443,13 +384,9 @@ pub(super) fn render_text_box(
         }
         operations.push(schematic_text(x, y, line, at.angle, style.clone(), false));
     }
-    let points = operations.iter().map(operation_points).sum();
-    charge_text_operations(budget, &operations)?;
     Ok(RenderedTextBox {
         expanded,
         operations,
-        line_count,
-        points,
     })
 }
 
@@ -960,11 +897,8 @@ fn property_text(
 pub(super) fn annotation_variables(
     context: &SchematicPlotContext,
     title_block: Option<&SchematicTitleBlock>,
-    limits: SchematicPlotLimits,
 ) -> Result<BTreeMap<String, String>, Error> {
     let mut result = context.project_variables.values.clone();
-    let expansion_limit = limits.max_text_bytes.max(limits.max_metadata_bytes);
-    let mut expanded_bytes = 0usize;
     result.insert("#".to_owned(), context.sheet_index.to_string());
     result.insert("##".to_owned(), context.sheet_count.to_string());
     result.insert("VARIANT".to_owned(), String::new());
@@ -975,49 +909,19 @@ pub(super) fn annotation_variables(
             ("REVISION", title.revision.as_str()),
             ("COMPANY", title.company.as_str()),
         ] {
-            let expanded = expand_once_bounded(
-                value,
-                &context.project_variables.values,
-                expansion_limit
-                    .checked_sub(expanded_bytes)
-                    .ok_or_else(limit_error)?,
-            )?;
-            expanded_bytes = expanded_bytes
-                .checked_add(expanded.len())
-                .ok_or_else(limit_error)?;
+            let expanded = expand_once(value, &context.project_variables.values)?;
             result.insert(name.to_owned(), expanded);
         }
         for (index, value) in &title.comments {
-            let expanded = expand_once_bounded(
-                value,
-                &context.project_variables.values,
-                expansion_limit
-                    .checked_sub(expanded_bytes)
-                    .ok_or_else(limit_error)?,
-            )?;
-            expanded_bytes = expanded_bytes
-                .checked_add(expanded.len())
-                .ok_or_else(limit_error)?;
+            let expanded = expand_once(value, &context.project_variables.values)?;
             result.insert(format!("COMMENT{index}"), expanded);
         }
     }
     Ok(result)
 }
 
-fn expand_once_bounded(
-    source: &str,
-    variables: &BTreeMap<String, String>,
-    maximum_bytes: usize,
-) -> Result<String, Error> {
-    let mut output_len = 0usize;
-    visit_expansion(source, variables, |part| {
-        output_len = output_len
-            .checked_add(part.len())
-            .filter(|length| *length <= maximum_bytes)
-            .ok_or_else(limit_error)?;
-        Ok(())
-    })?;
-    let mut output = String::with_capacity(output_len);
+fn expand_once(source: &str, variables: &BTreeMap<String, String>) -> Result<String, Error> {
+    let mut output = String::with_capacity(source.len());
     visit_expansion(source, variables, |part| {
         output.push_str(part);
         Ok(())
@@ -1079,7 +983,6 @@ struct TextBoxWrapInput<'a, 'font> {
     margins: [i64; 4],
     style: &'a TextStyle,
     metrics: Option<&'a PlotterTextCacheSession<'font>>,
-    maximum_lines: usize,
 }
 
 fn wrap_text_box(text: &str, input: TextBoxWrapInput<'_, '_>) -> Result<Vec<String>, Error> {
@@ -1090,7 +993,6 @@ fn wrap_text_box(text: &str, input: TextBoxWrapInput<'_, '_>) -> Result<Vec<Stri
         margins,
         style,
         metrics,
-        maximum_lines,
     } = input;
     let box_width = if rounded_angle(angle) % 180 == 90 {
         size_y
@@ -1109,44 +1011,24 @@ fn wrap_text_box(text: &str, input: TextBoxWrapInput<'_, '_>) -> Result<Vec<Stri
     if text.is_empty() {
         return Ok(output);
     }
-    let raw_line_count = text.split('\n').count();
-    if raw_line_count > maximum_lines {
-        return Err(limit_error());
-    }
     for line in text.split('\n') {
         let line = line.trim_end();
         if line.is_empty() || width == 0 {
-            push_bounded_line(&mut output, line, maximum_lines)?;
+            output.push(line.to_owned());
             continue;
         }
         let Some(metrics) = metrics else {
-            return Err(model_error(
-                "Schematic text-box wrapping requires explicit font resources",
-            ));
+            for line in super::text_metrics::wrap_line(line, width, style.size_x_nm) {
+                output.push(line);
+            }
+            continue;
         };
-        if output.len() >= maximum_lines {
-            return Err(limit_error());
-        }
-        // The linebreak engine's max_output_bytes limit bounds this
-        // temporary String; max_text_box_lines bounds retained line Strings.
         let broken = metrics.linebreak(metric_layout(line, style), width as f64 / 1_000_000.0)?;
         for line in broken.split('\n') {
-            push_bounded_line(&mut output, line, maximum_lines)?;
+            output.push(line.to_owned());
         }
     }
     Ok(output)
-}
-
-fn push_bounded_line(
-    output: &mut Vec<String>,
-    line: &str,
-    maximum_lines: usize,
-) -> Result<(), Error> {
-    if output.len() >= maximum_lines {
-        return Err(limit_error());
-    }
-    output.push(line.to_owned());
-    Ok(())
 }
 
 fn text_box_positions(
@@ -1248,8 +1130,9 @@ fn measure_width(
     text: &str,
     style: &TextStyle,
 ) -> Result<i64, Error> {
-    let metrics = metrics
-        .ok_or_else(|| model_error("Schematic text metrics require explicit font resources"))?;
+    let Some(metrics) = metrics else {
+        return super::text_metrics::width_nm(text, style.size_x_nm);
+    };
     round_to_100(metrics.measure(metric_layout(text, style))?.width * 1_000_000.0)
 }
 
@@ -1281,34 +1164,6 @@ fn plot_fill(value: &str) -> PlotterFill {
         "reverse_hatch" => PlotterFill::ReverseHatch,
         "cross_hatch" => PlotterFill::CrossHatch,
         _ => PlotterFill::NoFill,
-    }
-}
-
-fn charge_text_operations(
-    budget: &mut PlotBudget,
-    operations: &[SchematicPlotOperation],
-) -> Result<(), Error> {
-    for operation in operations {
-        if let SchematicPlotOperation::Text(operation) = operation {
-            budget.charge_text(operation.text.text.len())?;
-            budget.charge_metadata(
-                operation
-                    .text
-                    .color
-                    .len()
-                    .saturating_add(operation.text.font_face.len())
-                    .saturating_add(operation.hyperlink_href.as_deref().map_or(0, str::len)),
-            )?;
-        }
-    }
-    Ok(())
-}
-
-fn operation_points(operation: &SchematicPlotOperation) -> usize {
-    match operation {
-        SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(poly)) => poly.points.len(),
-        SchematicPlotOperation::StyledThickSegment(_) => 2,
-        _ => 0,
     }
 }
 

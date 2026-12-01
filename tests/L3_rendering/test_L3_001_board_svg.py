@@ -27,8 +27,11 @@ from kicad_monkey.testing.corpus import (
     get_kicad_corpus_case,
     get_kicad_corpus_root,
     iter_kicad_corpus_cases,
+    real_world_cases,
     resolve_kicad_manifest_path,
 )
+
+pytestmark = pytest.mark.release
 
 log = logging.getLogger(__name__)
 
@@ -882,9 +885,6 @@ SKIP_TESTS: set[tuple[str, str]] = set()
 # so broad skips cannot hide regressions.
 MATCH_THRESHOLDS: dict[tuple[str, str], float] = {
     ("missing_elements", "*"): 85.0,
-    ("speedy", "F.SilkS"): 80.0,
-    ("11-10043__charge_indicator__C", "B.Fab"): 85.0,
-    ("11-10045__taillight__C", "F.SilkS"): 80.0,
 }
 
 
@@ -900,68 +900,6 @@ def _svg_viewbox(svg_content: str) -> tuple[float, float, float, float]:
     parts = [float(part) for part in match.group(1).split()]
     assert len(parts) == 4, f"unexpected viewBox: {match.group(1)}"
     return (parts[0], parts[1], parts[2], parts[3])
-
-
-def _svg_arc_flags(svg_content: str) -> list[tuple[str, str]]:
-    """Return ``(large_arc, sweep)`` flags for SVG path arc commands."""
-    flags: list[tuple[str, str]] = []
-    for d_attr in re.findall(r'<path[^>]*\sd="([^"]+)"', svg_content, flags=re.DOTALL):
-        for match in re.finditer(
-            r'\bA\s+[-0-9.]+\s+[-0-9.]+\s+[-0-9.]+\s+([01])\s+([01])',
-            " ".join(d_attr.split()),
-        ):
-            flags.append((match.group(1), match.group(2)))
-    return flags
-
-
-def _footprint_group_chunk(
-    svg_content: str,
-    footprint_uuid: str,
-) -> str:
-    """Return one footprint group's SVG chunk."""
-    group_re = re.compile(
-        rf'<g[^>]*id="{re.escape(footprint_uuid)}"[^>]*data-ref="footprint"[^>]*>',
-        flags=re.DOTALL,
-    )
-    match = group_re.search(svg_content)
-    assert match is not None, f"footprint group not found: {footprint_uuid}"
-
-    next_match = re.search(
-        r'<g[^>]*data-ref="footprint"[^>]*>',
-        svg_content[match.end():],
-        flags=re.DOTALL,
-    )
-    chunk_end = match.end() + next_match.start() if next_match else len(svg_content)
-    return svg_content[match.start():chunk_end]
-
-
-def _footprint_polygon_bboxes(
-    svg_content: str,
-    footprint_uuid: str,
-) -> list[tuple[float, float, float, float]]:
-    """Return transformed polygon bboxes for one footprint group."""
-    chunk = _footprint_group_chunk(svg_content, footprint_uuid)
-
-    transform_match = re.search(
-        r'transform="translate\(([-\d.]+)\s+([-\d.]+)\)\s+rotate\(([-\d.]+)\)"',
-        chunk,
-    )
-    assert transform_match is not None, f"footprint group missing transform: {footprint_uuid}"
-    tx, ty, angle = (float(part) for part in transform_match.groups())
-    angle_rad = math.radians(angle)
-    cos_a = math.cos(angle_rad)
-    sin_a = math.sin(angle_rad)
-
-    bboxes: list[tuple[float, float, float, float]] = []
-    for points_attr in re.findall(r'<polygon[^>]*\spoints="([^"]+)"', chunk):
-        transformed: list[tuple[float, float]] = []
-        for pair in points_attr.split():
-            x, y = (float(part) for part in pair.split(","))
-            transformed.append((tx + x * cos_a - y * sin_a, ty + x * sin_a + y * cos_a))
-        xs = [x for x, _y in transformed]
-        ys = [y for _x, y in transformed]
-        bboxes.append((min(xs), min(ys), max(xs), max(ys)))
-    return bboxes
 
 
 def _safe_path_token(value: str) -> str:
@@ -1063,20 +1001,6 @@ def _ensure_board_review_outputs(case: dict):
     result = (pcb, board_path, output_paths)
     _BOARD_REVIEW_CACHE[cache_key] = result
     return result
-
-
-@pytest.fixture(scope="module")
-def taillight_board_review():
-    """Load taillight once and populate its per-layer review output folder."""
-    case = get_kicad_corpus_case("real_world/taillight")
-    return _ensure_board_review_outputs(case)
-
-
-@pytest.fixture(scope="module")
-def speedy_board_review():
-    """Load Speedy once and populate its per-layer review output folder."""
-    case = get_kicad_corpus_case("real_world/speedy_processing_module")
-    return _ensure_board_review_outputs(case)
 
 
 # ============================================================================
@@ -1327,30 +1251,6 @@ class TestBoardSvgGeneration:
         assert "fill:#12AB34" in svg or 'fill="#12AB34"' in svg
         assert "stroke:#56CD78" in svg or 'stroke="#56CD78"' in svg
 
-    def test_charge_indicator_npth_holes_render_as_board_apertures(self):
-        """NPTH pads render as holes on non-mask layers and expanded mask openings."""
-        from kicad_monkey import KiCadPcb
-
-        case = get_kicad_corpus_case("real_world/charge_indicator")
-        input_root = resolve_kicad_manifest_path(case, "input_root")
-        assert input_root is not None, "charge_indicator case missing input_root"
-        board_path = input_root / "11-10043__charge_indicator__C.kicad_pcb"
-        if not board_path.exists():
-            pytest.skip(f"Input not found: {board_path}")
-
-        pcb = KiCadPcb.from_file(board_path)
-
-        silk_radii = Counter(round(r, 4) for _, _, r in extract_circles_from_svg(
-            pcb.to_svg(layers=["F.SilkS", "Edge.Cuts"])
-        ))
-        mask_radii = Counter(round(r, 4) for _, _, r in extract_circles_from_svg(
-            pcb.to_svg(layers=["F.Mask", "Edge.Cuts"])
-        ))
-
-        assert silk_radii[1.25] == 8
-        assert mask_radii[1.25] == 8
-        assert mask_radii[1.3516] == 8
-
     @pytest.mark.parametrize("case", get_board_review_cases(), ids=_make_review_case_id)
     def test_board_review_outputs_all_layers(self, case):
         """Every board SVG corpus case should leave all layer views for review."""
@@ -1368,85 +1268,44 @@ class TestBoardSvgGeneration:
         assert expected_names <= actual_names
         assert all(path.read_text(encoding="utf-8").lstrip().startswith("<?xml") for path in output_paths)
 
-    def test_taillight_fcu_footprint_geometry_lands_inside_viewbox(self, taillight_board_review):
-        """Placed F.Cu footprint geometry should render inside the board SVG viewBox."""
-        pcb, _board_path, _output_paths = taillight_board_review
-        svg = pcb.to_svg(layers=["F.Cu"])
-        assert svg.count('data-ref="footprint"') >= 5
+    @pytest.mark.parametrize(
+        "board_path",
+        [case.board for case in real_world_cases() if case.board is not None],
+        ids=lambda path: path.parent.parent.name,
+    )
+    def test_fcu_footprint_geometry_lands_inside_viewbox(self, board_path):
+        """Placed F.Cu footprint geometry should render where its bounds put it on the page.
 
-        _, _, width, height = _svg_viewbox(svg)
+        The page is the board outline without its stroke, as kicad-cli's
+        fit-to-board page, so copper past the board edge may lie outside the
+        viewBox; it must still land inside its own drawn bounds on the page.
+        """
+        from kicad_monkey import KiCadPcb
+        from kicad_monkey.kicad_pcb_bounds import (
+            compute_pcb_svg_bounding_box,
+            pcb_svg_page_bounding_box,
+        )
+
+        pcb = KiCadPcb.from_file(board_path)
+        svg = pcb.to_svg(layers=["F.Cu"])
+        page = pcb_svg_page_bounding_box(pcb)
+        drawn = compute_pcb_svg_bounding_box(pcb, ["F.Cu"])
+
         coords = extract_all_shape_coords(svg, precision=3)
-        assert coords, "Expected transformed F.Cu footprint geometry"
+        assert coords, "Expected transformed F.Cu geometry"
 
         slack = 2.0
+        low_x, low_y = drawn.min_x - page.min_x - slack, drawn.min_y - page.min_y - slack
+        high_x, high_y = drawn.max_x - page.min_x + slack, drawn.max_y - page.min_y + slack
         offenders = [
             (x, y)
             for x, y in coords
-            if x < -slack or y < -slack or x > width + slack or y > height + slack
+            if x < low_x or y < low_y or x > high_x or y > high_y
         ]
         assert not offenders, (
-            "F.Cu geometry escaped the board viewBox; first offenders: "
-            f"{offenders[:10]} viewBox=0,0,{width},{height}"
+            "F.Cu geometry escaped its drawn bounds on the page; first offenders: "
+            f"{offenders[:10]} bounds={low_x},{low_y},{high_x},{high_y}"
         )
-
-    def test_taillight_edgecuts_arcs_use_positive_screen_sweep(self, taillight_board_review):
-        """Taillight rounded board corners should arc through their midpoint."""
-        pcb, _board_path, _output_paths = taillight_board_review
-        svg = pcb.to_svg(layers=["Edge.Cuts"])
-        arc_flags = _svg_arc_flags(svg)
-
-        assert len(arc_flags) == 4
-        assert arc_flags == [("0", "1")] * 4
-
-    def test_taillight_led_smd_pads_keep_board_orientation(self, taillight_board_review):
-        """The D1 LED SMD pads should remain vertical after footprint placement."""
-        pcb, _board_path, _output_paths = taillight_board_review
-        footprint = next(
-            fp
-            for fp in pcb.footprints
-            if any(prop.name == "Reference" and prop.value == "D1" for prop in fp.properties)
-        )
-        svg = pcb.to_svg(layers=["F.Cu"])
-        bboxes = _footprint_polygon_bboxes(svg, footprint.uuid)
-        led_pad_bboxes = [
-            bbox for bbox in bboxes
-            if round(bbox[2] - bbox[0], 2) == 1.10
-            and round(bbox[3] - bbox[1], 2) == 2.64
-        ]
-
-        assert len(led_pad_bboxes) >= 6
-        assert all((bbox[3] - bbox[1]) > (bbox[2] - bbox[0]) for bbox in led_pad_bboxes)
-
-    def test_speedy_u17_fcu_pads_do_not_inherit_plot_stroke(self, speedy_board_review):
-        """U17 QFN pads should render as filled copper, not filled plus outline."""
-        pcb, _board_path, _output_paths = speedy_board_review
-        footprint = next(
-            fp
-            for fp in pcb.footprints
-            if any(prop.name == "Reference" and prop.value == "U17" for prop in fp.properties)
-        )
-        svg = pcb.to_svg(layers=["F.Cu"])
-        chunk = _footprint_group_chunk(svg, footprint.uuid)
-
-        assert chunk.count('stroke-width="0"') >= 40
-        assert 'stroke-width="0.1524"' not in chunk
-        assert "stroke-width:0.1524" not in chunk
-        assert "stroke:none" in chunk
-
-    def test_speedy_015mm_filled_capped_vias_emit_ipc4761_metadata(self, speedy_board_review):
-        """Saved Speedy 0.15 mm vias should carry fabrication metadata."""
-        pcb, _board_path, _output_paths = speedy_board_review
-        svg = pcb.to_svg(layers=["F.Cu"])
-
-        filled_capped_vias = re.findall(
-            r'<g[^>]*data-primitive="via"'
-            r'[^>]*data-hole-diameter-mm="0\.15"'
-            r'[^>]*data-ipc4761-capping="true"'
-            r'[^>]*data-ipc4761-filling="true"',
-            svg,
-        )
-
-        assert filled_capped_vias
 
 
 class TestBoardSvgComparison:

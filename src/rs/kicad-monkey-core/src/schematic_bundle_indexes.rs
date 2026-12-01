@@ -33,8 +33,10 @@ impl SchematicDefinition {
 /// Resolve the effective pin-bearing symbol for every library symbol once.
 ///
 /// The inheritance graph is functional (each symbol has at most one `extends`
-/// edge), so a three-state walk resolves every edge at most once. Missing
-/// parents and cycles deliberately resolve to no pin owner.
+/// edge), so a three-state walk resolves every edge at most once. A symbol
+/// with no units and no parent to inherit from (a properties-only symbol, a
+/// missing parent or an inheritance cycle) owns itself: it has no body and no
+/// pins, and KiCad draws only its visible fields.
 pub(crate) fn resolve_library_pin_owners(
     symbols: &[SchematicLibrarySymbol],
     index: &HashMap<String, usize>,
@@ -52,7 +54,7 @@ pub(crate) fn resolve_library_pin_owners(
                 break owners[current];
             }
             if states[current] == 1 {
-                break None;
+                break Some(start);
             }
             states[current] = 1;
             path.push(current);
@@ -65,7 +67,7 @@ pub(crate) fn resolve_library_pin_owners(
                 .as_deref()
                 .and_then(|key| library_symbol_index_for_key(index, key))
             else {
-                break None;
+                break Some(current);
             };
             current = parent;
         };
@@ -77,7 +79,10 @@ pub(crate) fn resolve_library_pin_owners(
     owners
 }
 
-fn library_symbol_index_for_key(index: &HashMap<String, usize>, key: &str) -> Option<usize> {
+pub(crate) fn library_symbol_index_for_key(
+    index: &HashMap<String, usize>,
+    key: &str,
+) -> Option<usize> {
     if key.is_empty() {
         return None;
     }
@@ -85,7 +90,7 @@ fn library_symbol_index_for_key(index: &HashMap<String, usize>, key: &str) -> Op
     let basename = key
         .rsplit_once(':')
         .and_then(|(_, basename)| index.get(basename).copied());
-    direct.into_iter().chain(basename).min()
+    direct.or(basename)
 }
 
 pub(crate) fn index_bundle_legacy_instances(
@@ -108,28 +113,38 @@ pub(crate) fn index_bundle_legacy_instances(
 pub(crate) fn index_library_symbols(
     symbols: &[SchematicLibrarySymbol],
     source_path: &str,
-    max_key_bytes: usize,
+    _max_key_bytes: usize,
+) -> Result<HashMap<String, usize>, SourceBundleError> {
+    index_library_symbol_names(
+        &symbols
+            .iter()
+            .map(|symbol| symbol.name.as_str())
+            .collect::<Vec<_>>(),
+        source_path,
+    )
+}
+
+/// Exact names win over aliases regardless of declaration order. An alias may
+/// only fill a name no authored definition already owns.
+pub(crate) fn index_library_symbol_names(
+    names: &[&str],
+    source_path: &str,
 ) -> Result<HashMap<String, usize>, SourceBundleError> {
     let mut index = HashMap::new();
     let mut retained_bytes = 0_usize;
-    for (symbol_index, symbol) in symbols.iter().enumerate() {
-        let mut keys = std::iter::once(symbol.name.as_str()).chain(
-            symbol
-                .name
-                .char_indices()
+    for (symbol_index, name) in names.iter().enumerate() {
+        index.entry((*name).to_owned()).or_insert(symbol_index);
+    }
+    for (symbol_index, name) in names.iter().enumerate() {
+        let mut keys = std::iter::once(*name).chain(
+            name.char_indices()
                 .filter(|(_, character)| *character == ':')
-                .map(|(offset, _)| &symbol.name[offset + 1..]),
+                .map(|(offset, _)| &name[offset + 1..]),
         );
         keys.try_for_each(|key| {
             retained_bytes = retained_bytes
                 .checked_add(key.len())
                 .ok_or_else(|| limit_error(source_path, "library lookup key bytes overflow"))?;
-            if retained_bytes > max_key_bytes {
-                return Err(limit_error(
-                    source_path,
-                    "library lookup key bytes exceed their limit",
-                ));
-            }
             index.entry(key.to_owned()).or_insert(symbol_index);
             Ok(())
         })?;

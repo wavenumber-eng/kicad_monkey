@@ -1,0 +1,46 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "drawing_rules",
+  "case": "no_connect_pins",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "no_connect_pins.kicad_pro",
+  "purpose": "KiCad 10.0.8 plots a cross over the connection point of every visible pin whose electrical type is no-connect: a symbol with one passive pin, two visible no-connect pins (one horizontal, one vertical) and one hidden no-connect pin, placed once upright and once turned a quarter.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "Fields are hidden so that the page holds the symbols, their pin numbers and the drawing sheet.",
+    "input/no_connect_pins.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/no_connect_pins.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg no_connect_pins.kicad_sch",
+        "sha256": "dc15c2d0de5abbbca6e9b4b5a9c484dbc90df4bd28d6257789d1608ab824bbf7"
+      },
+      {
+        "path": "reference_output/svg_bare/no_connect_pins.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare no_connect_pins.kicad_sch",
+        "sha256": "0ecc7d95eade8f58c80fce8db5e59fc6b18bf990f47bfae7d8eed06cdd2fdcd4"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-19"
+  },
+  "files": [
+    {
+      "path": "input/no_connect_pins.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/no_connect_pins.kicad_pro",
+      "sha256": "00e0df3019d1d79bebb28fa5726cd96e04678e6bb3a01ad4ce6d4cc163600821"
+    },
+    {
+      "path": "input/no_connect_pins.kicad_sch",
+      "sha256": "87dfa38f5f611c12f07011d9d265de68e88979399352ae62fcd7a07e19610f6d"
+    }
+  ]
+}

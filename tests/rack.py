@@ -9,14 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from _suite_paths import (
-    KICAD_PACKAGE_ROOT,
-    TEST_CORPUS_ARCHIVE,
-    TEST_CORPUS_ROOT,
-    TEST_GENERATED_CORPUS_ROOT,
-    TESTS_DIR,
-    TESTS_REPO_ROOT,
-)
+from _native_test_profile import select_source_free_native_profile
 
 
 def _prepend_pythonpath(env: dict[str, str], *paths: Path | None) -> None:
@@ -39,19 +32,21 @@ def _find_rack_executable(name: str) -> Path | None:
 
 
 def main() -> int:
+    try:
+        rack_args = select_source_free_native_profile(sys.argv[1:])
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+    # Select the startup profile before _suite_paths can resolve a corpus. In
+    # an ordinary run, importing it resolves WN_TEST_CORPUS and fails clearly
+    # when the variable is unset; children inherit the variable unchanged.
+    import _suite_paths as paths
+
     env = os.environ.copy()
-    env["RACK_TESTS_DIR"] = str(TESTS_DIR)
-    env["WN_RACK_TESTS_DIR"] = str(TESTS_DIR)
-    env.setdefault("WN_TEST_SUITES_ROOT", str(TESTS_REPO_ROOT))
-    if TEST_CORPUS_ARCHIVE.is_file() and not env.get("KM_CORPUS"):
-        env["KM_CORPUS"] = str(TEST_CORPUS_ARCHIVE)
-    env["KM_CORPUS_ROOT"] = str(TEST_CORPUS_ROOT)
-    env["KM_CORPUS_OUTPUT_ROOT"] = str(TEST_GENERATED_CORPUS_ROOT)
-    env["KM_CORPUS_RESOLVED_FROM"] = str(
-        Path(env["KM_CORPUS"]).expanduser().resolve()
-    )
-    env.pop("WN_TEST_CORPUS", None)
-    _prepend_pythonpath(env, KICAD_PACKAGE_ROOT / "src" / "py")
+    env["RACK_TESTS_DIR"] = str(paths.TESTS_DIR)
+    env["WN_RACK_TESTS_DIR"] = str(paths.TESTS_DIR)
+    env.setdefault("WN_TEST_SUITES_ROOT", str(paths.TESTS_REPO_ROOT))
+    _prepend_pythonpath(env, paths.KICAD_PACKAGE_ROOT / "src" / "py")
 
     rack_exe_name = "rack.exe" if os.name == "nt" else "rack"
     rack_exe = _find_rack_executable(rack_exe_name)
@@ -61,7 +56,7 @@ def main() -> int:
             "Run 'uv sync --group dev' from this package to install wn-rack."
         )
 
-    completed = subprocess.run([str(rack_exe), *sys.argv[1:]], env=env)
+    completed = subprocess.run([str(rack_exe), *rack_args], env=env, check=False)
     return completed.returncode
 
 

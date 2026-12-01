@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, has_flag, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import find_element, unquote_string
 from .kicad_wks_primitives import WksPoint, WksCorner, WksRepeat, parse_option
 
 
@@ -37,19 +38,15 @@ _LINEWIDTH_UNSET = float('nan')
 
 @dataclass
 class WksFont:
-    """Font settings for worksheet text.
-
-    Mirrors the optional sub-fields KiCad emits in ds_data_model_io.cpp:
-    face, linewidth, size, bold, italic, color.
-    """
+    """Font settings for worksheet text."""
     size_x: float = 0.0
     size_y: float = 0.0
     linewidth: float = field(default=_LINEWIDTH_UNSET)
     bold: bool = False
     italic: bool = False
     face: str = ""
-    # KiCad color: r, g, b in [0,255] and a in [0,1]; None means absent.
     color: Optional[Tuple[int, int, int, float]] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'WksFont':
@@ -58,7 +55,8 @@ class WksFont:
         if not elem:
             return cls()
 
-        size_elem = find_element(elem, 'size')
+        reader = SexpReader(elem, start_index=1)
+        size_elem = reader.take_last('size')
         if size_elem:
             size_x = float(size_elem[1]) if len(size_elem) > 1 else 0.0
             size_y = float(size_elem[2]) if len(size_elem) > 2 else size_x
@@ -66,14 +64,16 @@ class WksFont:
             size_x = 0.0
             size_y = 0.0
 
-        lw_elem = find_element(elem, 'linewidth')
+        lw_elem = reader.take_last('linewidth')
         linewidth = float(lw_elem[1]) if lw_elem and len(lw_elem) > 1 else _LINEWIDTH_UNSET
-        bold = has_flag(elem, 'bold')
-        italic = has_flag(elem, 'italic')
-        face = unquote_string(get_value(elem, 'face', ''))
+        bold_present, bold_val, _ = reader.take_flag('bold')
+        bold = bool(bold_val) if bold_present else False
+        italic_present, italic_val, _ = reader.take_flag('italic')
+        italic = bool(italic_val) if italic_present else False
+        face = unquote_string(reader.take_value('face', ''))
 
         color: Optional[Tuple[int, int, int, float]] = None
-        color_elem = find_element(elem, 'color')
+        color_elem = reader.take_last('color')
         if color_elem and len(color_elem) >= 5:
             color = (int(color_elem[1]), int(color_elem[2]),
                      int(color_elem[3]), float(color_elem[4]))
@@ -86,6 +86,7 @@ class WksFont:
             italic=italic,
             face=face,
             color=color,
+            _unknown_sexp=reader.remaining(),
         )
 
     def to_sexp(self) -> list:
@@ -111,23 +112,16 @@ class WksFont:
             r, g, b, a = self.color
             result.append(['color', r, g, b, a])
 
-        # Only emit (font ...) when at least one option is non-default —
-        # KiCad guards with the same predicate (line 260 of the writer).
+        append_unclaimed(result, self._unknown_sexp)
         return result if len(result) > 1 else []
 
 
 @dataclass
 class WksTbText:
-    """Title block text element in a worksheet.
-
-    Text can contain format codes that are substituted with
-    document metadata when rendered.
-    """
+    """Title block text element in a worksheet."""
     text: str = ""
     pos: WksPoint = field(default_factory=WksPoint)
     font: WksFont = field(default_factory=WksFont)
-    # Free-form justify tokens (KiCad emits any of: center, right, top, bottom).
-    # Stored as a list of bare tokens to preserve the exact set.
     justify: list = field(default_factory=list)
     rotate: float = 0.0
     name: str = ""
@@ -137,26 +131,33 @@ class WksTbText:
     max_len: float = 0.0  # Maximum text length (0 = unlimited)
     max_height: float = 0.0  # Maximum text height (0 = unlimited)
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'WksTbText':
         """Parse from (tbtext "text" ...) element."""
-        # Text is the second element (after 'tbtext')
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        pos = cls._parse_pos(sexp)
-        font = WksFont.from_sexp(sexp)
-        rotate = float(get_value(sexp, 'rotate', 0.0))
-        name = unquote_string(get_value(sexp, 'name', ''))
-        comment = unquote_string(get_value(sexp, 'comment', ''))
-        option = parse_option(sexp)
-        repeat = WksRepeat.from_sexp(sexp)
-        max_len = float(get_value(sexp, 'maxlen', 0.0))
-        max_height = float(get_value(sexp, 'maxheight', 0.0))
+        pos_elem = reader.take_last('pos')
+        pos = cls._parse_pos(['tbtext', pos_elem] if pos_elem else [])
+        font_elem = reader.take_last('font')
+        font = WksFont.from_sexp(['tbtext', font_elem]) if font_elem is not None else WksFont()
+        rotate = float(reader.take_value('rotate', 0.0))
+        name = unquote_string(reader.take_value('name', ''))
+        comment = unquote_string(reader.take_value('comment', ''))
+        opt_elem = reader.take_last('option')
+        option = parse_option(['tbtext', opt_elem] if opt_elem else [])
+        repeat_count = int(reader.take_value('repeat', 1))
+        incr_x = float(reader.take_value('incrx', 0.0))
+        incr_y = float(reader.take_value('incry', 0.0))
+        incr_label = int(reader.take_value('incrlabel', 0))
+        repeat = WksRepeat(count=repeat_count, incr_x=incr_x, incr_y=incr_y, incr_label=incr_label)
+        max_len = float(reader.take_value('maxlen', 0.0))
+        max_height = float(reader.take_value('maxheight', 0.0))
 
-        # Justify is one or more bare tokens from {center, right, top, bottom}.
-        justify_elem = find_element(sexp, 'justify')
+        justify_elem = reader.take_last('justify')
         justify: list = []
         if justify_elem:
             for item in justify_elem[1:]:
@@ -175,6 +176,7 @@ class WksTbText:
             repeat=repeat,
             max_len=max_len,
             max_height=max_height,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -228,4 +230,5 @@ class WksTbText:
         if self.comment:
             result.append(['comment', QuotedString(self.comment)])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-from .kicad_base import find_element, get_value, unquote_string
+from .kicad_base import find_element, unquote_string
 from .kicad_primitives import Stroke
 from .kicad_sexpr import SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 
 
 if TYPE_CHECKING:
@@ -43,6 +44,7 @@ class SymFill:
     """Fill settings for symbol graphics."""
     type: SymFillType = SymFillType.NONE
     color: Optional[Tuple[int, int, int, float]] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymFill':
@@ -50,7 +52,8 @@ class SymFill:
         fill_elem = find_element(sexp, 'fill')
         if not fill_elem:
             return cls()
-        type_str = get_value(fill_elem, 'type', 'none')
+        reader = SexpReader(fill_elem, start_index=1)
+        type_str = reader.take_value('type', 'none')
         try:
             fill_type = SymFillType(type_str)
         except ValueError:
@@ -58,12 +61,12 @@ class SymFill:
 
         # Parse color if present: (color R G B A)
         color = None
-        color_elem = find_element(fill_elem, 'color')
+        color_elem = reader.take_last('color')
         if color_elem and len(color_elem) >= 5:
             color = (int(color_elem[1]), int(color_elem[2]),
                      int(color_elem[3]), float(color_elem[4]))
 
-        return cls(type=fill_type, color=color)
+        return cls(type=fill_type, color=color, _unknown_sexp=reader.remaining())
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
@@ -71,6 +74,7 @@ class SymFill:
         if self.color:
             result.append(['color', self.color[0], self.color[1],
                           self.color[2], self.color[3]])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -84,27 +88,34 @@ class SymRectangle:
     stroke: Stroke = field(default_factory=Stroke)
     fill: SymFill = field(default_factory=SymFill)
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymRectangle':
         """Parse from (rectangle (start X Y) (end X Y) (stroke ...) (fill ...))."""
-        start_elem = find_element(sexp, 'start')
-        end_elem = find_element(sexp, 'end')
+        reader = SexpReader(sexp, start_index=1)
+        start_elem = reader.take_last('start')
+        end_elem = reader.take_last('end')
 
         start_x = float(start_elem[1]) if start_elem and len(start_elem) > 1 else 0.0
         start_y = float(start_elem[2]) if start_elem and len(start_elem) > 2 else 0.0
         end_x = float(end_elem[1]) if end_elem and len(end_elem) > 1 else 0.0
         end_y = float(end_elem[2]) if end_elem and len(end_elem) > 2 else 0.0
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid')) if get_value(sexp, 'uuid') else None
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['rectangle', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['rectangle', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             start_x=start_x, start_y=start_y,
             end_x=end_x, end_y=end_y,
-            stroke=stroke, fill=fill, uuid=uuid,
+            stroke=stroke, fill=fill, uuid=uuid or None,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -115,8 +126,9 @@ class SymRectangle:
         result.append(['end', self.end_x, self.end_y])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
-            result.append(['uuid', self.uuid])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', self.uuid or ''])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

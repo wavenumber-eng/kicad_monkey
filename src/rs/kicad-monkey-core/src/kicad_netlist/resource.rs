@@ -2,12 +2,11 @@ use crate::{ProjectError, SourceBundleError, SourceBundleErrorKind};
 
 pub(super) struct StringBudget {
     used: usize,
-    maximum: usize,
 }
 
 impl StringBudget {
-    pub(super) const fn new(maximum: usize) -> Self {
-        Self { used: 0, maximum }
+    pub(super) const fn new(_maximum: usize) -> Self {
+        Self { used: 0 }
     }
 
     pub(super) fn reserve(&mut self, bytes: usize) -> Result<(), SourceBundleError> {
@@ -15,11 +14,6 @@ impl StringBudget {
             .used
             .checked_add(bytes)
             .ok_or_else(|| limit_error("KiCad netlist retained string bytes overflow"))?;
-        if self.used > self.maximum {
-            return Err(limit_error(
-                "KiCad netlist retained string bytes exceed their limit",
-            ));
-        }
         Ok(())
     }
 
@@ -31,11 +25,6 @@ impl StringBudget {
             self.reserve(value)?;
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub(super) const fn used(&self) -> usize {
-        self.used
     }
 }
 

@@ -2,13 +2,12 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    KiCadNetlist, KiCadNetlistLimits, ProjectDocument, ProjectLimits, SchematicBundleIndex,
-    SchematicBundleLimits, SourceBundle, SourceBundleErrorKind, SourceBundleLimits,
-    build_kicad_netlist, emit_kicad_netlist,
+    KiCadNetlist, ProjectDocument, SchematicBundleIndex, SourceBundle, build_kicad_netlist,
+    emit_kicad_netlist,
 };
 
 #[test]
-fn empty_version_e_emit_matches_python_exactly_and_fails_closed() {
+fn empty_version_e_emit_matches_python_exactly() {
     let netlist = KiCadNetlist {
         nets: Vec::new(),
         components: Vec::new(),
@@ -18,29 +17,68 @@ fn empty_version_e_emit_matches_python_exactly_and_fails_closed() {
         sheets: Vec::new(),
     };
     let expected = "(export\n  (version \"E\"\n  )\n  (design\n    (source \"\"\n    )\n    (date \"\"\n    )\n    (tool \"kicad_monkey\"\n    )\n  )\n  (components\n  )\n  (libparts\n  )\n  (libraries\n  )\n  (nets\n  )\n)\n";
-    let output = emit_kicad_netlist(&netlist, "", "", "kicad_monkey", expected.len())
-        .expect("exact output limit");
+    let output = emit_kicad_netlist(&netlist, "", "", "kicad_monkey").expect("netlist emits");
     assert_eq!(output, expected);
-    assert_eq!(
-        emit_kicad_netlist(&netlist, "", "", "kicad_monkey", expected.len() - 1)
-            .expect_err("one under")
-            .kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
 }
 
 #[test]
 fn native_materializer_emits_components_libparts_sheets_and_resolved_nets() {
     let index = structural_index();
-    let netlist =
-        build_kicad_netlist(&index, None, KiCadNetlistLimits::default()).expect("native netlist");
+    let netlist = build_kicad_netlist(&index, None).expect("native netlist");
     assert_structural_netlist(&netlist);
     assert!(netlist.net_classes.is_empty());
     assert!(netlist.nets.iter().all(|net| net.net_class.is_empty()));
-    let output = emit_kicad_netlist(&netlist, "root.kicad_sch", "", "kicad_monkey", 1_000_000)
+    let output = emit_kicad_netlist(&netlist, "root.kicad_sch", "", "kicad_monkey")
         .expect("version-E output");
     let reparsed = kicad_monkey_core::sexpr::parse(&output).expect("valid S-expression");
     assert!(matches!(reparsed, kicad_monkey_core::sexpr::Sexp::List(_)));
+}
+
+#[test]
+fn off_board_symbol_pins_name_nets_but_are_not_terminals() {
+    // appz#802: kicad-cli lists no pin of an `(on_board no)` symbol, as it
+    // lists no such component, yet the pin still joins and names its net.
+    let index = single_index(
+        br#"(kicad_sch
+          (uuid root)
+          (lib_symbols
+            (symbol "Demo:One"
+              (symbol "Demo:One_1_1"
+                (pin passive line (at 0 0 0) (name "~") (number "1")))))
+          (symbol (lib_id "Demo:One") (lib_name "Demo:One") (at 0 0 0) (on_board no)
+            (uuid joined) (property "Reference" "R1") (property "Value" "One"))
+          (symbol (lib_id "Demo:One") (lib_name "Demo:One") (at 10 0 0)
+            (uuid listed) (property "Reference" "R2") (property "Value" "One"))
+          (symbol (lib_id "Demo:One") (lib_name "Demo:One") (at 0 20 0) (on_board no)
+            (uuid alone) (property "Reference" "R3") (property "Value" "One"))
+          (wire (pts (xy 0 0) (xy 10 0)) (uuid joining-wire)))"#,
+    );
+    let netlist = build_kicad_netlist(&index, None).expect("native netlist");
+    assert_eq!(
+        netlist
+            .components
+            .iter()
+            .map(|component| component.reference.as_str())
+            .collect::<Vec<_>>(),
+        ["R2"]
+    );
+    // Without R1's pin, R2's lone pin would be named `unconnected-(R2-Pad1)`;
+    // R3's own net has no other pin, so it is not listed.
+    assert_eq!(
+        netlist
+            .nets
+            .iter()
+            .map(|net| {
+                let terminals = net
+                    .terminals
+                    .iter()
+                    .map(|terminal| (terminal.designator.as_str(), terminal.pin.as_str()))
+                    .collect::<Vec<_>>();
+                (net.name.as_str(), terminals)
+            })
+            .collect::<Vec<_>>(),
+        [("Net-(R1-Pad1)", vec![("R2", "1")])]
+    );
 }
 
 #[test]
@@ -67,8 +105,7 @@ fn multi_unit_tstamps_preserve_nonprimary_source_order_then_lowest_uuid_primary(
             (at 30 0 0) (unit 2) (uuid d31054c5-0fcb-49eb-903b-e65f43072f2d)
             (property "Reference" "U1") (property "Value" "Multi")))"#,
     );
-    let netlist =
-        build_kicad_netlist(&index, None, KiCadNetlistLimits::default()).expect("native netlist");
+    let netlist = build_kicad_netlist(&index, None).expect("native netlist");
     assert_eq!(netlist.components.len(), 1);
     assert_eq!(
         netlist.components[0].instance_uuids,
@@ -121,6 +158,16 @@ fn assert_off_board_child_is_retained(netlist: &KiCadNetlist) {
             .map(String::as_str),
         Some("")
     );
+    // As kicad-cli (`SCH_SHEET_PATH::GetExcludedFromBoard` in
+    // `makeListOfNets`), a pin on an off-board sheet is no net node, and its
+    // net, which has no other pin, is not listed.
+    assert!(
+        netlist
+            .nets
+            .iter()
+            .flat_map(|net| &net.terminals)
+            .all(|terminal| terminal.designator != "C1")
+    );
 }
 
 #[test]
@@ -136,136 +183,19 @@ fn project_patterns_assign_the_first_declared_valid_net_class() {
         ]
       }
     }"#;
-    let document = ProjectDocument::parse(project.to_owned(), ProjectLimits::default())
-        .expect("project settings");
-    let netlist = build_kicad_netlist(
-        &structural_index(),
-        Some(document.view()),
-        KiCadNetlistLimits::default(),
-    )
-    .expect("native netlist");
+    let document = ProjectDocument::parse(project.to_owned()).expect("project settings");
+    let netlist =
+        build_kicad_netlist(&structural_index(), Some(document.view())).expect("native netlist");
     assert!(!netlist.nets.is_empty());
     assert!(netlist.nets.iter().all(|net| net.net_class == "Power"));
 }
 
-#[test]
-fn aggregate_wildcard_work_accepts_exact_and_rejects_one_under() {
-    let index = single_index(
-        br#"(kicad_sch
-          (uuid root)
-          (lib_symbols
-            (symbol "Demo:One"
-              (symbol "Demo:One_1_1"
-                (pin passive line (at 0 0 0) (name "P") (number "1")))))
-          (global_label "ALPHA" (shape input) (at 0 0 0) (uuid alpha))
-          (global_label "BETA" (shape input) (at 10 0 0) (uuid beta))
-          (symbol (lib_id "Demo:One") (lib_name "Demo:One")
-            (at 0 0 0) (uuid alpha-symbol)
-            (property "Reference" "U1") (property "Value" "One"))
-          (symbol (lib_id "Demo:One") (lib_name "Demo:One")
-            (at 10 0 0) (uuid beta-symbol)
-            (property "Reference" "U2") (property "Value" "One")))"#,
-    );
-    let project = ProjectDocument::parse(
-        r#"{
-          "net_settings": {
-            "classes": [{"name":"Default"}, {"name":"Signals"}],
-            "netclass_patterns": [
-              {"pattern":"NO*", "netclass":"Signals"},
-              {"pattern":"A*", "netclass":"Signals"}
-            ]
-          }
-        }"#
-        .to_owned(),
-        ProjectLimits::default(),
-    )
-    .expect("project patterns");
-    // ALPHA charges 26 + 19 units; BETA charges 22 + 16 units.
-    let exact_work = 83;
-    build_kicad_netlist(
-        &index,
-        Some(project.view()),
-        KiCadNetlistLimits {
-            max_wildcard_match_work: exact_work,
-            ..KiCadNetlistLimits::default()
-        },
-    )
-    .expect("exact aggregate wildcard work");
-    let error = build_kicad_netlist(
-        &index,
-        Some(project.view()),
-        KiCadNetlistLimits {
-            max_wildcard_match_work: exact_work - 1,
-            ..KiCadNetlistLimits::default()
-        },
-    )
-    .expect_err("one-under aggregate wildcard work");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("wildcard match work"));
-}
-
-#[test]
-fn schematic_title_block_is_bounded_before_model_publication() {
-    let error = structural_index_with_limits(SchematicBundleLimits {
-        max_title_block_children_per_source: 3,
-        ..SchematicBundleLimits::default()
-    })
-    .expect_err("four title-block children exceed the limit");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-
-    let error = structural_index_with_limits(SchematicBundleLimits {
-        max_library_properties_per_symbol: 0,
-        ..SchematicBundleLimits::default()
-    })
-    .expect_err("library properties have an independent limit");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-}
-
-#[test]
-fn independent_materialization_limits_fail_before_publication() {
-    let index = structural_index();
-    for limits in [
-        KiCadNetlistLimits {
-            max_nets: 0,
-            ..KiCadNetlistLimits::default()
-        },
-        KiCadNetlistLimits {
-            max_components: 1,
-            ..KiCadNetlistLimits::default()
-        },
-        KiCadNetlistLimits {
-            max_component_candidates: 1,
-            ..KiCadNetlistLimits::default()
-        },
-        KiCadNetlistLimits {
-            max_libparts: 0,
-            ..KiCadNetlistLimits::default()
-        },
-        KiCadNetlistLimits {
-            max_sheets: 1,
-            ..KiCadNetlistLimits::default()
-        },
-        KiCadNetlistLimits {
-            max_retained_string_bytes: 1,
-            ..KiCadNetlistLimits::default()
-        },
-    ] {
-        assert_eq!(
-            build_kicad_netlist(&index, None, limits)
-                .expect_err("resource limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
-}
-
 fn structural_index() -> SchematicBundleIndex {
-    structural_index_with_limits(SchematicBundleLimits::default()).expect("index")
+    structural_index_with_limits().expect("index")
 }
 
-fn structural_index_with_limits(
-    limits: SchematicBundleLimits,
-) -> Result<SchematicBundleIndex, kicad_monkey_core::SourceBundleError> {
+fn structural_index_with_limits()
+-> Result<SchematicBundleIndex, kicad_monkey_core::SourceBundleError> {
     let project = b"{}".to_vec();
     let root = br#"(kicad_sch
       (uuid structural-root)
@@ -335,8 +265,8 @@ fn structural_index_with_limits(
         type_: "kicad_monkey.source_bundle_manifest".to_owned(),
         version: "a0".to_owned(),
     };
-    let bundle = SourceBundle::from_manifest(manifest, buffers, SourceBundleLimits::default())?;
-    SchematicBundleIndex::build(&bundle, limits)
+    let bundle = SourceBundle::from_manifest(manifest, buffers)?;
+    SchematicBundleIndex::build(&bundle)
 }
 
 fn single_index(root: &[u8]) -> SchematicBundleIndex {
@@ -354,10 +284,9 @@ fn single_index(root: &[u8]) -> SchematicBundleIndex {
         type_: "kicad_monkey.source_bundle_manifest".to_owned(),
         version: "a0".to_owned(),
     };
-    let bundle = SourceBundle::from_manifest(manifest, buffers, SourceBundleLimits::default())
-        .expect("single schematic source bundle");
-    SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("single schematic index")
+    let bundle =
+        SourceBundle::from_manifest(manifest, buffers).expect("single schematic source bundle");
+    SchematicBundleIndex::build(&bundle).expect("single schematic index")
 }
 
 fn descriptor(path: &str, kind: SourceKind, slot: u32, bytes: &[u8]) -> SourceBundleSource {

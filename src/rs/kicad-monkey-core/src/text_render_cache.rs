@@ -1,40 +1,11 @@
 //! Typed native KiCad text render-cache generation and S-expression I/O.
 
 use crate::{
-    Lexer, TextBlockLayoutLimits, TextBlockLayoutRequest, TextContour, TextContourError,
-    TextContourErrorKind, TextContourLimits, TextLayoutRequest, TextPoint, TextTopologyLimits,
-    Token, TokenKind, fracture_text_contours_a0, layout_single_line_text_a0,
-    layout_single_line_text_hinted_a0, layout_text_block_hinted_a0,
+    Lexer, TextBlockLayoutRequest, TextContour, TextContourError, TextContourErrorKind,
+    TextLayoutRequest, TextPoint, Token, TokenKind, fracture_text_contours_a0,
+    layout_single_line_text_a0, layout_single_line_text_hinted_a0, layout_text_block_hinted_a0,
 };
 use std::fmt::{self, Write};
-
-/// Independent limits for cache construction and close-to-format I/O.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextRenderCacheLimits {
-    pub contours: TextContourLimits,
-    pub topology: TextTopologyLimits,
-    pub max_source_bytes: usize,
-    pub max_text_bytes: usize,
-    pub max_polygons: usize,
-    pub max_contours: usize,
-    pub max_points: usize,
-    pub max_output_bytes: usize,
-}
-
-impl Default for TextRenderCacheLimits {
-    fn default() -> Self {
-        Self {
-            contours: TextContourLimits::default(),
-            topology: TextTopologyLimits::default(),
-            max_source_bytes: 64 * 1024 * 1024,
-            max_text_bytes: 16 * 1024 * 1024,
-            max_polygons: 1024 * 1024,
-            max_contours: 1024 * 1024,
-            max_points: 32 * 1024 * 1024,
-            max_output_bytes: 512 * 1024 * 1024,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextRenderCachePolygon {
@@ -75,62 +46,41 @@ impl std::error::Error for TextRenderCacheError {}
 pub fn generate_text_render_cache_a0(
     font_bytes: &[u8],
     request: TextLayoutRequest<'_>,
-    limits: TextRenderCacheLimits,
 ) -> Result<TextRenderCache, TextRenderCacheError> {
-    generate_text_render_cache_with_outline_mode(font_bytes, request, limits, false)
+    generate_text_render_cache_with_outline_mode(font_bytes, request, false)
 }
 
 /// Compose a KiCad-compatible embedded-hinted layout and cache topology.
 pub fn generate_text_render_cache_hinted_a0(
     font_bytes: &[u8],
     request: TextLayoutRequest<'_>,
-    limits: TextRenderCacheLimits,
 ) -> Result<TextRenderCache, TextRenderCacheError> {
-    generate_text_render_cache_with_outline_mode(font_bytes, request, limits, true)
+    generate_text_render_cache_with_outline_mode(font_bytes, request, true)
 }
 
 /// Compose KiCad-compatible multiline/tabbed hinted layout and cache topology.
 pub fn generate_text_render_cache_block_hinted_a0(
     font_bytes: &[u8],
     request: TextBlockLayoutRequest<'_>,
-    mut block_limits: TextBlockLayoutLimits,
-    limits: TextRenderCacheLimits,
 ) -> Result<TextRenderCache, TextRenderCacheError> {
-    if request.shaping.text.len() > limits.max_text_bytes {
-        return Err(limit("$.text", "render-cache text limit exceeded"));
-    }
-    block_limits.contours.shaping.max_text_bytes = block_limits
-        .contours
-        .shaping
-        .max_text_bytes
-        .min(limits.max_text_bytes);
-    block_limits.contours.max_contours =
-        block_limits.contours.max_contours.min(limits.max_contours);
-    block_limits.contours.max_points = block_limits.contours.max_points.min(limits.max_points);
-    let layout = layout_text_block_hinted_a0(font_bytes, request, block_limits)
-        .map_err(map_contour_error)?;
+    let layout = layout_text_block_hinted_a0(font_bytes, request).map_err(map_contour_error)?;
     cache_from_contours(
         request.shaping.text.clone(),
         request.angle_degrees,
         layout.contours,
         &layout.contour_group_sizes,
-        limits,
     )
 }
 
 fn generate_text_render_cache_with_outline_mode(
     font_bytes: &[u8],
     request: TextLayoutRequest<'_>,
-    limits: TextRenderCacheLimits,
     hinted: bool,
 ) -> Result<TextRenderCache, TextRenderCacheError> {
-    if request.shaping.text.len() > limits.max_text_bytes {
-        return Err(limit("$.text", "render-cache text limit exceeded"));
-    }
     let layout = if hinted {
-        layout_single_line_text_hinted_a0(font_bytes, request, limits.contours)
+        layout_single_line_text_hinted_a0(font_bytes, request)
     } else {
-        layout_single_line_text_a0(font_bytes, request, limits.contours)
+        layout_single_line_text_a0(font_bytes, request)
     }
     .map_err(map_contour_error)?;
     cache_from_contours(
@@ -138,7 +88,6 @@ fn generate_text_render_cache_with_outline_mode(
         request.angle_degrees,
         layout.contours,
         &layout.contour_group_sizes,
-        limits,
     )
 }
 
@@ -147,9 +96,7 @@ fn cache_from_contours(
     angle_degrees: f64,
     contours: Vec<TextContour>,
     group_sizes: &[usize],
-    limits: TextRenderCacheLimits,
 ) -> Result<TextRenderCache, TextRenderCacheError> {
-    let base_topology_limits = limits.topology;
     // KiCad's saved-cache writer fractures each drawn glyph's polygon set
     // independently, so hole fracture and the Simplify seam and outer
     // reordering are all scoped to one glyph group; glyph draw order itself
@@ -167,26 +114,13 @@ fn cache_from_contours(
                     "contour group sizes overrun the layout contours",
                 )
             })?;
-        let mut topology_limits = base_topology_limits;
-        topology_limits.max_output_polygons = topology_limits
-            .max_output_polygons
-            .min(limits.max_polygons.saturating_sub(polygons.len()))
-            .min(limits.max_contours.saturating_sub(polygons.len()));
-        topology_limits.max_output_points = topology_limits
-            .max_output_points
-            .min(limits.max_points.saturating_sub(output_points));
-        let topology =
-            fracture_text_contours_a0(group, topology_limits).map_err(map_contour_error)?;
+        let topology = fracture_text_contours_a0(group).map_err(map_contour_error)?;
         let fractured = topology.contours;
-        if polygons.len().saturating_add(fractured.len()) > limits.max_polygons {
-            return Err(limit("$.polygons", "render-cache polygon limit exceeded"));
-        }
         let group_points = fractured.iter().try_fold(0usize, |total, contour| {
             total.checked_add(contour.points.len())
         });
         output_points = group_points
             .and_then(|points| output_points.checked_add(points))
-            .filter(|points| *points <= limits.max_points)
             .ok_or_else(|| limit("$.points", "render-cache point limit exceeded"))?;
         polygons.extend(fractured.into_iter().map(|contour| TextRenderCachePolygon {
             contours: vec![contour],
@@ -207,25 +141,18 @@ fn cache_from_contours(
 }
 
 /// Parse exactly one `(render_cache ...)` form without building a generic tree.
-pub fn read_text_render_cache_a0(
-    source: &[u8],
-    limits: TextRenderCacheLimits,
-) -> Result<TextRenderCache, TextRenderCacheError> {
-    if source.len() > limits.max_source_bytes {
-        return Err(limit("$", "render-cache source limit exceeded"));
-    }
+pub fn read_text_render_cache_a0(source: &[u8]) -> Result<TextRenderCache, TextRenderCacheError> {
     let text = std::str::from_utf8(source)
         .map_err(|_| syntax("$", "render-cache source must be UTF-8"))?;
-    CacheParser::new(text, limits).parse()
+    CacheParser::new(text).parse()
 }
 
 /// Emit one typed cache using KiCad-compatible nested S-expression layout.
 pub fn write_text_render_cache_a0(
     cache: &TextRenderCache,
-    limits: TextRenderCacheLimits,
 ) -> Result<Vec<u8>, TextRenderCacheError> {
-    validate_cache(cache, limits)?;
-    let mut output = BoundedText::new(limits.max_output_bytes);
+    validate_cache(cache)?;
+    let mut output = BoundedText::new();
     output.push_str("(render_cache \"")?;
     escape_quoted(&cache.text, &mut output)?;
     output.push_str("\" ")?;
@@ -249,18 +176,9 @@ pub fn write_text_render_cache_a0(
     Ok(output.text.into_bytes())
 }
 
-fn validate_cache(
-    cache: &TextRenderCache,
-    limits: TextRenderCacheLimits,
-) -> Result<(), TextRenderCacheError> {
-    if cache.text.len() > limits.max_text_bytes {
-        return Err(limit("$.text", "render-cache text limit exceeded"));
-    }
+fn validate_cache(cache: &TextRenderCache) -> Result<(), TextRenderCacheError> {
     if !cache.angle_degrees.is_finite() {
         return Err(invalid("$.angle", "render-cache angle must be finite"));
-    }
-    if cache.polygons.len() > limits.max_polygons {
-        return Err(limit("$.polygons", "render-cache polygon limit exceeded"));
     }
     let mut contours = 0usize;
     let mut points = 0usize;
@@ -268,7 +186,6 @@ fn validate_cache(
         charge(
             &mut contours,
             polygon.contours.len(),
-            limits.max_contours,
             "$.polygons[*].contours",
             "render-cache contour limit exceeded",
         )?;
@@ -276,7 +193,6 @@ fn validate_cache(
             charge(
                 &mut points,
                 contour.points.len(),
-                limits.max_points,
                 "$.polygons[*].contours[*].points",
                 "render-cache point limit exceeded",
             )?;
@@ -297,16 +213,14 @@ fn validate_cache(
 
 struct CacheParser<'a> {
     tokens: Lexer<'a>,
-    limits: TextRenderCacheLimits,
     contour_count: usize,
     point_count: usize,
 }
 
 impl<'a> CacheParser<'a> {
-    fn new(source: &'a str, limits: TextRenderCacheLimits) -> Self {
+    fn new(source: &'a str) -> Self {
         Self {
             tokens: Lexer::new(source),
-            limits,
             contour_count: 0,
             point_count: 0,
         }
@@ -326,9 +240,6 @@ impl<'a> CacheParser<'a> {
                 TokenKind::Right => break,
                 TokenKind::Left => {
                     self.expect_atom("polygon")?;
-                    if polygons.len() >= self.limits.max_polygons {
-                        return Err(limit("$.polygons", "render-cache polygon limit exceeded"));
-                    }
                     polygons.push(self.parse_polygon()?);
                 }
                 _ => return Err(syntax("$.polygons", "expected render-cache polygon")),
@@ -355,7 +266,6 @@ impl<'a> CacheParser<'a> {
                     charge(
                         &mut self.contour_count,
                         1,
-                        self.limits.max_contours,
                         "$.polygons[*].contours",
                         "render-cache contour limit exceeded",
                     )?;
@@ -378,7 +288,6 @@ impl<'a> CacheParser<'a> {
                     charge(
                         &mut self.point_count,
                         1,
-                        self.limits.max_points,
                         "$.polygons[*].contours[*].points",
                         "render-cache point limit exceeded",
                     )?;
@@ -399,17 +308,8 @@ impl<'a> CacheParser<'a> {
 
     fn parse_text(&self, token: Token<'_>) -> Result<String, TextRenderCacheError> {
         match token.kind {
-            TokenKind::QuotedString => {
-                crate::sexpr::decode_quoted_with_limit(token.lexeme, self.limits.max_text_bytes)
-                    .ok_or_else(|| limit("$.text", "render-cache text limit exceeded"))
-            }
-            TokenKind::Atom => {
-                if token.lexeme.len() > self.limits.max_text_bytes {
-                    Err(limit("$.text", "render-cache text limit exceeded"))
-                } else {
-                    Ok(token.lexeme.to_owned())
-                }
-            }
+            TokenKind::QuotedString => Ok(crate::sexpr::decode_quoted(token.lexeme)),
+            TokenKind::Atom => Ok(token.lexeme.to_owned()),
             _ => Err(syntax("$.text", "expected render-cache text scalar")),
         }
     }
@@ -460,14 +360,12 @@ fn parse_number(token: Token<'_>, path: &'static str) -> Result<f64, TextRenderC
 
 struct BoundedText {
     text: String,
-    max_bytes: usize,
 }
 
 impl BoundedText {
-    fn new(max_bytes: usize) -> Self {
+    fn new() -> Self {
         Self {
             text: String::new(),
-            max_bytes,
         }
     }
 
@@ -483,17 +381,8 @@ impl BoundedText {
         Ok(())
     }
 
-    fn reserve(&self, additional: usize) -> Result<(), TextRenderCacheError> {
-        if self
-            .text
-            .len()
-            .checked_add(additional)
-            .is_none_or(|length| length > self.max_bytes)
-        {
-            Err(limit("$", "render-cache output byte limit exceeded"))
-        } else {
-            Ok(())
-        }
+    fn reserve(&self, _additional: usize) -> Result<(), TextRenderCacheError> {
+        Ok(())
     }
 }
 
@@ -530,16 +419,12 @@ fn escape_quoted(value: &str, output: &mut BoundedText) -> Result<(), TextRender
 fn charge(
     value: &mut usize,
     amount: usize,
-    maximum: usize,
     path: &'static str,
     message: &'static str,
 ) -> Result<(), TextRenderCacheError> {
     let next = value
         .checked_add(amount)
         .ok_or_else(|| limit(path, message))?;
-    if next > maximum {
-        return Err(limit(path, message));
-    }
     *value = next;
     Ok(())
 }

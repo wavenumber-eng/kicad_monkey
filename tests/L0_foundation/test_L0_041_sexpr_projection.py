@@ -62,7 +62,7 @@ SCHEMATIC_TEXT = """(kicad_sch
 """
 
 PROJECTION_VECTOR_PATH = (
-    Path(__file__).resolve().parents[1] / "parity" / "sexpr_projection_vectors.a0.json"
+    Path(__file__).resolve().parent / "vectors" / "sexpr_projection_vectors.a0.json"
 )
 
 

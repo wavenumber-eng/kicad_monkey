@@ -1,0 +1,72 @@
+{
+  "board": "input/toon_masks.kicad_pcb",
+  "component": "U1",
+  "illustrator": {
+    "uncut": "uncut.b0.json",
+    "clipped": "clipped.b0.json",
+    "rule": "A fake illustrator answers every request for U1's model, in both views: clipped.b0.json when the request has clipping planes, else uncut.b0.json. Both results are one rectangle in view coordinates, x in [-8, 8] and y in [-6, 8], so U1 covers the board region x in [-4, 12], y in [2, 16]. The rectangle is symmetric in x, so one result serves both views; it is not symmetric in y."
+  },
+  "raster": {
+    "dpi": 254,
+    "channel_tolerance": 2
+  },
+  "colors": {
+    "aperture": "#FF0000",
+    "surface": "#0000FF"
+  },
+  "expect": {
+    "aperture": "the uncut colour, opaque: the board is open here, so the whole model shows",
+    "surface": "the clipped colour, opaque: board material is here, so only the clipped model shows",
+    "none": "fully transparent: no model is drawn here"
+  },
+  "frame": "at_mm is a KiCad board coordinate in mm, y down. A test maps it to its pixel through the rendered SVG: canvas = at_mm - canvas origin (the board's bounding-box minimum); a mirrored view reflects canvas x about the canvas width; the root viewBox then gives the pixel. Every point lies at least 1 mm from any edge of the model, the outline, the cutout, the bore and the via.",
+  "views": [
+    {
+      "side": "top",
+      "layers": ["ILLUSTRATION_TOP"],
+      "mirror": false
+    },
+    {
+      "side": "bottom",
+      "layers": ["ILLUSTRATION_BOTTOM"],
+      "mirror": true
+    }
+  ],
+  "points": [
+    {
+      "name": "outside_edge",
+      "at_mm": [-2.0, 9.0],
+      "expect": "aperture"
+    },
+    {
+      "name": "on_material",
+      "at_mm": [2.0, 4.0],
+      "expect": "surface"
+    },
+    {
+      "name": "npth_bore",
+      "at_mm": [8.0, 6.0],
+      "expect": "aperture"
+    },
+    {
+      "name": "tented_via",
+      "at_mm": [8.0, 14.0],
+      "expect": "surface"
+    },
+    {
+      "name": "interior_cutout",
+      "at_mm": [10.0, 10.0],
+      "expect": "aperture"
+    },
+    {
+      "name": "off_model",
+      "at_mm": [20.0, 10.0],
+      "expect": "none"
+    },
+    {
+      "name": "off_model_below",
+      "at_mm": [4.0, 18.0],
+      "expect": "none"
+    }
+  ]
+}

@@ -1,0 +1,435 @@
+"""HTML5 shell templates and interactive client script for the kicad-monkey Blue Phosphor docs site."""
+
+from __future__ import annotations
+
+import html
+import os
+import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import lru_cache
+
+from ._markdown import TocEntry
+
+
+@lru_cache(maxsize=1)
+def _default_build_stamp() -> str:
+    now = datetime.now(timezone.utc).strftime("%Y.%m.%d %H:%M UTC")
+    sha = os.environ.get("GITHUB_SHA", "").strip()[:7]
+    if not sha:
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0:
+                sha = proc.stdout.strip()[:7]
+        except OSError:
+            sha = ""
+    return f"{now} ({sha})" if sha else now
+
+
+# Left-facing KiCad Monkey mark (cad/kicad_monkey/assets/monkey/kicad-monkey.txt)
+MONKEY_ASCII_ART = """          ▓▓▓▓▓▓▓▓▓▓
+        ▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+      ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+    ▓▓▓▓░░░░░░▓▓░░░░░░▓▓▓▓
+░░░░▓▓░░░░░░░░░░░░░░░░░░▓▓░░░░
+░░░░▓▓░░████░░░░░░████░░▓▓░░░░
+  ░░▓▓░░██  ░░░░░░██  ░░▓▓░░
+    ▓▓░░░░░░░░░░░░░░░░░░▓▓
+      ▓▓░░░░░░░░░░░░░░▓▓
+        ▓▓▓▓░░░░░░▓▓▓▓
+   ▒░       ▓▓▓▓▓▓
+  ▓▓      ▓▓▓▓▓▓▓▓▓▓
+  ▓▓▓▓    ▓▓▓▓▓▓▓▓▓▓
+    ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓
+        ▓▓▓▓░░▓▓░░▓▓▓▓"""
+
+
+def _build_mini_monkey_svg(
+    art: str,
+    *,
+    css_class: str = "mk-brand-monkey",
+    aria_label: str | None = None,
+) -> str:
+    """Build a crisp aspect-matched inline SVG icon from the KiCad Monkey ASCII art."""
+    cell_w, cell_h = 11, 21
+    opacity_map = {"█": "1", "▓": "0.82", "▒": "0.56", "░": "0.34"}
+    lines = art.splitlines()
+    cols = max((len(line) for line in lines), default=1)
+    rows = len(lines)
+    rects: list[str] = []
+    for y, line in enumerate(lines):
+        x = 0
+        while x < len(line):
+            ch = line[x]
+            op = opacity_map.get(ch)
+            if op is None:
+                x += 1
+                continue
+            end = x + 1
+            while end < len(line) and line[end] == ch:
+                end += 1
+            rects.append(
+                f'<rect x="{x * cell_w}" y="{y * cell_h}" '
+                f'width="{(end - x) * cell_w}" height="{cell_h}" '
+                f'fill="currentColor" opacity="{op}"/>'
+            )
+            x = end
+    a11y = (
+        f'role="img" aria-label="{html.escape(aria_label, quote=True)}"'
+        if aria_label
+        else 'aria-hidden="true" focusable="false"'
+    )
+    return (
+        f'<svg class="{css_class}" viewBox="0 0 {cols * cell_w} {rows * cell_h}" '
+        f'shape-rendering="crispEdges" {a11y}>{"".join(rects)}</svg>'
+    )
+
+
+MINI_MONKEY_SVG = _build_mini_monkey_svg(MONKEY_ASCII_ART)
+HERO_MONKEY_SVG = _build_mini_monkey_svg(
+    MONKEY_ASCII_ART,
+    css_class="monkey-art-svg",
+    aria_label="kicad monkey logo",
+)
+
+
+@dataclass(frozen=True)
+class NavLink:
+    label: str
+    href: str
+
+
+@dataclass(frozen=True)
+class NavGroup:
+    heading: str
+    links: tuple[NavLink, ...]
+    default_open: bool = True
+
+
+@dataclass(frozen=True)
+class NavSection:
+    heading: str
+    links: tuple[NavLink, ...] = ()
+    groups: tuple[NavGroup, ...] = ()
+
+
+def relative_prefix(page_rel_path: str) -> str:
+    depth = page_rel_path.count("/")
+    return "../" * depth
+
+
+def render_page(
+    *,
+    title: str,
+    version: str,
+    page_rel_path: str,
+    active_section: str,
+    sidebar: tuple[NavSection, ...],
+    body_html: str,
+    toc: tuple[TocEntry, ...] = (),
+    codename: str = "",
+    built_at: str | None = None,
+) -> str:
+    prefix = relative_prefix(page_rel_path)
+    top_items = (
+        ("home", "Home", f"{prefix}index.html"),
+        ("guides", "Guides", f"{prefix}guides/index.html"),
+        ("cli", "CLI (kcr)", f"{prefix}cli/index.html"),
+        ("examples", "Examples", f"{prefix}examples/index.html"),
+        ("api", "Python API", f"{prefix}api/index.html"),
+        ("rust", "Rust", f"{prefix}rust/index.html"),
+        ("contracts", "Contracts", f"{prefix}contracts/index.html"),
+        ("releases", "Releases", f"{prefix}releases/index.html"),
+        ("fonts", "Fonts", f"{prefix}fonts/index.html"),
+    )
+    topnav_html = "".join(
+        f'<a href="{html.escape(href, quote=True)}"'
+        f"{' data-active=\"true\"' if key == active_section else ''}>"
+        f"{html.escape(label)}</a>"
+        for key, label, href in top_items
+    )
+
+    sidebar_parts: list[str] = [
+        '<div class="mk-drawer-head">'
+        '<span class="eyebrow" style="margin:0;">Navigation</span>'
+        '<button type="button" class="mk-drawer-close" id="mk-drawer-close" aria-label="Close navigation">&times;</button>'
+        "</div>"
+        f'<nav class="mk-drawer-topnav" aria-label="Sections">{topnav_html}</nav>'
+        '<div class="mk-search-box">'
+        '<input type="search" id="mk-global-search" placeholder="Search docs, CLI, Python &amp; Rust API..." aria-label="Search documentation">'
+        '<div class="mk-search-results" id="mk-search-results"></div>'
+        "</div>"
+    ]
+
+    def _render_nav_links(links: tuple[NavLink, ...]) -> str:
+        items: list[str] = ["<ul>"]
+        for link in links:
+            full_href = f"{prefix}{link.href}"
+            active_attr = ' data-active="true"' if link.href == page_rel_path else ""
+            items.append(
+                f'<li><a href="{html.escape(full_href, quote=True)}"{active_attr}>'
+                f"{html.escape(link.label)}</a></li>"
+            )
+        items.append("</ul>")
+        return "".join(items)
+
+    for section in sidebar:
+        sidebar_parts.append(f"<h3>{html.escape(section.heading)}</h3>")
+        if section.links:
+            sidebar_parts.append(_render_nav_links(section.links))
+        for group in section.groups:
+            is_open = group.default_open or any(
+                link.href == page_rel_path for link in group.links
+            )
+            open_attr = " open" if is_open else ""
+            sidebar_parts.append(
+                f'<details class="mk-nav-group"{open_attr}>'
+                f'<summary class="mk-nav-group-title">{html.escape(group.heading)}</summary>'
+                f"{_render_nav_links(group.links)}"
+                "</details>"
+            )
+
+    toc_html = ""
+    inline_toc_html = ""
+    no_toc_attr = ' data-no-toc="true"'
+    if toc:
+        no_toc_attr = ""
+        toc_items = "".join(
+            f'<li data-level="{item.level}">'
+            f'<a href="#{html.escape(item.slug, quote=True)}">{html.escape(item.title)}</a>'
+            "</li>"
+            for item in toc
+        )
+        toc_html = f'<aside class="mk-toc"><h4>On This Page</h4><ul>{toc_items}</ul></aside>'
+        inline_toc_html = (
+            '<details class="mk-inline-toc">'
+            f"<summary>On This Page ({len(toc)})</summary>"
+            f"<ul>{toc_items}</ul>"
+            "</details>"
+        )
+
+    version_badge = (
+        f"v{html.escape(version)} &middot; {html.escape(codename)}"
+        if codename
+        else f"v{html.escape(version)}"
+    )
+    build_stamp = html.escape(built_at if built_at is not None else _default_build_stamp())
+    footer_html = (
+        '<footer class="mk-page-footer">'
+        f"<span>kicad-monkey {version_badge}</span>"
+        '<span class="mk-page-footer-sep">&middot;</span>'
+        f"<span>Docs updated {build_stamp}</span>"
+        "</footer>"
+    )
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en" data-theme="blue" data-font="stroke">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>{html.escape(title)} — kicad-monkey</title>\n"
+        f'<link rel="stylesheet" href="{html.escape(prefix, quote=True)}assets/kicad-monkey-docs.css">\n'
+        "<script>"
+        "(function(){try{"
+        "var t=localStorage.getItem('km-docs-theme');"
+        "if(t==='light'||t==='blue')document.documentElement.setAttribute('data-theme',t);"
+        "if(localStorage.getItem('km-docs-sidebar')==='collapsed')document.documentElement.setAttribute('data-sidebar-collapsed','true');"
+        "}catch(e){}})();"
+        "</script>\n"
+        "</head>\n"
+        f'<body data-root-prefix="{html.escape(prefix, quote=True)}">\n'
+        '<header class="mk-topbar">\n'
+        '  <div class="mk-topbar-left">\n'
+        '    <button type="button" class="mk-nav-toggle" id="mk-sidebar-toggle" aria-controls="mk-sidebar" aria-expanded="false" title="Toggle navigation sidebar">&#9776; Nav</button>\n'
+        f'    <a class="mk-brand" href="{html.escape(prefix, quote=True)}index.html">'
+        f"{MINI_MONKEY_SVG}"
+        f"<span>kicad monkey</span> <small>{version_badge}</small></a>\n"
+        "  </div>\n"
+        f'  <nav class="mk-topnav" aria-label="Primary">{topnav_html}</nav>\n'
+        '  <div class="mk-controls">\n'
+        '    <div class="mk-pill-group" role="group" aria-label="Color theme">\n'
+        '      <button type="button" data-set-theme="blue" title="Blue phosphor dark theme">Blue</button>\n'
+        '      <button type="button" data-set-theme="light" title="Cool blueprint light theme">Light</button>\n'
+        "    </div>\n"
+        "  </div>\n"
+        "</header>\n"
+        '<div class="mk-backdrop" id="mk-backdrop" hidden></div>\n'
+        f'<div class="mk-shell"{no_toc_attr}>\n'
+        f'  <aside class="mk-sidebar" id="mk-sidebar" aria-label="Documentation navigation">{"".join(sidebar_parts)}</aside>\n'
+        f'  <main class="mk-document">{inline_toc_html}{body_html}{footer_html}</main>\n'
+        f"  {toc_html}\n"
+        "</div>\n"
+        f'<script src="{html.escape(prefix, quote=True)}assets/search-index.js"></script>\n'
+        f'<script src="{html.escape(prefix, quote=True)}assets/docs-site.js"></script>\n'
+        f'<script src="{html.escape(prefix, quote=True)}assets/wn-media-viewer.js"></script>\n'
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+SITE_JS = r"""(function () {
+  var root = document.documentElement;
+  var prefix = document.body.getAttribute("data-root-prefix") || "";
+
+  function syncControlButtons() {
+    var theme = root.getAttribute("data-theme") || "blue";
+    document.querySelectorAll("[data-set-theme]").forEach(function (btn) {
+      btn.setAttribute("data-active", btn.getAttribute("data-set-theme") === theme ? "true" : "false");
+    });
+  }
+
+  function applySvgFrameMode(frame, mode) {
+    frame.setAttribute("data-canvas", mode);
+    frame.querySelectorAll("[data-svg-canvas]").forEach(function (btn) {
+      btn.setAttribute("data-active", btn.getAttribute("data-svg-canvas") === mode ? "true" : "false");
+    });
+    var nextSrc = frame.getAttribute(mode === "dark" ? "data-dark-src" : "data-paper-src");
+    var nextName = frame.getAttribute(mode === "dark" ? "data-dark-name" : "data-paper-name");
+    if (nextSrc) {
+      var img = frame.querySelector(".mk-svg-canvas img");
+      if (img) img.setAttribute("src", nextSrc);
+      var openLink = frame.querySelector(".mk-svg-bar a");
+      if (openLink) openLink.setAttribute("href", nextSrc);
+      var label = frame.querySelector(".mk-svg-bar > span");
+      if (label && nextName) label.textContent = nextName;
+    }
+  }
+
+  function syncPairedSvgFrames() {
+    var theme = root.getAttribute("data-theme") || "blue";
+    var mode = theme === "light" ? "paper" : "dark";
+    document.querySelectorAll(".mk-svg-frame[data-paper-src][data-dark-src]").forEach(function (frame) {
+      if (!frame.hasAttribute("data-canvas-pinned")) applySvgFrameMode(frame, mode);
+    });
+  }
+
+  document.querySelectorAll("[data-set-theme]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var val = btn.getAttribute("data-set-theme");
+      root.setAttribute("data-theme", val);
+      try { localStorage.setItem("km-docs-theme", val); } catch (e) {}
+      syncControlButtons();
+      syncPairedSvgFrames();
+    });
+  });
+  syncControlButtons();
+
+  var navToggle = document.getElementById("mk-sidebar-toggle");
+  var drawerClose = document.getElementById("mk-drawer-close");
+  var backdrop = document.getElementById("mk-backdrop");
+  var sidebarEl = document.getElementById("mk-sidebar");
+  var drawerMq = window.matchMedia("(max-width: 1024px)");
+
+  function syncNavState() {
+    if (!navToggle) return;
+    if (drawerMq.matches) {
+      var open = root.getAttribute("data-drawer-open") === "true";
+      navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      navToggle.setAttribute("data-active", open ? "true" : "false");
+      if (backdrop) backdrop.hidden = !open;
+    } else {
+      root.removeAttribute("data-drawer-open");
+      if (backdrop) backdrop.hidden = true;
+      var collapsed = root.getAttribute("data-sidebar-collapsed") === "true";
+      navToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      navToggle.setAttribute("data-active", collapsed ? "false" : "true");
+    }
+  }
+
+  function closeDrawer() {
+    if (root.getAttribute("data-drawer-open") === "true") {
+      root.removeAttribute("data-drawer-open");
+      syncNavState();
+    }
+  }
+
+  if (navToggle) {
+    navToggle.addEventListener("click", function () {
+      if (drawerMq.matches) {
+        if (root.getAttribute("data-drawer-open") === "true") {
+          root.removeAttribute("data-drawer-open");
+        } else {
+          root.setAttribute("data-drawer-open", "true");
+        }
+      } else {
+        if (root.getAttribute("data-sidebar-collapsed") === "true") {
+          root.removeAttribute("data-sidebar-collapsed");
+          try { localStorage.setItem("km-docs-sidebar", "open"); } catch (e) {}
+        } else {
+          root.setAttribute("data-sidebar-collapsed", "true");
+          try { localStorage.setItem("km-docs-sidebar", "collapsed"); } catch (e) {}
+        }
+      }
+      syncNavState();
+    });
+  }
+  if (drawerClose) drawerClose.addEventListener("click", closeDrawer);
+  if (backdrop) backdrop.addEventListener("click", closeDrawer);
+  if (sidebarEl) {
+    sidebarEl.addEventListener("click", function (ev) {
+      if (drawerMq.matches && ev.target && ev.target.closest("a")) closeDrawer();
+    });
+  }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") closeDrawer();
+  });
+  if (drawerMq.addEventListener) drawerMq.addEventListener("change", syncNavState);
+  syncNavState();
+
+  document.querySelectorAll(".mk-copy-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var wrap = btn.closest(".mk-code-wrap") || btn.closest(".mk-code-block");
+      var code = wrap ? wrap.querySelector("code") : null;
+      if (!code || !navigator.clipboard) return;
+      navigator.clipboard.writeText(code.textContent || "").then(function () {
+        var old = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = old; }, 1200);
+      });
+    });
+  });
+
+  document.querySelectorAll("[data-svg-canvas]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var frame = btn.closest(".mk-svg-frame");
+      if (!frame) return;
+      var mode = btn.getAttribute("data-svg-canvas");
+      frame.setAttribute("data-canvas-pinned", "true");
+      applySvgFrameMode(frame, mode);
+    });
+  });
+  syncPairedSvgFrames();
+
+  var searchInput = document.getElementById("mk-global-search");
+  var searchBox = document.getElementById("mk-search-results");
+  if (searchInput && searchBox && Array.isArray(window.KM_SEARCH_INDEX)) {
+    searchInput.addEventListener("input", function () {
+      var q = searchInput.value.trim().toLowerCase();
+      if (!q) {
+        searchBox.innerHTML = "";
+        searchBox.setAttribute("data-open", "false");
+        return;
+      }
+      var terms = q.split(/\s+/);
+      var matches = window.KM_SEARCH_INDEX.filter(function (item) {
+        var hay = (item.title + " " + item.section + " " + item.keywords).toLowerCase();
+        return terms.every(function (t) { return hay.indexOf(t) !== -1; });
+      }).slice(0, 14);
+      if (!matches.length) {
+        searchBox.innerHTML = '<div class="muted" style="padding:0.35rem 0.5rem;">No matches</div>';
+      } else {
+        searchBox.innerHTML = matches.map(function (m) {
+          return '<a href="' + prefix + m.href + '"><strong>' + m.title + '</strong> <span class="muted">(' + m.section + ')</span></a>';
+        }).join("");
+      }
+      searchBox.setAttribute("data-open", "true");
+    });
+  }
+})();
+"""

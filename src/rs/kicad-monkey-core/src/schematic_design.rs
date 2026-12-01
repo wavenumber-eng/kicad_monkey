@@ -1,8 +1,8 @@
 use crate::schematic_netlist::name_schematic_subgraph;
 use crate::{
-    SchematicBundleIndex, SchematicDriverPriority, SchematicPinDriver, SchematicPoint,
-    SchematicSubpartSettings, SchematicWireDriverKind, SchematicWireSubgraph, SourceBundleError,
-    SourceBundleErrorKind,
+    KiCadDiagnostic, KiCadDiagnosticCode, SchematicBundleIndex, SchematicBusDriverKind,
+    SchematicDriverPriority, SchematicPinDriver, SchematicPoint, SchematicSubpartSettings,
+    SchematicWireDriverKind, SchematicWireSubgraph, SourceBundleError, SourceBundleErrorKind,
 };
 use std::collections::{HashMap, HashSet};
 mod bus_promotion;
@@ -18,9 +18,8 @@ use driver_storage::merged_driver_shape;
 use occurrence_compile::{DesignCompilationBudget, compile_design_occurrence};
 use sheet_pin_targets::SheetPinTargetIndex;
 pub use types::{
-    SchematicDesignNet, SchematicDesignNetEndpoint, SchematicDesignNetLimits,
-    SchematicDesignNetMember, SchematicDesignNetTerminal, SchematicHierarchyNetBinding,
-    SchematicScalarDesignNetlist,
+    SchematicDesignNet, SchematicDesignNetEndpoint, SchematicDesignNetMember,
+    SchematicDesignNetTerminal, SchematicHierarchyNetBinding, SchematicScalarDesignNetlist,
 };
 use union_find::UnionFind;
 
@@ -86,40 +85,109 @@ fn push_endpoint(
 pub fn build_schematic_scalar_design_nets(
     index: &SchematicBundleIndex,
     code_offset: u64,
-    limits: SchematicDesignNetLimits,
 ) -> Result<SchematicScalarDesignNetlist, SourceBundleError> {
-    build_schematic_scalar_design_nets_with_settings(
-        index,
-        code_offset,
-        index.subpart_settings(),
-        limits,
-    )
+    build_schematic_scalar_design_nets_with_settings(index, code_offset, index.subpart_settings())
 }
 
 pub fn build_schematic_scalar_design_nets_with_settings(
     index: &SchematicBundleIndex,
     code_offset: u64,
     subparts: SchematicSubpartSettings,
-    limits: SchematicDesignNetLimits,
 ) -> Result<SchematicScalarDesignNetlist, SourceBundleError> {
-    Ok(build_schematic_compiled_design(index, code_offset, subparts, limits)?.netlist)
+    Ok(build_schematic_compiled_design(index, code_offset, subparts)?.netlist)
 }
 
 pub(crate) fn build_schematic_compiled_design(
     index: &SchematicBundleIndex,
     code_offset: u64,
     subparts: SchematicSubpartSettings,
-    limits: SchematicDesignNetLimits,
 ) -> Result<SchematicCompiledDesign, SourceBundleError> {
-    DesignBuilder::new(index, code_offset, subparts, limits)?.build()
+    DesignBuilder::new(index, code_offset, subparts)?.build()
 }
 
+#[derive(Debug)]
 pub(crate) struct SchematicCompiledDesign {
     pub(crate) netlist: SchematicScalarDesignNetlist,
     pub(crate) occurrences: Vec<CompiledOccurrence>,
     pub(crate) unmaterialized_net_names: HashMap<(usize, usize), String>,
 }
 
+impl SchematicCompiledDesign {
+    /// Every occurrence with no connectivity: what the compilation keeps when
+    /// the design's connectivity could not be compiled.
+    pub(crate) fn unconnected(index: &SchematicBundleIndex) -> Self {
+        Self {
+            netlist: SchematicScalarDesignNetlist {
+                nets: Vec::new(),
+                hierarchy_bindings: Vec::new(),
+            },
+            occurrences: index
+                .occurrences()
+                .map(|occurrence| CompiledOccurrence {
+                    occurrence_index: occurrence.index,
+                    source_path: occurrence.source_path.clone(),
+                    human_address: occurrence.human_address.clone(),
+                    legacy_address: occurrence.legacy_address.clone(),
+                    subgraphs: Vec::new(),
+                    coord_to_subgraph: HashMap::new(),
+                    bus_subgraphs: Vec::new(),
+                    bus_coord_to_subgraph: HashMap::new(),
+                    bus_member_wire_subgraphs: Vec::new(),
+                })
+                .collect(),
+            unmaterialized_net_names: HashMap::new(),
+        }
+    }
+
+    /// One `bus_alias_cycle` warning for each bus whose chosen name met an
+    /// alias again inside that alias's own expansion, on the label that chose
+    /// the name.
+    pub(crate) fn alias_cycle_diagnostics(
+        &self,
+        index: &SchematicBundleIndex,
+    ) -> Vec<KiCadDiagnostic> {
+        let mut diagnostics = Vec::new();
+        for occurrence in &self.occurrences {
+            for bus in &occurrence.bus_subgraphs {
+                if bus.repeated_aliases.is_empty() {
+                    continue;
+                }
+                let driver = bus.drivers.iter().find(|driver| {
+                    driver.text == bus.chosen_name && Some(driver.kind) == bus.chosen_kind
+                });
+                let object_kind = match bus.chosen_kind {
+                    Some(SchematicBusDriverKind::LocalLabel) | None => "label",
+                    Some(SchematicBusDriverKind::GlobalLabel) => "global_label",
+                    Some(SchematicBusDriverKind::HierarchicalLabel) => "hierarchical_label",
+                    Some(SchematicBusDriverKind::SheetPin) => "pin",
+                };
+                let mut diagnostic = KiCadDiagnostic::new(
+                    KiCadDiagnosticCode::BusAliasCycle,
+                    &occurrence.source_path,
+                    object_kind,
+                    driver.map(|driver| driver.source_uuid.clone()),
+                    format!(
+                        "bus {:?}: alias {} repeats inside its own expansion; \
+                         the repeat is one scalar bus member",
+                        bus.chosen_name,
+                        bus.repeated_aliases
+                            .iter()
+                            .map(|alias| format!("{alias:?}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                );
+                if let Some(row) = index.occurrence(occurrence.occurrence_index) {
+                    diagnostic = diagnostic.on_occurrence(&row.occurrence_address);
+                }
+                diagnostics.push(diagnostic);
+            }
+        }
+        diagnostics
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct CompiledOccurrence {
     pub(crate) occurrence_index: usize,
     source_path: String,
@@ -145,15 +213,12 @@ struct MaterializedDesign {
 struct DesignBuilder<'a> {
     index: &'a SchematicBundleIndex,
     code_offset: u64,
-    limits: SchematicDesignNetLimits,
     sheet_pin_targets: SheetPinTargetIndex,
     design_bus_aliases: HashMap<&'a str, &'a [String]>,
     compiled: Vec<CompiledOccurrence>,
     flat: Vec<(usize, usize)>,
     offsets: Vec<usize>,
     union: UnionFind,
-    union_work: usize,
-    retained_string_bytes: usize,
 }
 
 impl<'a> DesignBuilder<'a> {
@@ -161,10 +226,9 @@ impl<'a> DesignBuilder<'a> {
         index: &'a SchematicBundleIndex,
         code_offset: u64,
         subparts: SchematicSubpartSettings,
-        limits: SchematicDesignNetLimits,
     ) -> Result<Self, SourceBundleError> {
-        let sheet_pin_targets = SheetPinTargetIndex::build(index, limits)?;
-        let design_bus_aliases = collect_design_bus_aliases(index, limits)?;
+        let sheet_pin_targets = SheetPinTargetIndex::build(index)?;
+        let design_bus_aliases = collect_design_bus_aliases(index)?;
         let mut compiled = Vec::with_capacity(index.occurrences().len());
         let mut budget = DesignCompilationBudget::new();
         for occurrence in index.occurrences() {
@@ -172,7 +236,6 @@ impl<'a> DesignBuilder<'a> {
                 index,
                 occurrence,
                 subparts,
-                limits,
                 &design_bus_aliases,
                 &mut budget,
             )?);
@@ -190,15 +253,12 @@ impl<'a> DesignBuilder<'a> {
         Ok(Self {
             index,
             code_offset,
-            limits,
             sheet_pin_targets,
             design_bus_aliases,
             compiled,
             union: UnionFind::new(flat.len()),
             flat,
             offsets,
-            union_work: 0,
-            retained_string_bytes: 0,
         })
     }
 
@@ -211,10 +271,9 @@ impl<'a> DesignBuilder<'a> {
             self.index,
             &self.offsets,
             &self.design_bus_aliases,
-            self.limits,
         )?;
         for &(left, right) in &promotion.wire_unions {
-            self.bounded_union(left, right)?;
+            self.union.union(left, right);
         }
         let groups = self.ordered_groups();
         self.preflight_output_shape(&groups)?;
@@ -234,34 +293,15 @@ impl<'a> DesignBuilder<'a> {
         self.offsets[occurrence_array_index] + subgraph_index
     }
 
-    fn bounded_union(&mut self, left: usize, right: usize) -> Result<(), SourceBundleError> {
-        self.union_work = self
-            .union_work
-            .checked_add(1)
-            .ok_or_else(|| self.limit_error("design union work overflows"))?;
-        if self.union_work > self.limits.max_union_work {
-            return Err(self.limit_error("design union work exceeds its limit"));
-        }
-        self.union.union(left, right);
-        Ok(())
-    }
-
     fn bind_hierarchy(&mut self) -> Result<Vec<SchematicHierarchyNetBinding>, SourceBundleError> {
         let mut bindings = Vec::new();
         let mut unions = Vec::new();
-        let mut binding_string_bytes = 0_usize;
         for child_array_index in 0..self.compiled.len() {
-            self.collect_child_bindings(
-                child_array_index,
-                &mut bindings,
-                &mut unions,
-                &mut binding_string_bytes,
-            )?;
+            self.collect_child_bindings(child_array_index, &mut bindings, &mut unions)?;
         }
         for (left, right) in unions {
-            self.bounded_union(left, right)?;
+            self.union.union(left, right);
         }
-        self.retained_string_bytes += binding_string_bytes;
         Ok(bindings)
     }
 
@@ -270,7 +310,6 @@ impl<'a> DesignBuilder<'a> {
         child_array_index: usize,
         bindings: &mut Vec<SchematicHierarchyNetBinding>,
         unions: &mut Vec<(usize, usize)>,
-        binding_string_bytes: &mut usize,
     ) -> Result<(), SourceBundleError> {
         let occurrence_index = self.compiled[child_array_index].occurrence_index;
         let occurrence = self.index.occurrence(occurrence_index).ok_or_else(|| {
@@ -292,9 +331,6 @@ impl<'a> DesignBuilder<'a> {
             .ok_or_else(|| self.error("hierarchy occurrence parent sheet index is out of range"))?;
         let child_by_name = self.child_hierarchical_labels(child_array_index)?;
         for pin in &sheet.pins {
-            if bindings.len() >= self.limits.max_hierarchy_bindings {
-                return Err(self.limit_error("hierarchy binding count exceeds its limit"));
-            }
             let parent_subgraph = self.compiled[parent_array_index]
                 .coord_to_subgraph
                 .get(&pin.at)
@@ -310,16 +346,6 @@ impl<'a> DesignBuilder<'a> {
             let child_uuid = child_match.map(|(_, uuid)| uuid);
             let sheet_pin_id =
                 crate::schematic_connectivity::schematic_sheet_pin_group_id(sheet, pin);
-            let added = pin
-                .name
-                .len()
-                .checked_add(sheet_pin_id.len())
-                .and_then(|bytes| bytes.checked_add(child_uuid.unwrap_or_default().len()))
-                .ok_or_else(|| self.limit_error("design retained string bytes overflow"))?;
-            *binding_string_bytes = binding_string_bytes
-                .checked_add(added)
-                .ok_or_else(|| self.limit_error("design retained string bytes overflow"))?;
-            self.ensure_retained_add(*binding_string_bytes)?;
             bindings.push(SchematicHierarchyNetBinding {
                 parent_occurrence_index: parent_index,
                 child_occurrence_index: occurrence_index,
@@ -349,11 +375,6 @@ impl<'a> DesignBuilder<'a> {
                 {
                     continue;
                 }
-                if by_name.len() >= self.limits.max_merge_keys {
-                    return Err(
-                        self.limit_error("hierarchy label merge-key count exceeds its limit")
-                    );
-                }
                 by_name.insert(
                     label.text.as_str(),
                     (subgraph_index, label.source_uuid.as_str()),
@@ -375,7 +396,6 @@ impl<'a> DesignBuilder<'a> {
         else {
             return Ok(());
         };
-        self.ensure_pending_union_capacity(unions.len())?;
         unions.push((
             self.flat_index(parent_occurrence, parent_subgraph),
             self.flat_index(child_occurrence, child_subgraph),
@@ -393,20 +413,14 @@ impl<'a> DesignBuilder<'a> {
                     continue;
                 }
                 if let Some(first) = first_by_name.get(label.text.as_str()) {
-                    self.ensure_pending_union_capacity(unions.len())?;
                     unions.push((*first, flat_index));
                 } else {
-                    if first_by_name.len() >= self.limits.max_merge_keys {
-                        return Err(
-                            self.limit_error("global-label merge-key count exceeds its limit")
-                        );
-                    }
                     first_by_name.insert(label.text.as_str(), flat_index);
                 }
             }
         }
         for (left, right) in unions {
-            self.bounded_union(left, right)?;
+            self.union.union(left, right);
         }
         Ok(())
     }
@@ -420,20 +434,14 @@ impl<'a> DesignBuilder<'a> {
                     continue;
                 }
                 if let Some(first) = first_by_name.get(pin.power_value.as_str()) {
-                    self.ensure_pending_union_capacity(unions.len())?;
                     unions.push((*first, flat_index));
                 } else {
-                    if first_by_name.len() >= self.limits.max_merge_keys {
-                        return Err(
-                            self.limit_error("global-power merge-key count exceeds its limit")
-                        );
-                    }
                     first_by_name.insert(pin.power_value.as_str(), flat_index);
                 }
             }
         }
         for (left, right) in unions {
-            self.bounded_union(left, right)?;
+            self.union.union(left, right);
         }
         Ok(())
     }
@@ -470,15 +478,6 @@ impl<'a> DesignBuilder<'a> {
                 .checked_add(shape.terminals)
                 .ok_or_else(|| self.limit_error("design terminal count overflows"))?;
         }
-        if net_count > self.limits.max_nets {
-            return Err(self.limit_error("design net count exceeds its limit"));
-        }
-        if member_count > self.limits.max_net_members {
-            return Err(self.limit_error("design net member count exceeds its limit"));
-        }
-        if terminal_count > self.limits.max_terminals {
-            return Err(self.limit_error("design terminal count exceeds its limit"));
-        }
         if net_count != 0 {
             let last = u64::try_from(net_count - 1)
                 .map_err(|_| self.limit_error("design net code exceeds the platform size"))?;
@@ -504,9 +503,6 @@ impl<'a> DesignBuilder<'a> {
                 .checked_add(subgraph.pin_drivers.len())
                 .and_then(|value| value.checked_add(subgraph.label_drivers.len()))
                 .ok_or_else(|| self.limit_error("merged design driver count overflows"))?;
-            if driver_count > self.limits.max_drivers_per_net {
-                return Err(self.limit_error("merged design driver count exceeds its limit"));
-            }
             terminals.extend(
                 subgraph
                     .pin_drivers
@@ -532,7 +528,6 @@ impl<'a> DesignBuilder<'a> {
         let mut nets = Vec::new();
         let mut unmaterialized_net_names = HashMap::new();
         let mut seen_synthetic_sheet_pin_names = HashMap::<String, usize>::new();
-        let mut synthetic_sheet_pin_name_bytes = 0_usize;
         for group in groups {
             let (mut merged, choice) = self.merged_subgraph(&group, promotion)?;
             let Some(choice) = choice else {
@@ -542,32 +537,17 @@ impl<'a> DesignBuilder<'a> {
             merged.chosen_priority = choice.priority;
             merged.chosen_kind = Some(choice.kind);
             let source_path = &self.compiled[self.flat[group[0]].0].source_path;
-            let (mut name, auto_named) = name_schematic_subgraph(
-                source_path,
-                &choice.sheet_path,
-                &merged,
-                self.limits.max_name_bytes,
-            )?;
+            let (mut name, auto_named) =
+                name_schematic_subgraph(source_path, &choice.sheet_path, &merged, usize::MAX)?;
             self.apply_sheet_pin_suffix(
                 &mut name,
                 choice.kind,
                 choice.sheet_pin_key,
                 suffix_indices,
                 &mut seen_synthetic_sheet_pin_names,
-                &mut synthetic_sheet_pin_name_bytes,
             )?;
             let terminal_refs = self.terminal_refs(&group);
             if terminal_refs.is_empty() {
-                let cloned_bytes = name
-                    .len()
-                    .checked_mul(group.len())
-                    .ok_or_else(|| self.limit_error("design work string bytes overflow"))?;
-                synthetic_sheet_pin_name_bytes = synthetic_sheet_pin_name_bytes
-                    .checked_add(cloned_bytes)
-                    .ok_or_else(|| self.limit_error("design work string bytes overflow"))?;
-                if synthetic_sheet_pin_name_bytes > self.limits.max_work_string_bytes {
-                    return Err(self.limit_error("design work string bytes exceed their limit"));
-                }
                 for flat_index in group {
                     let (occurrence, subgraph_index) = self.flat[flat_index];
                     unmaterialized_net_names.insert(
@@ -577,7 +557,6 @@ impl<'a> DesignBuilder<'a> {
                 }
                 continue;
             }
-            self.retain_output_bytes(name.len())?;
             let terminals = self.materialize_terminals(terminal_refs)?;
             let graphical = self.materialize_graphical(&group)?;
             let endpoints = self.materialize_endpoints(&group)?;
@@ -630,11 +609,6 @@ impl<'a> DesignBuilder<'a> {
             append_unique(&mut graphical.ports, &source.ports);
             append_unique(&mut graphical.sheet_entries, &source.sheet_entries);
         }
-        let bytes = graphical
-            .iter()
-            .try_fold(0_usize, |total, value| total.checked_add(value.len()))
-            .ok_or_else(|| self.limit_error("design graphical output bytes overflow"))?;
-        self.retain_output_bytes(bytes)?;
         Ok(graphical)
     }
 
@@ -690,21 +664,6 @@ impl<'a> DesignBuilder<'a> {
                 );
             }
         }
-        let bytes = endpoints
-            .iter()
-            .flat_map(|endpoint| {
-                [
-                    &endpoint.endpoint_id,
-                    &endpoint.role,
-                    &endpoint.element_id,
-                    &endpoint.object_id,
-                    &endpoint.name,
-                    &endpoint.source_sheet,
-                ]
-            })
-            .try_fold(0_usize, |total, value| total.checked_add(value.len()))
-            .ok_or_else(|| self.limit_error("design endpoint output bytes overflow"))?;
-        self.retain_output_bytes(bytes)?;
         Ok(endpoints)
     }
 
@@ -715,7 +674,6 @@ impl<'a> DesignBuilder<'a> {
         sheet_pin_key: Option<(usize, usize)>,
         suffix_indices: &HashMap<(usize, usize), usize>,
         seen_synthetic_names: &mut HashMap<String, usize>,
-        synthetic_name_bytes: &mut usize,
     ) -> Result<(), SourceBundleError> {
         if kind != SchematicWireDriverKind::SheetPin {
             return Ok(());
@@ -726,14 +684,6 @@ impl<'a> DesignBuilder<'a> {
                 .copied()
                 .filter(|value| *value != 0)
         } else {
-            if !seen_synthetic_names.contains_key(name.as_str()) {
-                *synthetic_name_bytes = synthetic_name_bytes
-                    .checked_add(name.len())
-                    .ok_or_else(|| self.limit_error("design work string bytes overflow"))?;
-                if *synthetic_name_bytes > self.limits.max_work_string_bytes {
-                    return Err(self.limit_error("design work string bytes exceed their limit"));
-                }
-            }
             let next = seen_synthetic_names.entry(name.clone()).or_default();
             let suffix = (*next != 0).then_some(*next);
             *next = next
@@ -745,11 +695,6 @@ impl<'a> DesignBuilder<'a> {
             return Ok(());
         };
         let suffix = format!("_{suffix}");
-        let final_bytes = name
-            .len()
-            .checked_add(suffix.len())
-            .ok_or_else(|| self.limit_error("design net name bytes overflow"))?;
-        self.ensure_name_bytes(final_bytes)?;
         name.push_str(&suffix);
         Ok(())
     }
@@ -792,28 +737,6 @@ impl<'a> DesignBuilder<'a> {
     ) -> Result<Vec<SchematicDesignNetTerminal>, SourceBundleError> {
         let mut terminals = Vec::with_capacity(pins.len());
         for locator in pins {
-            let bytes = {
-                let pin = locator.pin(self);
-                let svg_id = if pin.pin_svg_id.is_empty() {
-                    &pin.symbol_uuid
-                } else {
-                    &pin.pin_svg_id
-                };
-                let sheet_path = &self.compiled[locator.occurrence].legacy_address;
-                [
-                    pin.reference.len(),
-                    pin.pin_number.len(),
-                    pin.pin_name.len(),
-                    pin.electrical_type.len(),
-                    sheet_path.len(),
-                    pin.source_pin_uuid.len(),
-                    svg_id.len(),
-                ]
-                .into_iter()
-                .try_fold(0_usize, usize::checked_add)
-                .ok_or_else(|| self.limit_error("design retained string bytes overflow"))?
-            };
-            self.retain_output_bytes(bytes)?;
             let pin = locator.pin(self);
             let svg_id = if pin.pin_svg_id.is_empty() {
                 &pin.symbol_uuid
@@ -857,16 +780,10 @@ impl<'a> DesignBuilder<'a> {
             choice_strings,
         )
         .ok_or_else(|| self.limit_error("merged design driver bytes overflow"))?;
-        let driver_count = shape
+        let _driver_count = shape
             .pins
             .checked_add(shape.labels)
             .ok_or_else(|| self.limit_error("merged design driver count overflows"))?;
-        if driver_count > self.limits.max_drivers_per_net {
-            return Err(self.limit_error("merged design driver count exceeds its limit"));
-        }
-        if shape.bytes > self.limits.max_merged_driver_bytes {
-            return Err(self.limit_error("merged design driver bytes exceed their limit"));
-        }
         let mut merged = SchematicWireSubgraph {
             coords: Vec::new(),
             pin_drivers: Vec::with_capacity(shape.pins),
@@ -948,7 +865,7 @@ impl<'a> DesignBuilder<'a> {
         let full_name = if label.kind == SchematicWireDriverKind::GlobalLabel {
             label.text.clone()
         } else {
-            checked_join(&sheet_path, &label.text, self.limits.max_name_bytes)
+            checked_join(&sheet_path, &label.text, usize::MAX)
                 .ok_or_else(|| self.limit_error("design driver name bytes exceed their limit"))?
         };
         Ok(DriverChoice {
@@ -980,7 +897,6 @@ impl<'a> DesignBuilder<'a> {
         } else {
             format!("{}-{}", pin.reference, pin.pin_number)
         };
-        self.ensure_name_bytes(raw_name.len())?;
         let power = pin.is_power
             && matches!(
                 pin.priority,
@@ -989,12 +905,8 @@ impl<'a> DesignBuilder<'a> {
         let full_name = if power {
             raw_name.clone()
         } else {
-            checked_join(
-                &compiled.human_address,
-                &raw_name,
-                self.limits.max_name_bytes,
-            )
-            .ok_or_else(|| self.limit_error("design driver name bytes exceed their limit"))?
+            checked_join(&compiled.human_address, &raw_name, usize::MAX)
+                .ok_or_else(|| self.limit_error("design driver name bytes exceed their limit"))?
         };
         Ok(DriverChoice {
             priority: pin.priority,
@@ -1029,7 +941,6 @@ impl<'a> DesignBuilder<'a> {
     ) -> Result<HashMap<(usize, usize), usize>, SourceBundleError> {
         let mut grouped = HashMap::<String, Vec<(usize, usize, (usize, usize))>>::new();
         let mut fallback = 0_usize;
-        let mut work_string_bytes = 0_usize;
         for occurrence in 0..self.compiled.len() {
             for subgraph in &self.compiled[occurrence].subgraphs {
                 for label in &subgraph.label_drivers {
@@ -1051,14 +962,8 @@ impl<'a> DesignBuilder<'a> {
                         &self.compiled[occurrence].source_path,
                         &sheet_path,
                         &fake,
-                        self.limits.max_name_bytes,
+                        usize::MAX,
                     )?;
-                    work_string_bytes = work_string_bytes
-                        .checked_add(base.len())
-                        .ok_or_else(|| self.limit_error("design work string bytes overflow"))?;
-                    if work_string_bytes > self.limits.max_work_string_bytes {
-                        return Err(self.limit_error("design work string bytes exceed their limit"));
-                    }
                     grouped.entry(base).or_default().push((
                         label.source_order,
                         fallback,
@@ -1078,39 +983,6 @@ impl<'a> DesignBuilder<'a> {
             }
         }
         Ok(result)
-    }
-
-    fn ensure_name_bytes(&self, bytes: usize) -> Result<(), SourceBundleError> {
-        if bytes > self.limits.max_name_bytes {
-            Err(self.limit_error("design net name bytes exceed their limit"))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn ensure_pending_union_capacity(&self, pending: usize) -> Result<(), SourceBundleError> {
-        if pending >= self.limits.max_union_work.saturating_sub(self.union_work) {
-            Err(self.limit_error("design union work exceeds its limit"))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn retain_output_bytes(&mut self, bytes: usize) -> Result<(), SourceBundleError> {
-        self.ensure_retained_add(bytes)?;
-        self.retained_string_bytes += bytes;
-        Ok(())
-    }
-
-    fn ensure_retained_add(&self, bytes: usize) -> Result<(), SourceBundleError> {
-        let total = self
-            .retained_string_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| self.limit_error("design retained string bytes overflow"))?;
-        if total > self.limits.max_retained_string_bytes {
-            return Err(self.limit_error("design retained string bytes exceed their limit"));
-        }
-        Ok(())
     }
 
     fn error(&self, message: &str) -> SourceBundleError {

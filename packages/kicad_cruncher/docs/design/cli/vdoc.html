@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>vdoc command design</title><link rel="stylesheet" href="../styles.css"></head>
+<body data-doc-status="accepted" data-command="vdoc" data-config-contract="none">
+<main>
+<nav class="nav"><a href="index.html">Commands</a><a href="../index.html">Design Index</a></nav>
+<header><p class="status">Public command</p><h1>vdoc</h1><p class="lede">Bake canonical FabView virtual documentation layers onto KiCad User.* layers as grouped native graphics.</p></header>
+<section id="usage"><h2>Usage</h2><pre><code>kicad-cruncher vdoc board.kicad_pcb
+kicad-cruncher vdoc board.kicad_pcb --layers CUTOUTS,PIN1_TOP,DIODES_TOP -o baked.kicad_pcb
+kicad-cruncher vdoc board.kicad_pcb --map PIN1_TOP=User.2 --clear-only</code></pre></section>
+<section id="arguments"><h2>Arguments</h2><p><code>file</code> accepts <code>.kicad_pcb</code> or <code>.kicad_pro</code>. Alias <code>virtual-doc</code> invokes the same command. Bakes any subset of the 17 canonical virtual layers onto safe default KiCad <code>User.1</code>..<code>User.9</code> / <code>User.Eco1</code>..<code>User.Eco2</code> layers grouped under <code>Virtual_&lt;LAYER_KEY&gt;</code>. Occupied non-virtual target layers are rejected unless <code>--force</code> is supplied. In-place edits create a <code>.bak</code> backup unless <code>--no-backup</code> is passed.</p></section>
+<section id="output"><h2>Output</h2><p>Updates the target <code>.kicad_pcb</code> in place (after creating <code>&lt;board&gt;.kicad_pcb.bak</code>) or writes to <code>-o/--output</code>. Re-running clears prior <code>Virtual_*</code> groups cleanly without disturbing user-authored artwork.</p></section>
+</main>
+</body>
+</html>

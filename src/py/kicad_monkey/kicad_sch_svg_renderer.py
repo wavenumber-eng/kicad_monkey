@@ -523,6 +523,10 @@ def _stroke_attributes(
     Build the stroke-related attribute group as a single string.
     Handles colour, width, dash, line-cap, line-join.
     """
+    if width_nm <= 0:
+        # KiCad's SVG plotter writes no stroke for a pen width of zero or
+        # less (common/plotters/SVG_plotter.cpp:268-271).
+        return 'stroke="none"'
     stroke_color = ctx.resolve_color(
         color or ctx.options.default_stroke_color or ctx.current_color
     )

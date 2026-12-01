@@ -1,0 +1,44 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "bus_alias",
+  "case": "cycle",
+  "origin": "generated_synthetic_project",
+  "root_project": "bus_alias_cycle.kicad_pro",
+  "purpose": "Two project bus aliases that refer to each other on the bus_alias/project_hierarchy sheets: connectivity compiles, the repeated alias is a scalar bus member and a bus_alias_cycle diagnostic is reported.",
+  "generator": "scripts/generate_bus_alias_cycle_fixture.py",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/bus_alias_cycle.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "files": [
+    {
+      "path": "input/bus_alias_cycle.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/bus_alias_cycle.kicad_pro",
+      "sha256": "3f3ed9de64db23c56199a47c78b06b98d84c4672c45b88f0d3264d4ad56eadb3"
+    },
+    {
+      "path": "input/bus_alias_cycle.kicad_sch",
+      "sha256": "d0fe51848264368ae6582577b00f18517370c7f76b0dfdc9cfbcbc755042f991"
+    },
+    {
+      "path": "input/member_sheet.kicad_sch",
+      "sha256": "9285e255c1268a7dac4ceda2f8a780789e2e717e89a8769d034692a869f4028c"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/bus_alias_cycle.xml",
+        "kind": "netlist_kicadxml",
+        "command": "kicad-cli sch export netlist --format kicadxml --output bus_alias_cycle.xml bus_alias_cycle.kicad_sch",
+        "sha256": "42203d670a99c6bb1b7253e09f22dfcec49b17f28a3ef1eb4c2b23ed9696016e"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-19"
+  }
+}

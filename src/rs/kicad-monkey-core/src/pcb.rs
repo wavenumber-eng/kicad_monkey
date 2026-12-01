@@ -11,7 +11,7 @@ use crate::sexpr::{
     apply_patches_with_limit, build_with_limit, decode_quoted, decode_quoted_with_limit,
     is_teardrop_numeric_key,
 };
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector};
 use crate::{KiCadPaper, KiCadTextEffects, KiCadTitleBlock};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -20,28 +20,34 @@ mod counts;
 mod decode;
 mod document;
 mod extended;
+mod fabrication;
+mod footprint_parameters;
 mod footprints;
 mod indexing;
 mod manufacturing;
 mod pads;
 mod padstacks;
 mod physical;
+mod primary;
 mod scalars;
 mod selection;
 mod setup;
+mod text;
 mod vias;
 mod view_edits;
 mod view_resources;
 mod zones;
 use self::{decode::*, indexing::*, scalars::*};
 pub use crate::embedded_resource::{
-    EmbeddedDataPresence as PcbEmbeddedDataPresence,
-    EmbeddedDecodeLimits as PcbEmbeddedDecodeLimits, EmbeddedFile as PcbEmbeddedFile,
+    EmbeddedDataPresence as PcbEmbeddedDataPresence, EmbeddedFile as PcbEmbeddedFile,
     EmbeddedFileOwner as PcbEmbeddedFileOwner,
 };
 pub use extended::{
     PcbBarcode, PcbBoardMetadata, PcbBoardVariant, PcbImage, PcbTable, PcbTableCell,
 };
+pub use fabrication::PcbAnnularRingStats;
+pub use footprint_parameters::is_standalone_footprint_custom_property;
+pub(crate) use footprint_parameters::standalone_parameter_values;
 pub use footprints::{
     PcbFootprintGraphic, PcbFootprintProperty, PcbFootprintText, PcbFootprintTextBox,
 };
@@ -60,15 +66,23 @@ pub use physical::{
     PcbFootprintTransform, PcbHole, PcbHoleOwner, PcbHoleShape, PcbPadDrill, PcbProfileOwner,
     PcbProfilePrimitive,
 };
+pub use primary::{
+    PcbFootprintPrimaryBatch, PcbFootprintPrimaryFieldResults, footprint_primary_property_name,
+};
+pub(crate) use primary::{
+    standalone_primary_fields, standalone_primary_property_name, standalone_primary_values,
+};
 pub use selection::{PcbFamily, PcbSelection};
-pub use setup::{PcbSetup, PcbStackup, PcbStackupLayer};
+pub use setup::{PcbSetup, PcbStackup, PcbStackupLayer, PcbStackupSubLayer};
+pub use text::{PcbBoardText, PcbBoardTextBox};
 pub use vias::{PcbFrontBackOptionalBool, PcbVia};
 pub use zones::{
-    PcbZone, PcbZoneFilledPolygon, PcbZoneKeepout, PcbZoneLayerProperty, PcbZonePlacement,
-    PcbZonePlacementSource, PcbZonePolygon,
+    PcbFootprintZone, PcbZone, PcbZoneFilledPolygon, PcbZoneKeepout, PcbZoneLayerProperty,
+    PcbZonePlacement, PcbZonePlacementSource, PcbZonePolygon,
 };
 
-/// Resource ceilings for one native PCB read or focused edit.
+/// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
+/// and footprints without them (#612). Request hosts still pass caller values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcbLimits {
     pub max_source_bytes: usize,
@@ -212,67 +226,67 @@ impl PcbLimits {
 impl Default for PcbLimits {
     fn default() -> Self {
         Self {
-            max_source_bytes: 512 * 1024 * 1024,
-            max_output_bytes: 512 * 1024 * 1024,
-            max_depth: 512,
-            max_top_level_forms: 4_000_000,
-            max_object_children: 1_000_000,
-            max_setup_children: 16_384,
-            max_stackup_layers: 512,
-            max_title_block_children: 4_096,
-            max_title_block_comments: 1_024,
-            max_layers: 256,
-            max_nets: 2_000_000,
-            max_properties: 100_000,
-            max_footprints: 1_000_000,
-            max_footprint_children: 1_000_000,
-            max_footprint_header_scalars: 256,
-            max_footprint_attributes: 256,
-            max_footprint_properties: 4_000_000,
-            max_footprint_graphics: 4_000_000,
-            max_footprint_texts: 4_000_000,
-            max_footprint_text_boxes: 4_000_000,
-            max_text_effect_children: 4_096,
-            max_text_font_children: 4_096,
-            max_text_justify_tokens: 1_024,
-            max_text_box_points: 1_000_000,
-            max_pad_header_scalars: 256,
-            max_pad_children: 256,
-            max_pad_chamfer_corners: 64,
-            max_pad_custom_primitives: 1_000_000,
-            max_pad_custom_point_forms: 4_000_000,
-            max_pad_custom_points: 4_000_000,
-            max_via_header_scalars: 32,
-            max_via_children: 4_096,
-            max_via_policy_children: 256,
-            max_manufacturing_children: 4_096,
-            max_teardrop_scalars: 256,
-            max_zone_layer_connections: 4_096,
-            max_model_children: 32,
-            max_pads: 4_000_000,
-            max_models: 1_000_000,
-            max_segments: 8_000_000,
-            max_vias: 4_000_000,
-            max_zones: 1_000_000,
-            max_zone_polygons: 1_000_000,
-            max_zone_points: 16_000_000,
-            max_zone_layer_properties: 1_000_000,
-            max_arcs: 8_000_000,
-            max_graphics: 4_000_000,
-            max_graphic_points: 4_000_000,
-            max_dimensions: 1_000_000,
-            max_groups: 1_000_000,
-            max_generated_items: 1_000_000,
-            max_generated_children: 4_000_000,
-            max_members: 4_000_000,
-            max_embedded_files: 100_000,
-            max_variants: 100_000,
-            max_images: 100_000,
-            max_image_data_parts: 1_000_000,
-            max_barcodes: 100_000,
-            max_tables: 100_000,
-            max_table_cells: 1_000_000,
-            max_table_values: 1_000_000,
+            max_source_bytes: usize::MAX,
+            max_output_bytes: usize::MAX,
+            max_depth: usize::MAX,
+            max_top_level_forms: usize::MAX,
+            max_object_children: usize::MAX,
+            max_setup_children: usize::MAX,
+            max_stackup_layers: usize::MAX,
+            max_title_block_children: usize::MAX,
+            max_title_block_comments: usize::MAX,
+            max_layers: usize::MAX,
+            max_nets: usize::MAX,
+            max_properties: usize::MAX,
+            max_footprints: usize::MAX,
+            max_footprint_children: usize::MAX,
+            max_footprint_header_scalars: usize::MAX,
+            max_footprint_attributes: usize::MAX,
+            max_footprint_properties: usize::MAX,
+            max_footprint_graphics: usize::MAX,
+            max_footprint_texts: usize::MAX,
+            max_footprint_text_boxes: usize::MAX,
+            max_text_effect_children: usize::MAX,
+            max_text_font_children: usize::MAX,
+            max_text_justify_tokens: usize::MAX,
+            max_text_box_points: usize::MAX,
+            max_pad_header_scalars: usize::MAX,
+            max_pad_children: usize::MAX,
+            max_pad_chamfer_corners: usize::MAX,
+            max_pad_custom_primitives: usize::MAX,
+            max_pad_custom_point_forms: usize::MAX,
+            max_pad_custom_points: usize::MAX,
+            max_via_header_scalars: usize::MAX,
+            max_via_children: usize::MAX,
+            max_via_policy_children: usize::MAX,
+            max_manufacturing_children: usize::MAX,
+            max_teardrop_scalars: usize::MAX,
+            max_zone_layer_connections: usize::MAX,
+            max_model_children: usize::MAX,
+            max_pads: usize::MAX,
+            max_models: usize::MAX,
+            max_segments: usize::MAX,
+            max_vias: usize::MAX,
+            max_zones: usize::MAX,
+            max_zone_polygons: usize::MAX,
+            max_zone_points: usize::MAX,
+            max_zone_layer_properties: usize::MAX,
+            max_arcs: usize::MAX,
+            max_graphics: usize::MAX,
+            max_graphic_points: usize::MAX,
+            max_dimensions: usize::MAX,
+            max_groups: usize::MAX,
+            max_generated_items: usize::MAX,
+            max_generated_children: usize::MAX,
+            max_members: usize::MAX,
+            max_embedded_files: usize::MAX,
+            max_variants: usize::MAX,
+            max_images: usize::MAX,
+            max_image_data_parts: usize::MAX,
+            max_barcodes: usize::MAX,
+            max_tables: usize::MAX,
+            max_table_cells: usize::MAX,
+            max_table_values: usize::MAX,
         }
     }
 }
@@ -291,6 +305,8 @@ pub struct PcbCounts {
     pub footprint_graphics: usize,
     pub footprint_texts: usize,
     pub footprint_text_boxes: usize,
+    /// Zones and rule areas owned by board footprints.
+    pub footprint_zones: usize,
     pub segments: usize,
     pub vias: usize,
     pub zones: usize,
@@ -436,8 +452,12 @@ pub struct PcbSegment {
     pub end_y: f64,
     pub width: Option<f64>,
     pub layer: Option<String>,
-    /// Bare `locked` header flag only; the Python oracle's `has_flag` does
-    /// not honor the `(locked yes)` child form on segments.
+    /// Plural source selector, distinct from the singular `layer` field.
+    /// `Some([])` preserves an explicitly empty `(layers)` form.
+    pub layers: Option<Vec<String>>,
+    /// Local solder-mask opening margin in millimetres, without rule resolution.
+    pub solder_mask_margin: Option<f64>,
+    /// Source editing lock state. False when the source omits or disables it.
     pub locked: bool,
     pub net: PcbNetRef,
     pub uuid: Option<String>,
@@ -499,6 +519,9 @@ pub struct PcbGraphic {
     pub solder_mask_margin: Option<f64>,
     pub stroke_width: Option<f64>,
     pub stroke_kind: Option<String>,
+    /// Actual richer/unknown declarations outside the ordinary shape projection.
+    /// Includes unknown stroke leaves; source order and multiplicity are retained.
+    pub extra_declarations: Vec<String>,
     pub fill: Option<String>,
     /// Optional `gr_text_box` border state, including bare/empty forms.
     pub border: Option<bool>,
@@ -530,7 +553,31 @@ impl PcbGraphic {
             "none"
         }
     }
+
+    /// The outline width in millimetres that pcbnew draws for this shape on
+    /// `layer`. pcbnew loads an unfilled shape whose width is zero, negative
+    /// or absent with its 0.1 mm default line width (`parsePCB_SHAPE`; seen in
+    /// kicad-cli 10.0.5 `pcb upgrade`), and draws no outline for a filled
+    /// shape (solid or hatched) whose width is not positive. `stroke_width`
+    /// stays the stored value.
+    pub fn effective_stroke_width_for_layer(&self, layer: &str) -> f64 {
+        let width = self.stroke_width.unwrap_or(0.0);
+        // Compared at KiCad's integer nanometre precision.
+        let positive = (width * 1_000_000.0).round() > 0.0;
+        let filled = !matches!(
+            self.effective_fill_for_layer(layer),
+            "none" | "no" | "false" | "0"
+        );
+        match (positive, filled) {
+            (true, _) => width,
+            (false, true) => 0.0,
+            (false, false) => KICAD_DEFAULT_LINE_WIDTH_MM,
+        }
+    }
 }
+
+/// pcbnew's default line width for a shape stored without a usable one.
+const KICAD_DEFAULT_LINE_WIDTH_MM: f64 = 0.1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbRoutingArc {
@@ -539,6 +586,13 @@ pub struct PcbRoutingArc {
     pub end: PcbPoint,
     pub width: Option<f64>,
     pub layer: Option<String>,
+    /// Plural source selector, distinct from the singular `layer` field.
+    /// `Some([])` preserves an explicitly empty `(layers)` form.
+    pub layers: Option<Vec<String>>,
+    /// Local solder-mask opening margin in millimetres, without rule resolution.
+    pub solder_mask_margin: Option<f64>,
+    /// Source editing lock state. False when the source omits or disables it.
+    pub locked: bool,
     pub net: PcbNetRef,
     pub uuid: Option<String>,
     pub source_range: Range<usize>,
@@ -705,6 +759,7 @@ struct PcbIndex {
     footprint_graphics: Vec<IndexedNestedForm>,
     footprint_texts: Vec<IndexedNestedForm>,
     footprint_text_boxes: Vec<IndexedNestedForm>,
+    footprint_zones: Vec<IndexedNestedForm>,
     segments: Vec<FormSpan>,
     vias: Vec<FormSpan>,
     zones: Vec<FormSpan>,
@@ -738,6 +793,7 @@ pub struct PcbView<'a> {
     footprint_graphics: Vec<IndexedNestedForm>,
     footprint_texts: Vec<IndexedNestedForm>,
     footprint_text_boxes: Vec<IndexedNestedForm>,
+    footprint_zones: Vec<IndexedNestedForm>,
     segments: Vec<FormSpan>,
     vias: Vec<FormSpan>,
     zones: Vec<FormSpan>,
@@ -770,18 +826,13 @@ impl<'a> PcbView<'a> {
         limits: PcbLimits,
         selection: PcbSelection,
     ) -> Result<Self, Error> {
-        let selected_limit = limits
-            .max_top_level_forms
-            .checked_add(1)
-            .ok_or_else(limit_error)?;
-        let spans = scan_form_spans_with_limits(
+        let spans = crate::sexpr_projection::scan_form_spans(
             source,
             &Selector {
                 min_depth: Some(0),
                 max_depth: Some(1),
                 ..Selector::default()
             },
-            projection_limits(limits, selected_limit),
         )?;
         let roots: Vec<_> = spans.iter().filter(|span| span.depth == 0).collect();
         let [root] = roots.as_slice() else {
@@ -818,6 +869,7 @@ impl<'a> PcbView<'a> {
             footprint_graphics: index.footprint_graphics,
             footprint_texts: index.footprint_texts,
             footprint_text_boxes: index.footprint_text_boxes,
+            footprint_zones: index.footprint_zones,
             segments: index.segments,
             vias: index.vias,
             zones: index.zones,
@@ -845,6 +897,14 @@ impl<'a> PcbView<'a> {
 
     pub fn source(&self) -> &'a str {
         self.source
+    }
+
+    /// Reuse the same admitted source/index with stricter lazy-reader ceilings.
+    /// This is not a second parse or proof that omitted families fit new limits.
+    pub(crate) fn with_reader_limits(&self, limits: PcbLimits) -> Self {
+        let mut view = self.clone();
+        view.limits = view.limits.intersect(limits);
+        view
     }
 
     pub fn selection(&self) -> PcbSelection {
@@ -947,6 +1007,23 @@ impl<'a> PcbView<'a> {
                 zones::zone_from_span(self.source, span, self.limits).map(|mut zone| {
                     zone.net = self.net_resolver.resolve(zone.net);
                     zone
+                })
+            })
+    }
+
+    /// Iterate requested footprint-owned zones and rule areas in board and
+    /// child source order. KiCad stores their outlines in board coordinates.
+    pub fn footprint_zones(&self) -> impl Iterator<Item = Result<PcbFootprintZone, Error>> + '_ {
+        self.footprint_zones
+            .iter()
+            .filter(move |_| self.selection.contains(PcbFamily::FootprintZones))
+            .map(|indexed| {
+                zones::zone_from_span(self.source, &indexed.span, self.limits).map(|mut zone| {
+                    zone.net = self.net_resolver.resolve(zone.net);
+                    PcbFootprintZone {
+                        footprint_index: indexed.parent_index,
+                        zone,
+                    }
                 })
             })
     }
@@ -1112,4 +1189,12 @@ pub(crate) fn standalone_graphic_from_span(
     limits: PcbLimits,
 ) -> Result<PcbGraphic, Error> {
     graphic_from_span(source, span, limits)
+}
+
+pub(crate) fn standalone_zone_from_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<PcbZone, Error> {
+    zones::zone_from_span(source, span, limits)
 }

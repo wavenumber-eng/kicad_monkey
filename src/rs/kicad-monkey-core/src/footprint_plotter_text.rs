@@ -28,13 +28,47 @@ pub(crate) struct TextOperationInput<'a> {
 pub(crate) fn footprint_text_operations(
     view: &FootprintView<'_>,
     limits: FootprintPlotLimits,
+    mut primary_errors: Option<&mut Vec<Error>>,
 ) -> Result<Vec<PlotterOperation>, Error> {
     let properties = view.graphical_properties().collect::<Result<Vec<_>, _>>()?;
+    let mut other = Vec::new();
+    for row in properties {
+        if view.primary_property_name(&row.name)?.is_none() {
+            other.push(row);
+        }
+    }
+    let mut properties = other;
+    let values = view.effective_primary_values()?;
+    let mut effective = Vec::new();
+    for name in ["Reference", "Value", "Description"] {
+        match view.effective_primary_field(name) {
+            Ok(Some(row)) => effective.push(row),
+            Ok(None) => {}
+            Err(error)
+                if error.phase == crate::sexpr::ErrorPhase::Build
+                    && error.kind == crate::sexpr::ErrorKind::UnexpectedToken
+                    && error.position.is_none() =>
+            {
+                match primary_errors.as_deref_mut() {
+                    Some(errors) => errors.push(error.with_token(name)),
+                    None => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let variables = BoardTextVariables::from_entries(
         properties
             .iter()
-            .map(|property| (&property.name, &property.value)),
+            .map(|property| (property.name.as_str(), property.value.as_str()))
+            .chain(
+                values
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            ),
     );
+    effective.append(&mut properties);
+    let properties = effective;
     let mut operations = Vec::new();
     let mut retained_text_bytes = 0usize;
 
@@ -46,6 +80,9 @@ pub(crate) fn footprint_text_operations(
     )?;
     for text in view.texts() {
         let text = text?;
+        if matches!(text.kind.as_str(), "reference" | "value") {
+            continue;
+        }
         if let Some(operation) = text_operation(
             &text,
             &variables,
@@ -131,7 +168,7 @@ fn text_operation(
             .unwrap_or(&text.text),
         _ => &text.text,
     };
-    let resolved = variables.substitute_bounded(raw, max_text_bytes)?;
+    let resolved = variables.substitute_footprint_bounded(raw, max_text_bytes)?;
     if resolved.is_empty() {
         return Ok(None);
     }

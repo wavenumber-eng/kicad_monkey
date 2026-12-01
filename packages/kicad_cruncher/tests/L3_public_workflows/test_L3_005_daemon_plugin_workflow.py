@@ -25,10 +25,10 @@ from kicad_cruncher.kicad_cruncher_plugin_installer import (
     plugin_package_root,
 )
 from kicad_monkey import KiCadPcb
+from kicad_monkey.testing.synthetics import synthetic_case
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_CORPUS_ROOT = _PROJECT_ROOT / "tests" / "corpus" / "kicad"
-_HLR_TEST_PCB = _CORPUS_ROOT / "projects" / "hlr_test" / "hlr_test.kicad_pcb"
+_HLR_TEST_PCB = synthetic_case("assembly", "hlr") / "input" / "hlr_test.kicad_pcb"
 _PLUGIN_MAIN_PATH = (
     _PROJECT_ROOT
     / "src"
@@ -329,8 +329,9 @@ def test_daemon_pcb_clean_kicad_ipc_mode_returns_mutation_request() -> None:
     assert result["operation_target"] == "kicad-ipc"
     assert result["plugin_apply_required"] is True
     assert operation_counts == {
+        "hide_footprint_reference_field": 1,
         "remove_footprint_item": 310,
-        "reset_layer_user_name": 6,
+        "reset_layer_user_name": 4,
     }
     assert first_graphic["collection"] == "fp_lines"
     assert first_graphic["layer"] == "F.Fab"

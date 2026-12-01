@@ -7,8 +7,8 @@ used by renderers so equivalent callers do not drift on case handling.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 _TEXT_VARIABLE_RE = re.compile(r"\$\{([^}]+)\}")
@@ -66,7 +66,14 @@ def footprint_text_variables(footprint: Any) -> dict[str, str]:
 
     if footprint is None:
         return {}
-    return object_property_text_variables(getattr(footprint, "properties", []))
+    from .kicad_footprint_primary_fields import resolve_footprint_primary_values
+
+    values = object_property_text_variables([
+        prop for prop in getattr(footprint, "properties", [])
+        if prop.name not in {"Reference", "Value"}
+    ])
+    values.update(normalize_text_variables(resolve_footprint_primary_values(footprint)))
+    return values
 
 
 def table_cell_text_variables(cell: Any, table: Any = None) -> dict[str, str]:
@@ -112,6 +119,17 @@ def substitute_text_variables(text: str, variables: Mapping[str, str]) -> str:
     return _TEXT_VARIABLE_RE.sub(replace_var, text)
 
 
+def substitute_footprint_text_variables(text: str, variables: Mapping[str, str]) -> str:
+    """Resolve the two whole-field legacy fp_text aliases without editing source.
+
+    This source-rendering helper is shared by plot and cache requests. Compound
+    percent expressions remain unchanged; other existing ${NAME} substitution
+    keeps its ordinary source-CAD policy.
+    """
+    text = {"%R": "${REFERENCE}", "%V": "${VALUE}"}.get(text, text)
+    return substitute_text_variables(text, variables)
+
+
 def project_text_variables(project: Any) -> dict[str, str]:
     """Return project-level text variables without case-expanded aliases."""
 
@@ -128,6 +146,7 @@ __all__ = [
     "normalize_text_variables",
     "object_property_text_variables",
     "project_text_variables",
+    "substitute_footprint_text_variables",
     "substitute_text_variables",
     "table_cell_text_variables",
 ]

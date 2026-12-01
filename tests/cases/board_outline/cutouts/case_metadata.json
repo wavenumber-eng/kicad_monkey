@@ -1,0 +1,43 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "board_outline",
+  "case": "cutouts",
+  "origin": "authored_synthetic_project",
+  "root_project": "cutout_test.kicad_pro",
+  "purpose": "A board whose Edge.Cuts hold an outer profile, closed cutouts and open shapes: the Cruncher's generalized cutout regions.",
+  "files": [
+    {
+      "path": "input/cutout_test.kicad_pcb",
+      "sha256": "d982e51522e8bf59b82b7ba2f14bdf61ebcd338a1566127c3ced9a821b3018b4"
+    },
+    {
+      "path": "input/cutout_test.kicad_pro",
+      "sha256": "2b10c891f698ac45b4f1c0fc5653df58984abaa59e489572580cbf6085226793"
+    },
+    {
+      "path": "input/cutout_test.kicad_sch",
+      "sha256": "adfb2fb5519f3027d9aea6797e14bdd374c016cd1c092941288df5cb4eceb3e4"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/cutout_test.cutout_test-Edge_Cuts.svg.json",
+        "kind": "pcb_svg",
+        "layer": "Edge.Cuts",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_svg/cutout_test kicad-cli pcb export svg --layers Edge.Cuts --mode-multi --exclude-drawing-sheet --output pcb_svg cutout_test.kicad_pcb",
+        "sha256": "376a330e745525e6b3060d960caf6c0d77cf5bb5339abf1aea7fc97c45d215b1"
+      },
+      {
+        "path": "reference_output/cutout_test.cutout_test-Edge_Cuts.gm1.json",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/cutout_test kicad-cli pcb export gerbers --layers Edge.Cuts --output pcb_gerber cutout_test.kicad_pcb",
+        "sha256": "9ec27588524f46614b9b1faf89d2de5f93689361a18c176cbc281fc19330a5e8"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-22"
+  }
+}

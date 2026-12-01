@@ -7,46 +7,37 @@ Junction (connection dot) elements in schematic documents.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 
 
 @dataclass
 class SchJunction:
-    """Junction (connection dot) at a wire intersection.
-
-    S-expression format:
-        (junction
-            (at X Y)
-            (diameter D)
-            (color R G B A)
-            (uuid "...")
-        )
-    """
+    """Junction (connection dot) at a wire intersection."""
     at_x: float = 0.0
     at_y: float = 0.0
     diameter: float = 0.0  # 0 = default size
     color: Optional[Tuple[int, int, int, float]] = None
     uuid: str = ""
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchJunction':
         """Parse from (junction (at X Y) (diameter D) (color R G B A) (uuid "..."))."""
-        # Position
-        at_elem = find_element(sexp, 'at')
+        reader = SexpReader(sexp, start_index=1)
+        at_elem = reader.take_last('at')
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
 
-        # Diameter
-        diameter = float(get_value(sexp, 'diameter', 0.0))
+        diameter = float(reader.take_value('diameter', 0.0))
 
-        # Color
         color = None
-        color_elem = find_element(sexp, 'color')
+        color_elem = reader.take_last('color')
         if color_elem and len(color_elem) >= 5:
             color = (
                 int(color_elem[1]),
@@ -55,12 +46,15 @@ class SchJunction:
                 float(color_elem[4])
             )
 
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             at_x=at_x, at_y=at_y,
             diameter=diameter, color=color,
-            uuid=uuid, _raw_sexp=sexp
+            uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
@@ -73,7 +67,8 @@ class SchJunction:
         else:
             result.append(['color', 0, 0, 0, 0])
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

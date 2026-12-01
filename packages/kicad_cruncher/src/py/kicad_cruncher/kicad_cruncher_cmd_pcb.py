@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
+from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.kicad_cruncher_pcb_clean import (
     PCB_CLEAN_CONFIG_FILENAME,
     apply_pcb_clean,
     plan_pcb_clean,
     write_default_pcb_clean_config,
+)
+from kicad_cruncher.kicad_cruncher_pcb_embed_models import (
+    cmd_pcb_embed_models,
+    register_embed_models_subparser,
 )
 
 
@@ -19,7 +25,13 @@ def cmd_pcb(args: argparse.Namespace) -> int:
     action = str(getattr(args, "pcb_action", ""))
     if action == "clean":
         return _cmd_pcb_clean(args)
-    print("pcb subcommand required")
+    if action == "embed-models":
+        return cmd_pcb_embed_models(args)
+    pcb_parser = getattr(args, "pcb_parser", None)
+    if pcb_parser is not None:
+        pcb_parser.print_help(sys.stderr)
+    else:
+        print("pcb subcommand required", file=sys.stderr)
     return 2
 
 
@@ -27,7 +39,8 @@ def _cmd_pcb_clean(args: argparse.Namespace) -> int:
     write_config = getattr(args, "write_config", None)
     if write_config is not None:
         write_default_pcb_clean_config(Path(write_config))
-        print(f"Wrote PCB clean config: {write_config}")
+        ui = CruncherUI.from_args(args)
+        ui.step_ok("Wrote PCB clean config", target=str(write_config))
         return 0
     board = getattr(args, "file", None)
     config = getattr(args, "config", None)
@@ -56,9 +69,13 @@ def register_parser(
 
     clean_parser = pcb_subparsers.add_parser(
         "clean",
-        help="Plan PCB layer cleanup with a JSONC config",
+        help="Plan or apply PCB / footprint-library (.pretty / .kicad_mod) doc-layer cleanup",
     )
-    clean_parser.add_argument("file", nargs="?", help=".kicad_pcb or .kicad_pro input")
+    clean_parser.add_argument(
+        "file",
+        nargs="?",
+        help=".kicad_pcb, .kicad_pro, .kicad_mod, or .pretty library directory",
+    )
     clean_parser.add_argument(
         "--config",
         help=f"PCB clean JSONC config ({PCB_CLEAN_CONFIG_FILENAME})",
@@ -69,5 +86,7 @@ def register_parser(
     clean_mode.add_argument("--apply", action="store_true", help="Apply cleanup mutations")
     clean_parser.set_defaults(handler=cmd_pcb)
 
-    parser.set_defaults(handler=cmd_pcb)
+    register_embed_models_subparser(pcb_subparsers, cmd_pcb)
+
+    parser.set_defaults(handler=cmd_pcb, pcb_parser=parser)
     return parser

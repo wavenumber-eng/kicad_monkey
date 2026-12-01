@@ -8,17 +8,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import List, Optional, TYPE_CHECKING
+from typing import Any, List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kicad_footprint import KiCadFootprint
     from .kicad_geometry import BoundingBox, SvgRenderContext, TextParams
 from .kicad_sexpr import QuotedString
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     find_element,
-    get_value,
-    get_at,
     has_flag,
     unquote_string,
 )
@@ -55,34 +54,65 @@ class FpText:
     uuid: Optional[str] = None
     effects: Effects = field(default_factory=Effects)
     render_cache: Optional[RenderCache] = None
+    render_cache_error: Optional[str] = None
+    _hide_style: Optional[str] = field(default=None, repr=False, compare=False, kw_only=True)
+    _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'FpText':
         text_type = sexp[1]
         text = unquote_string(sexp[2])
-        x, y, angle = get_at(sexp)
+        reader = SexpReader(sexp, start_index=3)
+
+        at_elem = reader.take_last('at')
+        at_unlocked = False
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = 0.0
+            for extra in at_elem[3:]:
+                if extra == 'unlocked':
+                    at_unlocked = True
+                else:
+                    angle = float(extra)
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
 
         # Parse layer and knockout flag
-        layer_elem = find_element(sexp, 'layer')
+        layer_elem = reader.take_last('layer')
         layer = unquote_string(layer_elem[1]) if layer_elem else FRONT_SILKSCREEN_LAYER
         knockout = has_flag(layer_elem, 'knockout') if layer_elem else False
 
-        effects = Effects.from_sexp(sexp)
-        hide = (
-            has_flag(sexp, 'hide')
-            or get_value(sexp, 'hide') == 'yes'
-            or bool(effects.hide)
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['fp_text', effects_elem]) if effects_elem is not None else Effects()
+        hide_present, hide_val, hide_style = reader.take_flag('hide')
+        hide_on_self = bool(hide_present and hide_val)
+        hide_explicit_no = bool(hide_present and hide_val is False)
+        hide = hide_on_self or bool(effects.hide)
+
+        unlocked_present, unlocked_val, _ = reader.take_flag('unlocked')
+        unlocked = bool(unlocked_val) if unlocked_present else at_unlocked
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        rc_elem = reader.take_last('render_cache')
+        render_cache, render_cache_error = (
+            RenderCache.read_optional(['fp_text', rc_elem]) if rc_elem is not None else (None, None)
         )
-        unlocked = has_flag(sexp, 'unlocked') or get_value(sexp, 'unlocked') == 'yes'
-        uuid = unquote_string(get_value(sexp, 'uuid'))
-        render_cache = RenderCache.from_sexp(sexp)
 
         return cls(
             text_type=text_type, text=text,
             at_x=x, at_y=y, at_angle=angle,
             layer=layer, knockout=knockout, hide=hide, unlocked=unlocked,
             uuid=uuid, effects=effects, render_cache=render_cache,
+            render_cache_error=render_cache_error,
+            _hide_style=hide_style,
+            _hide_on_self=hide_on_self,
+            _hide_explicit_no=hide_explicit_no,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -229,20 +259,41 @@ class FpText:
         if self.unlocked:
             result.append(['unlocked', 'yes'])
 
-        if self.hide:
-            result.append('hide')
+        # Avoid double-emitting `hide` when hide originally lived inside (effects ...)
+        emit_self_hide = self.hide and (self._hide_on_self or not self.effects.hide)
+        if emit_self_hide:
+            if self._hide_style == 'list':
+                result.append(['hide', 'yes'])
+            else:
+                result.append('hide')
+        elif not self.hide and self._hide_explicit_no:
+            result.append(['hide', 'no'])
 
         layer_elem = ['layer', QuotedString(self.layer)]
         if self.knockout:
             layer_elem.append('knockout')
         result.append(layer_elem)
 
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
 
-        result.append(self.effects.to_sexp())
+        if not self.hide and self.effects.hide:
+            result.append(Effects(
+                font=self.effects.font,
+                justify=self.effects.justify,
+                hide=False,
+                href=self.effects.href,
+                _hide_style=self.effects._hide_style,
+                _hide_explicit_no=self.effects._hide_explicit_no,
+                _unknown_sexp=self.effects._unknown_sexp,
+            ).to_sexp())
+        else:
+            result.append(self.effects.to_sexp())
 
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        elif self.render_cache_error and self._raw_sexp is not None:
+            result.append(find_element(self._raw_sexp, 'render_cache'))
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

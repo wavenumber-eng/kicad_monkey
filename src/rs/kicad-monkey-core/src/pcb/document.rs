@@ -24,10 +24,8 @@ impl PcbDocument {
 
     /// Read at most the configured source ceiling plus one sentinel byte.
     pub fn from_reader(mut reader: impl Read, limits: PcbLimits) -> Result<Self, Error> {
-        let read_limit = limits
-            .max_source_bytes
-            .checked_add(1)
-            .ok_or_else(limit_error)?;
+        // The default ceiling is `usize::MAX` (#612), so the sentinel saturates.
+        let read_limit = limits.max_source_bytes.saturating_add(1);
         let mut bytes = Vec::new();
         reader
             .by_ref()

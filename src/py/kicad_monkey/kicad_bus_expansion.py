@@ -315,6 +315,8 @@ def is_bus_label(text: str) -> bool:
 def expand_bus_label(
     text: str,
     bus_aliases: Optional[Dict[str, List[str]]] = None,
+    *,
+    repeated_aliases: Optional[List[str]] = None,
 ) -> List[str]:
     """Return the list of net names a bus label expands to.
 
@@ -328,20 +330,30 @@ def expand_bus_label(
        recursively expanded.
     4. Plain text â€” single-element list ``[text]`` (the fall-through
        case, so callers can blindly call this on any label).
+
+    An alias met again inside its own expansion is one scalar member, and its
+    name is appended to ``repeated_aliases`` when that list is given. KiCad
+    looks a name up as an alias only where it is a bus group member and
+    configures each alias member as a label, so a bare member name is a plain
+    net there and aliases cannot loop (eeschema/sch_connection.cpp:184-205).
+    This expansion also expands bare alias members; a repeated one stays a
+    scalar member, as KiCad keeps a bare member, and the compilation reports
+    ``bus_alias_cycle``. Twin of the Rust ``SchematicBusExpansion``.
     """
-    return _expand_bus_label(text, bus_aliases or {}, set())
+    return _expand_bus_label(text, bus_aliases or {}, set(), repeated_aliases)
 
 
 def _expand_bus_label(
     text: str,
     aliases: Dict[str, List[str]],
     active_aliases: set[str],
+    repeated: Optional[List[str]],
 ) -> List[str]:
     """Recursive implementation with explicit alias-cycle detection."""
 
     # 1. Direct alias reference.
     if text in aliases:
-        return _expand_alias(text, aliases, active_aliases)
+        return _expand_alias(text, aliases, active_aliases, repeated)
 
     # 2. Vector form.
     parsed = parse_bus_vector(text)
@@ -352,7 +364,7 @@ def _expand_bus_label(
     #    inside group, etc.).
     parsed = parse_bus_group(text)
     if parsed is not None:
-        return _expand_group(parsed, aliases, active_aliases)
+        return _expand_group(parsed, aliases, active_aliases, repeated)
 
     # 4. Plain net.
     return [text]
@@ -362,14 +374,17 @@ def _expand_alias(
     text: str,
     aliases: Dict[str, List[str]],
     active_aliases: set[str],
+    repeated: Optional[List[str]],
 ) -> List[str]:
     if text in active_aliases:
-        raise ValueError(f"bus alias cycle includes {text!r}")
+        if repeated is not None:
+            repeated.append(text)
+        return [text]
     active_aliases.add(text)
     out: List[str] = []
     try:
         for member in aliases[text]:
-            out.extend(_expand_bus_label(member, aliases, active_aliases))
+            out.extend(_expand_bus_label(member, aliases, active_aliases, repeated))
         return out
     finally:
         active_aliases.remove(text)
@@ -379,13 +394,16 @@ def _expand_group(
     parsed: Tuple[str, List[str]],
     aliases: Dict[str, List[str]],
     active_aliases: set[str],
+    repeated: Optional[List[str]],
 ) -> List[str]:
     prefix, members = parsed
     out: List[str] = []
     for member in members:
         nested = member in aliases or is_bus_label(member)
         expanded = (
-            _expand_bus_label(member, aliases, active_aliases) if nested else [member]
+            _expand_bus_label(member, aliases, active_aliases, repeated)
+            if nested
+            else [member]
         )
         out.extend(f"{prefix}.{name}" if prefix else name for name in expanded)
     return out

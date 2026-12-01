@@ -3,8 +3,9 @@ use crate::schematic_bundle_indexes::{
     index_bundle_legacy_instances, index_library_symbols, portable_file_stem,
     resolve_library_pin_owners,
 };
+use crate::schematic_diagnostics::{KiCadDiagnostic, KiCadDiagnosticCode};
 use crate::schematic_effective::{SchematicEffectiveSymbol, resolve_effective_symbols};
-use crate::schematic_project::{ProjectSchematicSettings, project_schematic_settings_with_limits};
+use crate::schematic_project::{ProjectSchematicSettings, project_schematic_settings};
 use crate::schematic_source::{
     SchematicBusAlias, SchematicBusEntry, SchematicConnectivity, SchematicJunction, SchematicLabel,
     SchematicLegacySymbolInstance, SchematicLibrarySymbol, SchematicNoConnect,
@@ -14,22 +15,40 @@ use crate::schematic_source::{
 };
 use crate::schematic_terminals::{SchematicSymbolTerminal, resolve_symbol_terminals};
 use crate::sexpr::{Lexer, Token, TokenKind, decode_quoted};
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::source_bundle::{SourceBundle, SourceBundleError, SourceBundleErrorKind};
 use kicad_monkey_contracts::generated::source_bundle_manifest::SourceKind;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod definition_cache;
 mod document;
+mod hierarchy;
 mod path_helpers;
+mod repairs;
 mod sheet_parse;
 mod title_block;
+pub use definition_cache::{
+    MAX_SCHEMATIC_DEFINITION_CACHE_BYTES, ParsedSchematicDefinition, SchematicDefinitionCacheError,
+};
+use hierarchy::realize_occurrences;
 use path_helpers::{join_occurrence_path, nonempty_or, portable_file_name, portable_parent};
+use repairs::IndexRepairs;
 use sheet_parse::{SheetParseState, default_sheet};
 use title_block::parse_title_block;
+#[path = "assembly_variant.rs"]
+mod assembly_variant;
+pub use crate::assembly_variant_reader::{
+    KiCadAuthoredVariant, KiCadVariantField, KiCadVariantFlags, KiCadVariantInstance,
+};
+pub(crate) use assembly_variant::schematic_variant_evidence;
+pub use assembly_variant::{
+    KiCadAssemblyVariantContext, KiCadVariantDiagnostic, KiCadVariantFootprint, KiCadVariantSheet,
+    KiCadVariantSymbol,
+};
 
-pub use crate::schematic_bundle_limits::SchematicBundleLimits;
-pub use document::{SchematicDocument, SchematicDocumentLimits};
-#[derive(Clone, Debug, Eq, PartialEq)]
+pub use document::{SchematicDocument, SchematicImportRead};
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicSheet {
     pub uuid: String,
     pub sheet_name: String,
@@ -43,13 +62,15 @@ pub struct SchematicSheet {
     pub page_instances: Vec<SchematicPageInstance>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicPageInstance {
     pub path: String,
     pub page_number: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SchematicDefinition {
     pub source_path: String,
     pub version: Option<String>,
@@ -69,9 +90,13 @@ pub struct SchematicDefinition {
     pub junctions: Vec<SchematicJunction>,
     pub no_connects: Vec<SchematicNoConnect>,
     pub labels: Vec<SchematicLabel>,
+    #[serde(skip)]
     pub connectivity: SchematicConnectivity,
+    #[serde(skip)]
     legacy_symbol_instance_by_path: HashMap<String, usize>,
+    #[serde(skip)]
     pub(crate) library_symbol_by_key: HashMap<String, usize>,
+    #[serde(skip)]
     pub(crate) library_pin_owner_by_symbol: Vec<Option<usize>>,
 }
 
@@ -103,8 +128,8 @@ pub struct SchematicOccurrence {
 
 #[derive(Clone, Debug)]
 pub struct SchematicBundleIndex {
-    limits: SchematicBundleLimits,
     project_name: String,
+    root_sheet_name: String,
     project_file: String,
     source_anchor: String,
     project_settings: ProjectSchematicSettings,
@@ -113,6 +138,7 @@ pub struct SchematicBundleIndex {
     occurrences: Vec<SchematicOccurrence>,
     legacy_symbol_instance_by_path: HashMap<String, (usize, usize)>,
     bundle_identity_sha256: [u8; 32],
+    repairs: IndexRepairs,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -124,43 +150,63 @@ pub struct SchematicBundleIndexBuildProfile {
 
 impl SchematicBundleIndex {
     /// Scan every schematic source once, then realize the reachable hierarchy.
-    pub fn build(
-        bundle: &SourceBundle,
-        limits: SchematicBundleLimits,
-    ) -> Result<Self, SourceBundleError> {
-        Self::build_internal(bundle, limits, false).map(|(index, _profile)| index)
+    pub fn build(bundle: &SourceBundle) -> Result<Self, SourceBundleError> {
+        Self::build_internal(bundle, false).map(|(index, _profile)| index)
     }
 
     pub fn build_profiled(
         bundle: &SourceBundle,
-        limits: SchematicBundleLimits,
     ) -> Result<(Self, SchematicBundleIndexBuildProfile), SourceBundleError> {
-        Self::build_internal(bundle, limits, true)
+        Self::build_internal(bundle, true)
     }
 
     fn build_internal(
         bundle: &SourceBundle,
-        limits: SchematicBundleLimits,
         profile: bool,
     ) -> Result<(Self, SchematicBundleIndexBuildProfile), SourceBundleError> {
         let definitions_started = profile.then(std::time::Instant::now);
+        let mut repairs = IndexRepairs::default();
         let mut definitions = Vec::new();
         let mut definition_by_path = HashMap::new();
         let root_path = bundle.root_schematic_path();
-        let root = parse_schematic_definition(bundle.root_schematic(), limits)?;
+        let root = repairs.parse_or_placeholder(bundle.root_schematic());
         definition_by_path.insert(root.source_path.clone(), 0);
         definitions.push(root);
         for source in bundle.sources() {
             if source.kind() != SourceKind::Schematic || source.path() == root_path {
                 continue;
             }
-            let definition = parse_schematic_definition(source, limits)?;
+            let definition = repairs.parse_or_placeholder(source);
             definition_by_path.insert(definition.source_path.clone(), definitions.len());
             definitions.push(definition);
         }
         let parse_definitions_ns = elapsed_ns(definitions_started);
+        Self::assemble_definitions(
+            bundle,
+            Assembly {
+                definitions,
+                definition_by_path,
+                repairs,
+            },
+            profile,
+            parse_definitions_ns,
+        )
+    }
+
+    fn assemble_definitions(
+        bundle: &SourceBundle,
+        assembly: Assembly,
+        profile: bool,
+        parse_definitions_ns: u64,
+    ) -> Result<(Self, SchematicBundleIndexBuildProfile), SourceBundleError> {
         let occurrences_started = profile.then(std::time::Instant::now);
-        let occurrences = realize_occurrences(bundle, &definitions, &definition_by_path, limits)?;
+        let mut assembly = assembly;
+        let occurrences = realize_occurrences(bundle, &mut assembly)?;
+        let Assembly {
+            definitions,
+            definition_by_path,
+            mut repairs,
+        } = assembly;
         let realize_occurrences_ns = elapsed_ns(occurrences_started);
         let indexes_started = profile.then(std::time::Instant::now);
         let legacy_symbol_instance_by_path = index_bundle_legacy_instances(&definitions);
@@ -172,12 +218,27 @@ impl SchematicBundleIndex {
             .map_or_else(String::new, portable_file_stem);
         let project_file = portable_file_name(identity_path).to_owned();
         let source_anchor = portable_parent(identity_path).to_owned();
-        let project_settings = project_schematic_settings_with_limits(bundle.project(), limits)?;
+        // KiCad opens the schematic with default project settings when the
+        // project file cannot be read; so does the index, with a row.
+        let project_settings = match project_schematic_settings(bundle.project()) {
+            Ok(settings) => settings,
+            Err(error) => {
+                repairs.diagnostics.push(KiCadDiagnostic::new(
+                    KiCadDiagnosticCode::ProjectUnreadable,
+                    bundle.project_path().unwrap_or_default(),
+                    "project",
+                    None,
+                    format!("project file could not be read ({error}); its settings are left out"),
+                ));
+                ProjectSchematicSettings::default()
+            }
+        };
+        let root_sheet_name = root_sheet_name(bundle, &project_name);
         let bundle_identity_sha256 = bundle.bundle_identity_sha256();
         let assemble_indexes_ns = elapsed_ns(indexes_started);
         let index = Self {
-            limits,
             project_name,
+            root_sheet_name,
             project_file,
             source_anchor,
             project_settings,
@@ -186,6 +247,7 @@ impl SchematicBundleIndex {
             occurrences,
             legacy_symbol_instance_by_path,
             bundle_identity_sha256,
+            repairs,
         };
         Ok((
             index,
@@ -195,6 +257,42 @@ impl SchematicBundleIndex {
                 assemble_indexes_ns,
             },
         ))
+    }
+
+    /// Diagnostics for files and sheets the index repaired instead of
+    /// stopping, in the stable shared order.
+    pub fn diagnostics(&self) -> Vec<crate::KiCadDiagnostic> {
+        crate::sorted_diagnostics(self.repairs.diagnostics.iter().cloned())
+    }
+
+    /// Sheet indices, in source order, that KiCad removes from the file at
+    /// `source_path` because they repeat an ancestor.
+    pub fn removed_sheets(&self, source_path: &str) -> impl Iterator<Item = usize> + '_ {
+        self.repairs
+            .removed_sheets
+            .get(source_path)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    /// Files that could not be read or parsed and are empty pages, with the
+    /// parse error, by bundle path.
+    pub fn unreadable_sources(&self) -> impl Iterator<Item = (&str, &SourceBundleError)> {
+        self.repairs
+            .unreadable
+            .iter()
+            .map(|(path, error)| (path.as_str(), error))
+    }
+
+    /// Source text every stage reads for `path`: the bundle bytes, or the
+    /// index's repaired text (unique UUIDs, or an empty page).
+    pub fn source_text<'a>(
+        &'a self,
+        bundle: &'a SourceBundle,
+        path: &str,
+    ) -> Result<Option<&'a str>, SourceBundleError> {
+        self.repairs.source_text(bundle, path)
     }
 
     pub fn definitions(&self) -> impl ExactSizeIterator<Item = &SchematicDefinition> {
@@ -225,6 +323,12 @@ impl SchematicBundleIndex {
 
     pub fn project_name(&self) -> &str {
         &self.project_name
+    }
+
+    /// The root sheet's name as KiCad 10.0.8 loads it, which `${SHEETNAME}`
+    /// shows on the root page: see [`crate::ProjectView::root_sheet_name`].
+    pub fn root_sheet_name(&self) -> &str {
+        &self.root_sheet_name
     }
 
     pub(crate) fn bundle_belongs_to(&self, bundle: &SourceBundle) -> bool {
@@ -303,7 +407,7 @@ impl SchematicBundleIndex {
             )
         })?;
         let effective = self.effective_symbols(occurrence_index, None)?;
-        resolve_symbol_terminals(definition, occurrence, &effective, self.limits)
+        resolve_symbol_terminals(definition, occurrence, &effective)
     }
 }
 
@@ -313,43 +417,45 @@ fn elapsed_ns(started: Option<std::time::Instant>) -> u64 {
     })
 }
 
-fn parse_schematic_definition(
-    source: &crate::SourceFile,
-    limits: SchematicBundleLimits,
-) -> Result<SchematicDefinition, SourceBundleError> {
-    let text = source.text()?;
-    parse_schematic_definition_text(text, source.path(), limits)
+/// KiCad's root sheet name for this bundle. A missing or unreadable project
+/// loads as KiCad's default project, which names no sheet. A top-level sheet
+/// file exists when the bundle holds it.
+fn root_sheet_name(bundle: &SourceBundle, project_name: &str) -> String {
+    let document = bundle
+        .project()
+        .and_then(|project| crate::ProjectDocument::from_reader(project.bytes()).ok());
+    let Some(document) = document else {
+        return crate::project::ROOT_SHEET_DEFAULT_NAME.to_owned();
+    };
+    let project_dir = bundle.project_path().map_or("", portable_parent);
+    let relative = |path: &str| -> String {
+        if project_dir.is_empty() {
+            path.to_owned()
+        } else {
+            path.strip_prefix(project_dir)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .unwrap_or(path)
+                .to_owned()
+        }
+    };
+    let exists = |file: &str| {
+        let path = if project_dir.is_empty() {
+            file.to_owned()
+        } else {
+            format!("{project_dir}/{file}")
+        };
+        bundle.source(&path).ok().flatten().is_some()
+    };
+    document.view().root_sheet_name(
+        project_name,
+        &relative(bundle.root_schematic_path()),
+        exists,
+    )
 }
 
-fn parse_schematic_definition_text(
-    text: &str,
-    source_path: &str,
-    limits: SchematicBundleLimits,
-) -> Result<SchematicDefinition, SourceBundleError> {
-    let spans = scan_form_spans_with_limits(
-        text,
-        &schematic_selector(),
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms: limits.max_selected_forms_per_source,
-            ..ProjectionLimits::default()
-        },
-    )
-    .map_err(|error| schematic_error(source_path, error))?;
-    let roots = spans
-        .iter()
-        .filter(|span| span.depth == 0)
-        .collect::<Vec<_>>();
-    if roots.len() != 1 || roots[0].head.as_deref() != Some("kicad_sch") {
-        return Err(SourceBundleError::new(
-            SourceBundleErrorKind::Schematic,
-            Some(source_path),
-            "schematic source must contain exactly one kicad_sch root",
-        ));
-    }
-
-    let mut definition = SchematicDefinition {
+/// Definition of a page with no objects.
+fn empty_definition(source_path: &str) -> SchematicDefinition {
+    SchematicDefinition {
         source_path: source_path.to_owned(),
         version: None,
         generator: None,
@@ -372,23 +478,62 @@ fn parse_schematic_definition_text(
         legacy_symbol_instance_by_path: HashMap::new(),
         library_symbol_by_key: HashMap::new(),
         library_pin_owner_by_symbol: Vec::new(),
-    };
-    populate_schematic_definition(&mut definition, text, &spans, source_path, limits)?;
-    definition.title_block = parse_title_block(text, &spans, source_path, limits)?;
-    definition.symbols = parse_placed_symbols(text, source_path, &spans, limits)?;
-    definition.library_symbols = parse_embedded_library_symbols(text, source_path, &spans, limits)?;
-    definition.library_symbol_by_key = index_library_symbols(
-        &definition.library_symbols,
-        source_path,
-        limits.max_library_lookup_key_bytes_per_source,
-    )?;
+    }
+}
+
+/// Definitions, their path index and the repairs made while reading them.
+struct Assembly {
+    definitions: Vec<SchematicDefinition>,
+    definition_by_path: HashMap<String, usize>,
+    repairs: IndexRepairs,
+}
+
+fn parse_schematic_definition_text(
+    text: &str,
+    source_path: &str,
+) -> Result<SchematicDefinition, SourceBundleError> {
+    parse_schematic_definition_common(text, source_path, false).map(|(definition, _)| definition)
+}
+
+fn parse_schematic_definition_for_import(
+    text: &str,
+    source_path: &str,
+) -> Result<(SchematicDefinition, Vec<crate::SchematicCarrierIssue>), SourceBundleError> {
+    parse_schematic_definition_common(text, source_path, true)
+}
+
+fn parse_schematic_definition_common(
+    text: &str,
+    source_path: &str,
+    import_read_only: bool,
+) -> Result<(SchematicDefinition, Vec<crate::SchematicCarrierIssue>), SourceBundleError> {
+    let spans = scan_form_spans(text, &schematic_selector())
+        .map_err(|error| schematic_error(source_path, error))?;
+    let roots = spans
+        .iter()
+        .filter(|span| span.depth == 0)
+        .collect::<Vec<_>>();
+    if roots.len() != 1 || roots[0].head.as_deref() != Some("kicad_sch") {
+        return Err(SourceBundleError::new(
+            SourceBundleErrorKind::Schematic,
+            Some(source_path),
+            "schematic source must contain exactly one kicad_sch root",
+        ));
+    }
+
+    let mut definition = empty_definition(source_path);
+    populate_schematic_definition(&mut definition, text, &spans, source_path)?;
+    definition.title_block = parse_title_block(text, &spans, source_path)?;
+    definition.symbols = parse_placed_symbols(text, source_path, &spans)?;
+    definition.library_symbols = parse_embedded_library_symbols(text, source_path, &spans)?;
+    definition.library_symbol_by_key =
+        index_library_symbols(&definition.library_symbols, source_path, usize::MAX)?;
     definition.library_pin_owner_by_symbol = resolve_library_pin_owners(
         &definition.library_symbols,
         &definition.library_symbol_by_key,
     );
-    definition.bus_aliases = parse_bus_aliases(text, source_path, &spans, limits)?;
-    definition.legacy_symbol_instances =
-        parse_legacy_symbol_instances(text, source_path, &spans, limits)?;
+    definition.bus_aliases = parse_bus_aliases(text, source_path, &spans)?;
+    definition.legacy_symbol_instances = parse_legacy_symbol_instances(text, source_path, &spans)?;
     for (index, instance) in definition.legacy_symbol_instances.iter().enumerate() {
         let path = instance.path.trim_end_matches('/');
         if !path.is_empty() {
@@ -398,7 +543,14 @@ fn parse_schematic_definition_text(
                 .or_insert(index);
         }
     }
-    let carriers = parse_source_carriers(text, source_path, &spans, limits)?;
+    let (carriers, carrier_issues) = if import_read_only {
+        crate::schematic_source::parse_source_carriers_for_import(text, source_path, &spans)?
+    } else {
+        (
+            parse_source_carriers(text, source_path, &spans)?,
+            Vec::new(),
+        )
+    };
     definition.wires = carriers.wires;
     definition.buses = carriers.buses;
     definition.bus_entries = carriers.bus_entries;
@@ -417,7 +569,7 @@ fn parse_schematic_definition_text(
             "hierarchical sheet is missing Sheetfile",
         ));
     }
-    Ok(definition)
+    Ok((definition, carrier_issues))
 }
 
 fn populate_schematic_definition(
@@ -425,7 +577,6 @@ fn populate_schematic_definition(
     text: &str,
     spans: &[FormSpan],
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     let mut current_sheet: Option<usize> = None;
     let mut sheet_states = Vec::new();
@@ -433,35 +584,23 @@ fn populate_schematic_definition(
     for span in spans {
         match (span.depth, span.head.as_deref()) {
             (1, Some("version")) => {
-                set_once_scalar(&mut definition.version, text, span, source_path, limits)?
+                set_once_scalar(&mut definition.version, text, span, source_path)?
             }
             (1, Some("generator")) => {
-                set_once_scalar(&mut definition.generator, text, span, source_path, limits)?
+                set_once_scalar(&mut definition.generator, text, span, source_path)?
             }
-            (1, Some("generator_version")) => set_once_scalar(
-                &mut definition.generator_version,
-                text,
-                span,
-                source_path,
-                limits,
-            )?,
-            (1, Some("uuid")) => {
-                set_once_scalar(&mut definition.uuid, text, span, source_path, limits)?
+            (1, Some("generator_version")) => {
+                set_once_scalar(&mut definition.generator_version, text, span, source_path)?
             }
+            (1, Some("uuid")) => set_once_scalar(&mut definition.uuid, text, span, source_path)?,
             (1, Some("sheet")) => {
-                if definition.sheets.len() >= limits.max_sheets_per_source {
-                    return Err(schematic_limit(
-                        source_path,
-                        "sheet count exceeds its limit",
-                    ));
-                }
                 definition.sheets.push(default_sheet());
                 sheet_states.push(SheetParseState::default());
                 current_sheet = Some(definition.sheets.len() - 1);
             }
             (1, Some("sheet_instances")) => {
                 definition.root_page_instances =
-                    page_instances(text, span, source_path, limits, &mut page_budget)?;
+                    page_instances(text, span, source_path, &mut page_budget)?;
             }
             (2, head) if span.path.get(1).is_some_and(|part| part == "sheet") => {
                 let Some(index) = current_sheet else {
@@ -478,7 +617,6 @@ fn populate_schematic_definition(
                     text,
                     span,
                     source_path,
-                    limits,
                     &mut page_budget,
                 )?;
             }
@@ -499,7 +637,6 @@ fn parse_sheet_child(
     text: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
     page_budget: &mut PageInstanceBudget,
 ) -> Result<(), SourceBundleError> {
     match head {
@@ -512,24 +649,16 @@ fn parse_sheet_child(
                 ));
             }
             state.uuid_seen = true;
-            set_once_required_string(&mut sheet.uuid, text, span, source_path, limits)?;
+            set_once_required_string(&mut sheet.uuid, text, span, source_path)?;
         }
-        Some("property") => parse_sheet_property(sheet, state, text, span, source_path, limits)?,
+        Some("property") => parse_sheet_property(sheet, state, text, span, source_path)?,
         Some("pin") => {
-            if sheet.pins.len() >= limits.max_sheet_pins_per_sheet {
-                return Err(schematic_limit(
-                    source_path,
-                    "sheet pin count exceeds its limit",
-                ));
-            }
-            sheet
-                .pins
-                .push(parse_sheet_pin(text, span, source_path, limits)?);
+            sheet.pins.push(parse_sheet_pin(text, span, source_path)?);
         }
         Some("instances") => {
-            sheet.page_instances = page_instances(text, span, source_path, limits, page_budget)?;
+            sheet.page_instances = page_instances(text, span, source_path, page_budget)?;
         }
-        Some(head) => parse_sheet_flag(sheet, state, head, text, span, source_path, limits)?,
+        Some(head) => parse_sheet_flag(sheet, state, head, text, span, source_path)?,
         None => {}
     }
     Ok(())
@@ -541,16 +670,9 @@ fn parse_sheet_property(
     text: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     state.property_count = state.property_count.saturating_add(1);
-    if state.property_count > limits.max_sheet_properties {
-        return Err(schematic_limit(
-            source_path,
-            "sheet property count exceeds its limit",
-        ));
-    }
-    let values = direct_scalar_strings(text, span, 2, source_path, limits)?;
+    let values = direct_scalar_strings(text, span, 2, source_path)?;
     if values.len() < 2 {
         return Err(SourceBundleError::new(
             SourceBundleErrorKind::Schematic,
@@ -583,7 +705,6 @@ fn parse_sheet_flag(
     text: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     match head {
         "in_bom" => set_first_boolean(
@@ -592,7 +713,6 @@ fn parse_sheet_flag(
             text,
             span,
             source_path,
-            limits,
         ),
         "on_board" => set_first_boolean(
             &mut state.on_board_seen,
@@ -600,23 +720,14 @@ fn parse_sheet_flag(
             text,
             span,
             source_path,
-            limits,
         ),
-        "dnp" => set_first_boolean(
-            &mut state.dnp_seen,
-            &mut sheet.dnp,
-            text,
-            span,
-            source_path,
-            limits,
-        ),
+        "dnp" => set_first_boolean(&mut state.dnp_seen, &mut sheet.dnp, text, span, source_path),
         "exclude_from_sim" => set_first_boolean(
             &mut state.exclude_from_sim_seen,
             &mut sheet.exclude_from_sim,
             text,
             span,
             source_path,
-            limits,
         ),
         _ => Ok(()),
     }
@@ -628,11 +739,10 @@ fn set_first_boolean(
     text: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     if !*seen {
         *seen = true;
-        *target = direct_yes_no(text, span, source_path, limits)?;
+        *target = direct_yes_no(text, span, source_path)?;
     }
     Ok(())
 }
@@ -642,7 +752,6 @@ fn set_once_scalar(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     if target.is_some() {
         return Err(SourceBundleError::new(
@@ -654,7 +763,7 @@ fn set_once_scalar(
             ),
         ));
     }
-    let values = direct_scalar_strings(source, span, 1, source_path, limits)?;
+    let values = direct_scalar_strings(source, span, 1, source_path)?;
     let value = values.into_iter().next().ok_or_else(|| {
         SourceBundleError::new(
             SourceBundleErrorKind::Schematic,
@@ -674,7 +783,6 @@ fn set_once_required_string(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     if !target.is_empty() {
         return Err(SourceBundleError::new(
@@ -686,7 +794,7 @@ fn set_once_required_string(
             ),
         ));
     }
-    let values = direct_scalar_strings(source, span, 1, source_path, limits)?;
+    let values = direct_scalar_strings(source, span, 1, source_path)?;
     *target = values.into_iter().next().ok_or_else(|| {
         SourceBundleError::new(
             SourceBundleErrorKind::Schematic,
@@ -751,7 +859,6 @@ fn page_instances(
     text: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
     budget: &mut PageInstanceBudget,
 ) -> Result<Vec<SchematicPageInstance>, SourceBundleError> {
     let form = span
@@ -796,7 +903,7 @@ fn page_instances(
                     continue;
                 };
                 let path = current_path.clone().unwrap_or_default();
-                budget.charge(&path, source_path, limits)?;
+                budget.charge(&path, source_path)?;
                 instances.push(SchematicPageInstance { path, page_number });
             }
             _ => {}
@@ -812,31 +919,14 @@ struct PageInstanceBudget {
 }
 
 impl PageInstanceBudget {
-    fn charge(
-        &mut self,
-        path: &str,
-        source_path: &str,
-        limits: SchematicBundleLimits,
-    ) -> Result<(), SourceBundleError> {
+    fn charge(&mut self, path: &str, source_path: &str) -> Result<(), SourceBundleError> {
         self.count = self
             .count
             .checked_add(1)
             .ok_or_else(|| schematic_limit(source_path, "sheet page instance count overflowed"))?;
-        if self.count > limits.max_page_instances_per_source {
-            return Err(schematic_limit(
-                source_path,
-                "sheet page instance count exceeds its limit",
-            ));
-        }
         self.path_bytes = self.path_bytes.checked_add(path.len()).ok_or_else(|| {
             schematic_limit(source_path, "sheet page instance path bytes overflowed")
         })?;
-        if self.path_bytes > limits.max_page_instance_bytes_per_source {
-            return Err(schematic_limit(
-                source_path,
-                "sheet page instance path bytes exceed their limit",
-            ));
-        }
         Ok(())
     }
 }
@@ -845,9 +935,8 @@ fn direct_yes_no(
     source: &str,
     span: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<bool, SourceBundleError> {
-    match direct_scalar_strings(source, span, 1, source_path, limits)?
+    match direct_scalar_strings(source, span, 1, source_path)?
         .first()
         .map(String::as_str)
     {
@@ -866,7 +955,6 @@ fn direct_scalar_strings(
     span: &FormSpan,
     maximum: usize,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Vec<String>, SourceBundleError> {
     let text = span
         .text(source)
@@ -885,7 +973,7 @@ fn direct_scalar_strings(
     let mut values = Vec::new();
     for token in lexer {
         let token = token.map_err(|error| schematic_error(source_path, error))?;
-        if collect_direct_scalar(token, &mut depth, &mut values, maximum, source_path, limits)? {
+        if collect_direct_scalar(token, &mut depth, &mut values, maximum, source_path)? {
             break;
         }
     }
@@ -898,7 +986,6 @@ fn collect_direct_scalar(
     values: &mut Vec<String>,
     maximum: usize,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<bool, SourceBundleError> {
     match token.kind {
         TokenKind::Left => *depth = depth.saturating_add(1),
@@ -906,7 +993,7 @@ fn collect_direct_scalar(
             *depth = depth.saturating_sub(1);
             return Ok(*depth == 0);
         }
-        _ if *depth == 1 => push_direct_scalar(token, values, maximum, source_path, limits)?,
+        _ if *depth == 1 => push_direct_scalar(token, values, maximum, source_path)?,
         _ => {}
     }
     Ok(false)
@@ -915,29 +1002,10 @@ fn collect_direct_scalar(
 fn push_direct_scalar(
     token: Token<'_>,
     values: &mut Vec<String>,
-    maximum: usize,
-    source_path: &str,
-    limits: SchematicBundleLimits,
+    _maximum: usize,
+    _source_path: &str,
 ) -> Result<(), SourceBundleError> {
-    if values.len() >= maximum {
-        return Err(schematic_limit(
-            source_path,
-            "direct scalar count exceeds its limit",
-        ));
-    }
-    if token.lexeme.len() > limits.max_decoded_string_bytes.saturating_add(2) {
-        return Err(schematic_limit(
-            source_path,
-            "decoded string exceeds its limit",
-        ));
-    }
     let value = decoded(token);
-    if value.len() > limits.max_decoded_string_bytes {
-        return Err(schematic_limit(
-            source_path,
-            "decoded string exceeds its limit",
-        ));
-    }
     values.push(value.into_owned());
     Ok(())
 }
@@ -965,189 +1033,6 @@ fn decoded(token: Token<'_>) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(token.lexeme)
     }
-}
-
-#[derive(Clone, Debug)]
-enum HierarchyWork {
-    Enter(Box<HierarchyEnter>),
-    Exit(String),
-}
-
-#[derive(Clone, Debug)]
-struct HierarchyEnter {
-    source_path: String,
-    parent_index: Option<usize>,
-    parent_sheet_index: Option<usize>,
-    sheet: Option<SchematicSheet>,
-    parent_address: String,
-    parent_legacy_address: String,
-    parent_human_address: String,
-    effective_in_bom: bool,
-    effective_on_board: bool,
-    effective_dnp: bool,
-    effective_exclude_from_sim: bool,
-}
-
-fn realize_occurrences(
-    bundle: &SourceBundle,
-    definitions: &[SchematicDefinition],
-    definition_by_path: &HashMap<String, usize>,
-    limits: SchematicBundleLimits,
-) -> Result<Vec<SchematicOccurrence>, SourceBundleError> {
-    let mut occurrences = Vec::new();
-    let mut active_sources = HashSet::new();
-    let mut work = vec![HierarchyWork::Enter(Box::new(HierarchyEnter {
-        source_path: bundle.root_schematic_path().to_owned(),
-        parent_index: None,
-        parent_sheet_index: None,
-        sheet: None,
-        parent_address: String::new(),
-        parent_legacy_address: String::new(),
-        parent_human_address: String::new(),
-        effective_in_bom: true,
-        effective_on_board: true,
-        effective_dnp: false,
-        effective_exclude_from_sim: false,
-    }))];
-    while let Some(item) = work.pop() {
-        match item {
-            HierarchyWork::Exit(source_path) => {
-                active_sources.remove(&source_path);
-            }
-            HierarchyWork::Enter(enter) => {
-                if !active_sources.insert(enter.source_path.clone()) {
-                    return Err(SourceBundleError::new(
-                        SourceBundleErrorKind::HierarchyCycle,
-                        Some(&enter.source_path),
-                        "schematic hierarchy contains a source cycle",
-                    ));
-                }
-                if occurrences.len() >= limits.max_occurrences {
-                    return Err(schematic_limit(
-                        &enter.source_path,
-                        "hierarchy occurrence count exceeds its limit",
-                    ));
-                }
-                let definition_index =
-                    *definition_by_path.get(&enter.source_path).ok_or_else(|| {
-                        SourceBundleError::new(
-                            SourceBundleErrorKind::MissingSource,
-                            Some(&enter.source_path),
-                            "resolved schematic was not indexed",
-                        )
-                    })?;
-                let definition = &definitions[definition_index];
-                let index = occurrences.len() + 1;
-                let occurrence = materialize_occurrence(&enter, definition, index, limits)?;
-                let occurrence_address = occurrence.occurrence_address.clone();
-                let legacy_address = occurrence.legacy_address.clone();
-                let human_address = occurrence.human_address.clone();
-                occurrences.push(occurrence);
-                work.push(HierarchyWork::Exit(enter.source_path.clone()));
-                for (child_index, child) in definition.sheets.iter().enumerate().rev() {
-                    let child_source = bundle.resolve_schematic(
-                        &enter.source_path,
-                        &child.sheet_file,
-                        limits.max_path_bytes,
-                    )?;
-                    let child_path = child_source.path().to_owned();
-                    work.push(HierarchyWork::Enter(Box::new(HierarchyEnter {
-                        source_path: child_path,
-                        parent_index: Some(index),
-                        parent_sheet_index: Some(child_index),
-                        sheet: Some(child.clone()),
-                        parent_address: occurrence_address.clone(),
-                        parent_legacy_address: legacy_address.clone(),
-                        parent_human_address: human_address.clone(),
-                        effective_in_bom: enter.effective_in_bom && child.in_bom,
-                        effective_on_board: enter.effective_on_board && child.on_board,
-                        effective_dnp: enter.effective_dnp || child.dnp,
-                        effective_exclude_from_sim: enter.effective_exclude_from_sim
-                            || child.exclude_from_sim,
-                    })));
-                }
-            }
-        }
-    }
-    Ok(occurrences)
-}
-
-fn materialize_occurrence(
-    enter: &HierarchyEnter,
-    definition: &SchematicDefinition,
-    index: usize,
-    limits: SchematicBundleLimits,
-) -> Result<SchematicOccurrence, SourceBundleError> {
-    let (occurrence_address, legacy_address, human_address) =
-        occurrence_paths(enter, definition, limits)?;
-    let (sheet_uuid, sheet_name, sheet_file) = enter.sheet.as_ref().map_or_else(
-        || (None, "root".to_owned(), String::new()),
-        |value| {
-            (
-                (!value.uuid.is_empty()).then(|| value.uuid.clone()),
-                if value.sheet_name.is_empty() {
-                    value.sheet_file.clone()
-                } else {
-                    value.sheet_name.clone()
-                },
-                value.sheet_file.clone(),
-            )
-        },
-    );
-    Ok(SchematicOccurrence {
-        index,
-        source_path: enter.source_path.clone(),
-        parent_index: enter.parent_index,
-        parent_sheet_index: enter.parent_sheet_index,
-        sheet_uuid,
-        sheet_name,
-        sheet_file,
-        occurrence_address,
-        legacy_address,
-        human_address,
-        effective_in_bom: enter.effective_in_bom,
-        effective_on_board: enter.effective_on_board,
-        effective_dnp: enter.effective_dnp,
-        effective_exclude_from_sim: enter.effective_exclude_from_sim,
-    })
-}
-
-fn occurrence_paths(
-    enter: &HierarchyEnter,
-    definition: &SchematicDefinition,
-    limits: SchematicBundleLimits,
-) -> Result<(String, String, String), SourceBundleError> {
-    let uuid_segment = enter
-        .sheet
-        .as_ref()
-        .map(|sheet| nonempty_or(&sheet.uuid, &sheet.sheet_file))
-        .or(definition.uuid.as_deref())
-        .unwrap_or("root");
-    let occurrence = join_occurrence_path(&enter.parent_address, uuid_segment, false);
-    let legacy = enter.sheet.as_ref().map_or_else(
-        || "/".to_owned(),
-        |_| join_occurrence_path(&enter.parent_legacy_address, uuid_segment, true),
-    );
-    let human = enter.sheet.as_ref().map_or_else(
-        || "/".to_owned(),
-        |sheet| {
-            join_occurrence_path(
-                &enter.parent_human_address,
-                nonempty_or(&sheet.sheet_name, &sheet.sheet_file),
-                true,
-            )
-        },
-    );
-    if [occurrence.len(), legacy.len(), human.len()]
-        .into_iter()
-        .any(|bytes| bytes > limits.max_path_bytes)
-    {
-        return Err(schematic_limit(
-            &enter.source_path,
-            "schematic occurrence path exceeds max_path_bytes",
-        ));
-    }
-    Ok((occurrence, legacy, human))
 }
 
 fn schematic_error(path: &str, error: crate::Error) -> SourceBundleError {

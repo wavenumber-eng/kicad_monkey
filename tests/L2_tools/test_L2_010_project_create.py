@@ -13,7 +13,6 @@ no knowledge of how inputs are gathered.
 from __future__ import annotations
 
 import base64
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -28,6 +27,8 @@ from kicad_monkey.kicad_base import LayerType
 from kicad_monkey.kicad_library_extraction import resolve_kicad_cli
 from kicad_monkey.kicad_model import EmbeddedFile
 from kicad_monkey.kicad_pcb_other import Layer
+
+from kicad_cli_resolver import run_kicad_cli
 
 
 # --- project creation -------------------------------------------------------
@@ -288,7 +289,7 @@ def test_pcb_accepted_by_kicad_cli(tmp_path: Path) -> None:
     files = prj.write_project()
     assert files.pcb_file is not None
     report = tmp_path / "drc.rpt"
-    completed = subprocess.run(
+    completed = run_kicad_cli(
         [str(cli), "pcb", "drc", "--output", str(report), str(files.pcb_file)],
         capture_output=True, text=True, timeout=120, check=False,
     )
@@ -306,7 +307,7 @@ def test_schematic_accepted_by_kicad_cli(tmp_path: Path) -> None:
     files = prj.write_project()
     assert files.schematic_file is not None
     report = tmp_path / "erc.rpt"
-    completed = subprocess.run(
+    completed = run_kicad_cli(
         [str(cli), "sch", "erc", "--output", str(report), str(files.schematic_file)],
         capture_output=True, text=True, timeout=120, check=False,
     )

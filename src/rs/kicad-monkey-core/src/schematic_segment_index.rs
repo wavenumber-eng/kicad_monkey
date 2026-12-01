@@ -80,13 +80,11 @@ pub(crate) struct SchematicSegmentIndex {
     nodes: Vec<Node>,
     root: Option<usize>,
     source_path: String,
-    max_nodes: usize,
 }
 
 impl SchematicSegmentIndex {
     pub(crate) fn build(
         segments: Vec<SchematicSegment>,
-        max_nodes: usize,
         source_path: &str,
     ) -> Result<Self, SourceBundleError> {
         let mut index = Self {
@@ -94,7 +92,6 @@ impl SchematicSegmentIndex {
             nodes: Vec::new(),
             root: None,
             source_path: source_path.to_owned(),
-            max_nodes,
         };
         if !index.segments.is_empty() {
             index.root = Some(index.build_node(0, index.segments.len())?);
@@ -102,33 +99,22 @@ impl SchematicSegmentIndex {
         Ok(index)
     }
 
-    pub(crate) fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
     #[cfg(test)]
     pub(crate) fn containing(
         &self,
         point: SchematicPoint,
-        work: &mut usize,
-        max_work: usize,
     ) -> Result<Vec<SchematicSegment>, SourceBundleError> {
         let mut matches = Vec::new();
-        self.visit_containing(point, work, max_work, |segment| {
+        self.visit_containing(point, |segment| {
             matches.push(segment);
             true
         })?;
         Ok(matches)
     }
 
-    pub(crate) fn any_containing(
-        &self,
-        point: SchematicPoint,
-        work: &mut usize,
-        max_work: usize,
-    ) -> Result<bool, SourceBundleError> {
+    pub(crate) fn any_containing(&self, point: SchematicPoint) -> Result<bool, SourceBundleError> {
         let mut found = false;
-        self.visit_containing(point, work, max_work, |_| {
+        self.visit_containing(point, |_| {
             found = true;
             false
         })?;
@@ -138,11 +124,9 @@ impl SchematicSegmentIndex {
     pub(crate) fn first_containing(
         &self,
         point: SchematicPoint,
-        work: &mut usize,
-        max_work: usize,
     ) -> Result<Option<SchematicSegment>, SourceBundleError> {
         let mut first = None;
-        self.visit_containing(point, work, max_work, |segment| {
+        self.visit_containing(point, |segment| {
             if first.is_none_or(|current: SchematicSegment| segment.ordinal < current.ordinal) {
                 first = Some(segment);
             }
@@ -154,18 +138,14 @@ impl SchematicSegmentIndex {
     pub(crate) fn for_each_containing(
         &self,
         point: SchematicPoint,
-        work: &mut usize,
-        max_work: usize,
         visitor: impl FnMut(SchematicSegment) -> bool,
     ) -> Result<(), SourceBundleError> {
-        self.visit_containing(point, work, max_work, visitor)
+        self.visit_containing(point, visitor)
     }
 
     fn visit_containing(
         &self,
         point: SchematicPoint,
-        work: &mut usize,
-        max_work: usize,
         mut visitor: impl FnMut(SchematicSegment) -> bool,
     ) -> Result<(), SourceBundleError> {
         let Some(root) = self.root else {
@@ -173,7 +153,6 @@ impl SchematicSegmentIndex {
         };
         let mut stack = vec![root];
         while let Some(node_index) = stack.pop() {
-            charge_work(work, 1, max_work, &self.source_path)?;
             let node = self.nodes[node_index];
             if !node.bounds.contains(point) {
                 continue;
@@ -181,7 +160,6 @@ impl SchematicSegmentIndex {
             match node.kind {
                 NodeKind::Leaf { begin, end } => {
                     for segment in &self.segments[begin..end] {
-                        charge_work(work, 1, max_work, &self.source_path)?;
                         if point_on_segment(point, segment.a, segment.b, &self.source_path)?
                             && !visitor(*segment)
                         {
@@ -199,12 +177,6 @@ impl SchematicSegmentIndex {
     }
 
     fn build_node(&mut self, begin: usize, end: usize) -> Result<usize, SourceBundleError> {
-        if self.nodes.len() >= self.max_nodes {
-            return Err(limit_error(
-                &self.source_path,
-                "schematic segment index node count exceeds its limit",
-            ));
-        }
         let bounds = segment_bounds(&self.segments[begin..end]);
         let node_index = self.nodes.len();
         self.nodes.push(Node {
@@ -272,32 +244,6 @@ fn point_on_segment(
     Ok(left == right)
 }
 
-fn charge_work(
-    work: &mut usize,
-    amount: usize,
-    max_work: usize,
-    source_path: &str,
-) -> Result<(), SourceBundleError> {
-    *work = work
-        .checked_add(amount)
-        .ok_or_else(|| limit_error(source_path, "schematic segment query work overflows"))?;
-    if *work > max_work {
-        return Err(limit_error(
-            source_path,
-            "schematic segment query work exceeds its limit",
-        ));
-    }
-    Ok(())
-}
-
-fn limit_error(source_path: &str, message: &str) -> SourceBundleError {
-    SourceBundleError::new(
-        SourceBundleErrorKind::ResourceLimit,
-        Some(source_path),
-        message,
-    )
-}
-
 fn geometry_error(source_path: &str, message: &str) -> SourceBundleError {
     SourceBundleError::new(SourceBundleErrorKind::Schematic, Some(source_path), message)
 }
@@ -318,13 +264,11 @@ mod tests {
                 SchematicSegment::new(point(0, 0), point(10, 10), 1).expect("diagonal"),
                 SchematicSegment::new(point(5, -5), point(5, 5), 0).expect("vertical"),
             ],
-            8,
             "test.kicad_sch",
         )
         .expect("segment index");
-        let mut work = 0;
         let mut ordinals = index
-            .containing(point(5, 0), &mut work, 32)
+            .containing(point(5, 0))
             .expect("point query")
             .into_iter()
             .map(|segment| segment.ordinal)
@@ -333,39 +277,10 @@ mod tests {
         assert_eq!(ordinals, [0, 2]);
         assert!(
             index
-                .containing(point(5, 5), &mut work, 64)
+                .containing(point(5, 5))
                 .expect("diagonal query")
                 .iter()
                 .any(|segment| segment.ordinal == 1)
-        );
-    }
-
-    #[test]
-    fn index_node_and_query_work_limits_fail_closed() {
-        let segments =
-            vec![SchematicSegment::new(point(0, 0), point(10, 0), 0).expect("segment"); 9];
-        assert_eq!(
-            SchematicSegmentIndex::build(segments.clone(), 1, "test.kicad_sch")
-                .expect_err("node limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-        let index =
-            SchematicSegmentIndex::build(segments, 3, "test.kicad_sch").expect("bounded index");
-        let mut work = 0;
-        assert!(
-            index
-                .any_containing(point(5, 0), &mut work, 3)
-                .expect("exact query work")
-        );
-        assert_eq!(work, 3);
-        let mut work = 0;
-        assert_eq!(
-            index
-                .any_containing(point(5, 0), &mut work, 2)
-                .expect_err("query limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
         );
     }
 
@@ -376,14 +291,12 @@ mod tests {
                 SchematicSegment::new(point(i64::MIN, i64::MIN), point(i64::MAX, i64::MAX - 1), 0)
                     .expect("extreme segment"),
             ],
-            1,
             "test.kicad_sch",
         )
         .expect("index");
-        let mut work = 0;
         assert_eq!(
             index
-                .containing(point(i64::MAX - 1, i64::MAX - 1), &mut work, 4)
+                .containing(point(i64::MAX - 1, i64::MAX - 1))
                 .expect_err("checked cross product")
                 .kind,
             SourceBundleErrorKind::Schematic

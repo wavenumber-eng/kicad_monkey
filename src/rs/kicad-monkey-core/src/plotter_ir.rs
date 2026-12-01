@@ -4,7 +4,7 @@ use crate::footprint::{FootprintLimits, FootprintView};
 use crate::footprint_plotter_text::footprint_text_operations;
 pub use crate::plotter_types::*;
 use crate::sexpr::{Error, ErrorKind, ErrorPhase, Lexer, Position, Sexp, TokenKind, parse};
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector};
 use std::ops::Range;
 const DEFAULT_FOOTPRINT_VERSION: i64 = 20_260_206;
 const DEFAULT_GENERATOR: &str = "pcbnew";
@@ -21,7 +21,8 @@ const DOT_RATIO: f64 = 0.2;
 const ARC_CHORD_STEP_RADIANS: f64 = std::f64::consts::PI / 360.0;
 const MAX_DECOMPOSITION_STEPS: usize = 10_000;
 
-/// Limits for the footprint plotter operation.
+/// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
+/// and footprints without them (#612). Request hosts still pass caller values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FootprintPlotLimits {
     pub max_source_bytes: usize,
@@ -36,13 +37,13 @@ pub struct FootprintPlotLimits {
 impl Default for FootprintPlotLimits {
     fn default() -> Self {
         Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_metadata_forms: 256,
-            max_text_carriers: 100_000,
-            max_text_bytes: 16 * 1024 * 1024,
-            max_operations: 100_000,
-            max_points: 1_000_000,
+            max_source_bytes: usize::MAX,
+            max_depth: usize::MAX,
+            max_metadata_forms: usize::MAX,
+            max_text_carriers: usize::MAX,
+            max_text_bytes: usize::MAX,
+            max_operations: usize::MAX,
+            max_points: usize::MAX,
         }
     }
 }
@@ -84,6 +85,28 @@ pub fn footprint_plot_document(
     source: &str,
     limits: FootprintPlotLimits,
 ) -> Result<FootprintPlotDocument, Error> {
+    footprint_plot_document_internal(source, limits, None)
+}
+
+/// Return the ordinary document plus source-only primary capability errors.
+pub fn footprint_plot_document_with_primary_errors(
+    source: &str,
+    limits: FootprintPlotLimits,
+) -> Result<(FootprintPlotDocument, Vec<Error>), Error> {
+    let mut errors = Vec::new();
+    let document = footprint_plot_document_internal(source, limits, Some(&mut errors))?;
+    Ok((document, errors))
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "footprint Plotter-IR builder assembles graphics, pads, texts, and zones in one pass"
+)]
+fn footprint_plot_document_internal(
+    source: &str,
+    limits: FootprintPlotLimits,
+    primary_errors: Option<&mut Vec<Error>>,
+) -> Result<FootprintPlotDocument, Error> {
     let footprint_limits = FootprintLimits {
         max_source_bytes: limits.max_source_bytes,
         max_depth: limits.max_depth,
@@ -95,11 +118,6 @@ pub fn footprint_plot_document(
     };
     let view = FootprintView::parse(source, footprint_limits)?;
     let name = view.name()?.into_owned();
-    let max_selected_forms = limits
-        .max_operations
-        .checked_add(limits.max_metadata_forms)
-        .and_then(|value| value.checked_add(1))
-        .ok_or_else(limit_error)?;
     let paths = [
         "version",
         "generator",
@@ -120,19 +138,13 @@ pub fn footprint_plot_document(
     .into_iter()
     .map(|head| vec!["footprint".to_owned(), head.to_owned()])
     .collect();
-    let spans = scan_form_spans_with_limits(
+    let spans = crate::sexpr_projection::scan_form_spans(
         source,
         &Selector {
             paths: Some(paths),
             min_depth: Some(1),
             max_depth: Some(1),
             ..Selector::default()
-        },
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms,
-            ..ProjectionLimits::default()
         },
     )?;
 
@@ -194,7 +206,7 @@ pub fn footprint_plot_document(
             _ => {}
         }
     }
-    let text_operations = footprint_text_operations(&view, limits)?;
+    let text_operations = footprint_text_operations(&view, limits, primary_errors)?;
     let operations = build_geometry_operations(
         source,
         geometry,
@@ -354,21 +366,13 @@ pub(crate) fn footprint_pad_operations_from_range(
 fn validate_selected_form(
     source: &str,
     range: Range<usize>,
-    max_depth: usize,
-    max_nodes: usize,
+    _max_depth: usize,
+    _max_nodes: usize,
 ) -> Result<(), Error> {
     let selected = source
         .get(range)
         .ok_or_else(|| model_error("Footprint child span is outside source", Position::START))?;
-    crate::sexpr::parse_with_limits(
-        selected,
-        crate::sexpr::Limits {
-            max_source_bytes: selected.len(),
-            max_depth,
-            max_nodes,
-            max_decoded_string_bytes: selected.len(),
-        },
-    )?;
+    crate::sexpr::parse(selected)?;
     Ok(())
 }
 
@@ -623,6 +627,25 @@ struct PadDrill {
     offset_y_mm: f64,
 }
 
+impl PadDrill {
+    /// The hole for the NPTH copper rule; a round hole is its diameter on
+    /// both axes, an oblong one without a height is as tall as wide.
+    fn npth_hole(&self) -> Option<NpthHole> {
+        let size_mm = if self.oval {
+            let width = self.width_mm?;
+            [width, self.height_mm.unwrap_or(width)]
+        } else {
+            let diameter = self.diameter_mm?;
+            [diameter, diameter]
+        };
+        Some(NpthHole {
+            oblong: self.oval,
+            size_mm,
+            pad_offset_mm: [self.offset_x_mm, self.offset_y_mm],
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PadOperationContext<'a> {
     x: i64,
@@ -680,11 +703,8 @@ fn parse_pad(
         .unwrap_or(footprint_mask_margin_mm);
     let mask_margin_nm = mm_to_nm(requested_mask_margin.max(-size_x_mm.min(size_y_mm) / 2.0))?;
     let drill = parse_pad_drill(&form, span.start)?;
-    let suppress_npth_flash = pad_type == "np_thru_hole"
-        && shape == "circle"
-        && drill
-            .diameter_mm
-            .is_some_and(|diameter| size_x_mm.max(size_y_mm) <= diameter);
+    let suppress_npth_flash =
+        npth_flash_is_suppressed(pad_type, shape, [size_x_mm, size_y_mm], drill.npth_hole());
     let base_context = PadOperationContext {
         x,
         y,
@@ -792,6 +812,49 @@ fn parse_pad(
         )?;
     }
     Ok(output)
+}
+
+/// An NPTH pad's hole as pcbnew's copper rule reads it, in millimetres.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NpthHole {
+    pub oblong: bool,
+    pub size_mm: [f64; 2],
+    /// The pad shape's offset from the hole (`(drill (offset x y))`).
+    pub pad_offset_mm: [f64; 2],
+}
+
+/// Half a KiCad internal unit (1 nm), in millimetres: the file's decimals
+/// compare as pcbnew's integers do.
+const HALF_IU_MM: f64 = 0.5e-6;
+
+/// pcbnew plots no copper for an NPTH pad its hole covers: a circle on a
+/// round hole at least as wide, or an oval on an oblong hole at least as
+/// large on both axes, the pad centred on the hole (`PAD::FlashLayer`); or a
+/// circle or oval exactly the hole's size (the Gerber plot's NPTH skip in
+/// `PlotStandardLayer`, whatever the hole's shape).
+pub(crate) fn npth_flash_is_suppressed(
+    pad_type: &str,
+    shape: &str,
+    size_mm: [f64; 2],
+    hole: Option<NpthHole>,
+) -> bool {
+    let Some(hole) = hole.filter(|_| pad_type == "np_thru_hole") else {
+        return false;
+    };
+    let covers = |axis: usize| hole.size_mm[axis] >= size_mm[axis] - HALF_IU_MM;
+    let equal = |axis: usize| (hole.size_mm[axis] - size_mm[axis]).abs() < HALF_IU_MM;
+    let centred = hole
+        .pad_offset_mm
+        .iter()
+        .all(|value| value.abs() < HALF_IU_MM);
+    let flash_off = centred
+        && match (shape, hole.oblong) {
+            ("circle", false) => covers(0),
+            ("oval", true) => covers(0) && covers(1),
+            _ => false,
+        };
+    let plot_skip = matches!(shape, "circle" | "oval") && equal(0) && equal(1);
+    flash_off || plot_skip
 }
 
 fn parse_roundrect_flash(
@@ -980,8 +1043,8 @@ fn parse_pad_drill(form: &Sexp, position: Position) -> Result<PadDrill, Error> {
     let offset_x_mm = optional_numeric_at(offset, 1, 0.0, position)?;
     let offset_y_mm = optional_numeric_at(offset, 2, 0.0, position)?;
     if value_at(drill, 1) == Some("oval") {
-        let width_mm = optional_numeric(drill, 2, position)?;
-        let height_mm = optional_numeric(drill, 3, position)?;
+        let width_mm = drill_size(drill, 2, position)?;
+        let height_mm = drill_size(drill, 3, position)?;
         return Ok(PadDrill {
             oval: true,
             diameter_mm: width_mm,
@@ -992,11 +1055,20 @@ fn parse_pad_drill(form: &Sexp, position: Position) -> Result<PadDrill, Error> {
         });
     }
     Ok(PadDrill {
-        diameter_mm: optional_numeric(drill, 1, position)?,
+        diameter_mm: drill_size(drill, 1, position)?,
         offset_x_mm,
         offset_y_mm,
         ..PadDrill::default()
     })
+}
+
+/// The drill size at `index`, or none when the drill states only its
+/// offset: `(drill (offset x y))` gives an SMD pad's shape offset, no hole.
+fn drill_size(drill: &Sexp, index: usize, position: Position) -> Result<Option<f64>, Error> {
+    match list(drill).and_then(|values| values.get(index)) {
+        None | Some(Sexp::List(_)) => Ok(None),
+        Some(value) => numeric_value(value, position).map(Some),
+    }
 }
 
 fn pad_drill_operation(
@@ -1098,9 +1170,9 @@ fn drill_slot_operation(
         layer: None,
         role: Some(role.to_owned()),
         layers: context.layers.to_vec(),
-        mask_margin_nm: None,
-        pad_size_x_nm: None,
-        pad_size_y_nm: None,
+        mask_margin_nm: (role == "npth_hole").then_some(context.mask_margin_nm),
+        pad_size_x_nm: (role == "npth_hole").then_some(context.size_x_nm),
+        pad_size_y_nm: (role == "npth_hole").then_some(context.size_y_nm),
     })))
 }
 

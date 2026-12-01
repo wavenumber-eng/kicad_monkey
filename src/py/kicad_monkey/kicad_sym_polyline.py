@@ -5,12 +5,13 @@ Polyline graphic element in a symbol.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-from .kicad_base import find_element, find_all_elements, get_value, unquote_string
+from .kicad_base import find_all_elements
 from .kicad_primitives import Stroke
 from .kicad_sym_rectangle import SymFill, SymFillType
 from .kicad_sexpr import SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 
 
 if TYPE_CHECKING:
@@ -28,25 +29,32 @@ class SymPolyline:
     stroke: Stroke = field(default_factory=Stroke)
     fill: SymFill = field(default_factory=SymFill)
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymPolyline':
         """Parse from (polyline (pts (xy X Y) (xy X Y) ...) ...)."""
-        pts_elem = find_element(sexp, 'pts')
+        reader = SexpReader(sexp, start_index=1)
+        pts_elem = reader.take_last('pts')
         points = []
         if pts_elem:
             for xy in find_all_elements(pts_elem, 'xy'):
                 if len(xy) >= 3:
                     points.append((float(xy[1]), float(xy[2])))
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid')) if get_value(sexp, 'uuid') else None
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['polyline', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['polyline', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             points=points,
-            stroke=stroke, fill=fill, uuid=uuid,
+            stroke=stroke, fill=fill, uuid=uuid or None,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -57,8 +65,9 @@ class SymPolyline:
         result.append(pts)
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
-            result.append(['uuid', self.uuid])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', self.uuid or ''])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

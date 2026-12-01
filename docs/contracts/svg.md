@@ -248,3 +248,10 @@ keeps their graph links and semantic targets distinct.
 the projected view differs from the graph, or a projected selector is missing
 or duplicated in the rendered SVG. Existing enrichment payloads without this
 optional additive view remain valid a0 documents.
+
+## Cruncher review bundles
+
+This contract describes direct Monkey source SVG output. KCR DR schematic
+artifacts instead embed B0 metadata and refer to an actual IR2D scene, B0
+graphical bindings and final-SVG correspondence in a drawing companion. See
+[the DR format](../../packages/kicad_cruncher/docs/design/cli/design.html).

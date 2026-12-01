@@ -2,18 +2,65 @@
 
 from __future__ import annotations
 
+import copy
+import importlib.resources
+import json
+import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
-from kicad_cruncher.config_json import enum_help, render_commented_jsonc
+from kicad_cruncher.config_json import _strip_jsonc_comments
+
+log = logging.getLogger(__name__)
 
 PCB_SVG_CONFIG_FILENAME = "pcb.svg.config"
 PCB_SVG_CONFIG_SCHEMA = "kicad_cruncher.pcb_svg.config.a0"
 PCB_DEFAULT_SVG_SCALE = 10.0
+# The one source of pcb-svg's defaults and of the config it writes, comments
+# included; Rust reads the same file. The written config swaps in its components.
+PCB_SVG_DEFAULT_CONFIG_RESOURCE = "pcb.svg.default.jsonc"
+
+
+@cache
+def pcb_svg_default_config_text() -> str:
+    """The default pcb-svg config's text, as written for a new config."""
+    resource = importlib.resources.files("kicad_cruncher") / "resources"
+    return (resource / PCB_SVG_DEFAULT_CONFIG_RESOURCE).read_text(encoding="utf-8")
+
+
+@cache
+def _default_pcb_svg_config_json() -> str:
+    data = json.loads(_strip_jsonc_comments(pcb_svg_default_config_text()))
+    return json.dumps(data)
+
+
+def default_pcb_svg_config_data() -> dict[str, object]:
+    """The default pcb-svg config, parsed; a fresh copy each call."""
+    return json.loads(_default_pcb_svg_config_json())
+
+
+def overlay_pcb_svg_config(base: dict[str, object], authored: Mapping[str, object]) -> None:
+    """Merge ``authored`` over ``base`` as Rust's ``config::overlay``.
+
+    Objects merge key by key, anything else replaces; setting ``stroke_width_mm``
+    without ``stroke_width_pct`` drops the base's percentage.
+    """
+    for key, value in authored.items():
+        if key == "stroke_width_mm" and "stroke_width_pct" not in authored:
+            base.pop("stroke_width_pct", None)
+        target = base.get(key)
+        if isinstance(target, dict) and isinstance(value, Mapping):
+            overlay_pcb_svg_config(target, value)
+        else:
+            base[key] = copy.deepcopy(value)
+
+
 PCB_SVG_CANVAS_BOUNDS_MODES = frozenset({"board_outline", "all_geometry"})
 PCB_SVG_COMPONENT_PROJECTION_MODES = frozenset(
-    {"detail", "outline", "bounding_box", "model_bounds", "pad_bounds", "none"}
+    {"detail", "outline", "bounding_box", "model_bounds", "pad_bounds", "pad_shape", "none"}
 )
 PCB_SVG_COMPONENT_SIDES = frozenset({"top", "bottom"})
 PCB_SVG_ASSEMBLY_VIRTUAL_LAYERS = frozenset(
@@ -34,313 +81,35 @@ PCB_SVG_SPECIAL_LAYERS = frozenset(
     {
         "BOARD_OUTLINE",
         "BOARD_CUTOUTS",
+        "VIRTUAL_CUTOUTS",
         "DRILLS",
         "SLOTS",
         *PCB_SVG_ASSEMBLY_VIRTUAL_LAYERS,
+        "ASSEMBLY_OUTLINES_TOP",
+        "ASSEMBLY_OUTLINES_BOTTOM",
         "ASSEMBLY_DESIGNATORS_TOP",
         "ASSEMBLY_DESIGNATORS_BOTTOM",
         "PIN1_TOP",
         "PIN1_BOTTOM",
+        "DIODES_TOP",
+        "DIODES_BOTTOM",
+        "CAPACITORS_TOP",
+        "CAPACITORS_BOTTOM",
+        "INDUCTORS_TOP",
+        "INDUCTORS_BOTTOM",
+        "RESISTORS_TOP",
+        "RESISTORS_BOTTOM",
+        "PAD_LABELS_TOP",
+        "PAD_LABELS_BOTTOM",
     }
 )
-_PCB_SVG_PROJECTION_MODE_OPTIONS = (
-    "detail",
-    "outline",
-    "bounding_box",
-    "model_bounds",
-    "pad_bounds",
-    "none",
-)
-_PCB_SVG_SYNTHETIC_LAYER_OPTIONS = tuple(sorted(PCB_SVG_SPECIAL_LAYERS))
-_PCB_SVG_CONFIG_HEADER = (
-    "kicad-cruncher pcb-svg configuration.",
-    "",
-    "This file is JSONC. Comments and trailing commas are accepted.",
-    "Configured views render physical and virtual layers in the listed draw order.",
-    "The generated default writes only configured views.",
-    "The generated default emits assembly_top_view and assembly_bottom_view.",
-    "Default assembly views include cutouts, drills, slots, pin-1 markers,",
-    "Geometer outline HLR, and bold monospace assembly designators.",
-    "Physical layer tokens include F.Cu, B.Cu, F.SilkS, B.SilkS, F.Fab, B.Fab,",
-    "F.Paste, B.Paste, F.Mask, B.Mask, Edge.Cuts, TOP, and BOTTOM.",
-    "Virtual layer tokens include BOARD_OUTLINE, BOARD_CUTOUTS, DRILLS, SLOTS,",
-    "PIN1_TOP, PIN1_BOTTOM, assembly HLR/detail/bounds tokens, and designators.",
-    "Component overrides live under components.<designator>.",
-    "Exact component settings merge over global and per-view styles.",
-)
-_PCB_SVG_CONFIG_COMMENTS = {
-    ("schema",): "Required config contract id.",
-    ("global",): "Global rendering options and default style table.",
-    (
-        "global",
-        "pcbdoc",
-    ): "Project-relative PCB file for .kicad_pro inputs; null auto-resolves.",
-    ("global", "canvas"): "SVG canvas bounds and margin policy.",
-    ("global", "canvas", "bounds"): enum_help(
-        "Canvas bounds mode",
-        ("board_outline", "all_geometry"),
-    ),
-    ("global", "canvas", "margin_mm"): "Extra margin around the selected canvas bounds.",
-    ("global", "include_metadata"): "Emit data-* metadata in generated SVG elements.",
-    ("global", "show_empty_layers"): "Write physical layer SVGs even when no geometry is present.",
-    (
-        "global",
-        "clip_to_outline",
-    ): "Clip rendered copper/layers to the board outline when possible.",
-    (
-        "global",
-        "clip_holes_from_copper",
-    ): "Clip drill and slot holes out of rendered copper layers.",
-    (
-        "global",
-        "mirror_bottom_view",
-    ): "Mirror bottom-side composed views into a board-front reading orientation.",
-    ("global", "svg_scale"): "SVG user-unit scale factor per mm.",
-    (
-        "global",
-        "svg_size_unit",
-    ): "Optional SVG width/height unit suffix; empty string keeps raw user units.",
-    ("global", "clean_output"): "Remove prior generated outputs before writing the new render set.",
-    ("global", "styles"): (
-        "Global style table.",
-        "Per-view styles and component overrides merge over these defaults.",
-    ),
-    ("global", "styles", "board_outline"): "Board perimeter style derived from Edge.Cuts geometry.",
-    (
-        "global",
-        "styles",
-        "board_outline",
-        "max_arc_segment_mm",
-    ): (
-        "Maximum sampled chord length for board-outline arcs.",
-        "Smaller values are smoother and larger.",
-    ),
-    (
-        "global",
-        "styles",
-        "board_outline",
-        "max_curve_segment_mm",
-    ): "Maximum sampled segment length for board-outline curves.",
-    (
-        "global",
-        "styles",
-        "board_outline",
-        "max_circle_segment_mm",
-    ): "Maximum sampled chord length for board-outline circles.",
-    (
-        "global",
-        "styles",
-        "board_cutouts",
-    ): "Internal board cutout style derived from smaller closed Edge.Cuts regions.",
-    ("global", "styles", "board_cutouts", "outline_style"): enum_help(
-        "Cutout outline style",
-        ("solid", "dashed"),
-    ),
-    ("global", "styles", "drills"): "Circular drill overlay style.",
-    ("global", "styles", "slots"): "Slotted drill overlay style.",
-    (
-        "global",
-        "styles",
-        "pin1_marker",
-    ): "Pin-1 marker style for synthesized PIN1_TOP/PIN1_BOTTOM overlays.",
-    ("global", "styles", "assembly_designators"): "Assembly reference designator text style.",
-    (
-        "global",
-        "styles",
-        "assembly_designators",
-        "font_family",
-    ): "CSS font-family for assembly designator text.",
-    (
-        "global",
-        "styles",
-        "assembly_designators",
-        "font_weight",
-    ): "CSS font weight for assembly designator text.",
-    (
-        "global",
-        "styles",
-        "assembly_designators",
-        "rotation_direction",
-    ): enum_help(
-        "Designator rotation direction when bounds are tall",
-        (
-            "cw",
-            "clockwise",
-            "right",
-            "+90",
-            "90",
-            "ccw",
-            "counterclockwise",
-            "counter-clockwise",
-            "left",
-            "-90",
-        ),
-    ),
-    ("global", "styles", "assembly_hlr"): "Geometer-backed assembly projection style.",
-    ("global", "styles", "assembly_hlr", "curve_mode"): enum_help(
-        "Projection curve output mode",
-        ("native_arcs", "segments"),
-    ),
-    ("global", "styles", "assembly_hlr", "outline_algorithm"): enum_help(
-        "Outline algorithm",
-        ("fast-mesh-shadow", "mesh-shadow", "hlr"),
-    ),
-    ("global", "styles", "assembly_hlr", "projection_algorithm"): enum_help(
-        "Detail algorithm", ("fast", "poly", "exact"),
-    ),
-    ("assembly",): "Default assembly projection and designator color policy.",
-    ("assembly", "default_projection"): enum_help(
-        "Default component projection mode",
-        _PCB_SVG_PROJECTION_MODE_OPTIONS,
-    ),
-    ("assembly", "dnp_projection"): enum_help(
-        "Projection mode used for DNP components",
-        _PCB_SVG_PROJECTION_MODE_OPTIONS,
-    ),
-    ("assembly", "designator_color"): "Fallback color for fitted assembly designators.",
-    ("assembly", "dnp_designator_color"): "Fallback color for DNP assembly designators.",
-    ("dnp",): "DNP hatch/marker style for DNP review overlays.",
-    ("diodes",): "Diode/cathode marker detection and rendering options.",
-    (
-        "diodes",
-        "numeric_cathode_pad",
-    ): "Numeric cathode pad name used when no named cathode pad is present.",
-    ("diodes", "cathode_pad_names"): "Named pads treated as cathode markers.",
-    ("diodes", "designator_prefixes"): "Designator prefixes treated as diode-like parts.",
-    (
-        "diodes",
-        "parameter_terms",
-    ): "Case-insensitive parameter text terms treated as diode-like parts.",
-    ("pin1",): (
-        "Global pin-1 marker selection policy.",
-        "Per-view pin1 overrides merge over this object.",
-    ),
-    (
-        "pin1",
-        "exclude_designators",
-    ): "Exact, prefix, wildcard, or range selectors excluded from pin-1 markers.",
-    (
-        "pin1",
-        "exclude_designator_prefixes",
-    ): "Additional prefix selectors excluded from pin-1 marker generation.",
-    ("pin1", "exclude_single_pin"): "Suppress pin-1 markers for one-pin footprints.",
-    ("components",): "Per-component overrides keyed by reference designator, for example J1 or U5.",
-    ("components", "side"): enum_help("Forced component side", ("top", "bottom")),
-    ("components", "projection"): enum_help(
-        "Per-component projection mode",
-        _PCB_SVG_PROJECTION_MODE_OPTIONS,
-    ),
-    ("components", "assembly_hlr"): "Per-component assembly HLR style overrides.",
-    ("components", "assembly_designators"): "Per-component assembly designator style overrides.",
-    ("components", "pin1_enabled"): "Force pin-1 marker on or off for this component.",
-    ("components", "pin1_pad"): "Specific pad name to use for this component's pin-1 marker.",
-    ("components", "cathode_pad"): "Specific pad name to use for this component's cathode marker.",
-    ("components", "diode"): "Force diode/cathode marker detection on or off for this component.",
-    (
-        "components",
-        "diode_line_art",
-    ): "Force diode line-art rendering on or off for this component.",
-    (
-        "components",
-        "show_designator",
-    ): "Force assembly designator rendering on or off for this component.",
-    ("layer_outputs",): (
-        "Standalone per-layer and virtual-layer SVG output settings.",
-        "Default is disabled so the command writes configured views only.",
-        "To enable standalone layer outputs, set enabled to true. Example:",
-        '"layer_outputs": {',
-        '  "enabled": true,',
-        '  "layers": "auto",',
-        '  "include_special_layers": ["BOARD_OUTLINE", "DRILLS", "SLOTS"],',
-        '  "output_dir": "layers"',
-        "}",
-    ),
-    ("layer_outputs", "layers"): (
-        "Physical layers to write, or auto for active board layers.",
-        "Set global.show_empty_layers to true to also write table-only physical layers.",
-    ),
-    ("layer_outputs", "include_special_layers"): enum_help(
-        "Virtual layers to write when write_virtual_layers is true",
-        _PCB_SVG_SYNTHETIC_LAYER_OPTIONS,
-    ),
-    (
-        "layer_outputs",
-        "add_edge_cuts_to_physical_layers",
-    ): "Include raw Edge.Cuts context in each non-Edge.Cuts physical layer output.",
-    (
-        "layer_outputs",
-        "add_drills_to_physical_layers",
-    ): "Include computed round drill overlays as context in physical layer outputs.",
-    (
-        "layer_outputs",
-        "add_slots_to_physical_layers",
-    ): "Include computed slot overlays as context in physical layer outputs.",
-    (
-        "layer_outputs",
-        "write_virtual_layers",
-    ): "Write standalone __virtual__ SVG files for selected virtual layers.",
-    (
-        "layer_outputs",
-        "output_dir",
-    ): "Directory for per-layer SVG outputs relative to the selected output root.",
-    ("views",): "Composed SVG views. Each view's layers array is the draw order.",
-    ("views", "name"): "Stable view name used by --views filtering and default output paths.",
-    ("views", "group_id"): "SVG group id for this composed view.",
-    ("views", "output_svg"): (
-        "Output path template relative to the selected output root.",
-        "Supports {board} and {view}.",
-    ),
-    ("views", "layers"): "Ordered physical and virtual layer tokens rendered into this view.",
-    ("views", "mirror"): "Override bottom-view mirroring for this view.",
-    ("views", "assembly_hlr_mode"): enum_help(
-        "View projection mode for ASSEMBLY_HLR_TOP/BOTTOM tokens",
-        _PCB_SVG_PROJECTION_MODE_OPTIONS,
-    ),
-    ("views", "styles"): "Per-view style overrides merged over global styles.",
-    ("views", "pin1"): "Per-view pin-1 selection overrides.",
-    ("views", "description"): "Optional human-readable view description.",
-}
-_PCB_SVG_COMMENTS_BY_KEY = {
-    "enabled": "Enable this feature or output block.",
-    "color": "CSS color used for this rendered feature.",
-    "line_width_mm": "Stroke width in mm.",
-    "opacity": "Opacity from 0 to 1.",
-    "plated_color": "CSS color for plated drill/slot geometry.",
-    "non_plated_color": "CSS color for non-plated drill/slot geometry.",
-    "hatch": "Draw a hatch fill when true.",
-    "hatch_spacing_mm": "Hatch line spacing in mm.",
-    "hatch_angle_deg": "Hatch angle in degrees.",
-    "hatch_line_width_mm": "Hatch stroke width in mm.",
-    "outline_dash_mm": "Dash length for dashed outlines in mm.",
-    "outline_width_mm": "Cutout outline stroke width in mm.",
-    "min_arc_segments": "Minimum segment count when sampling arcs.",
-    "min_curve_segments": "Minimum segment count when sampling curves.",
-    "min_circle_segments": "Minimum segment count when sampling circles.",
-    "max_arc_segments": "Maximum segment count when sampling arcs.",
-    "max_curve_segments": "Maximum segment count when sampling curves.",
-    "max_circle_segments": "Maximum segment count when sampling circles.",
-    "dot_diameter_mm": "Fixed pin-1 dot diameter in mm.",
-    "pad_diameter_ratio": "Pin-1 dot diameter as a ratio of selected pad size.",
-    "min_dot_diameter_mm": "Minimum pin-1 dot diameter in mm.",
-    "max_dot_diameter_mm": "Maximum pin-1 dot diameter in mm.",
-    "box_fill_ratio": "Fraction of component bounds used by fitted designator text.",
-    "min_font_size_mm": "Minimum fitted designator font size in mm.",
-    "max_font_size_mm": "Maximum fitted designator font size in mm.",
-    "rotation_aspect_threshold": (
-        "Rotate designator text when fitted bounds exceed this height/width ratio."
-    ),
-    "include_visible": "Include visible HLR/detail geometry.",
-    "include_outline": "Include outline/silhouette geometry.",
-    "samples_per_curve": "Segment samples per curve when curve output is segmented.",
-    "round_digits": "Decimal digits retained in generated SVG geometry.",
-    "union_polygons": "Union outline polygons before rendering when supported by Geometer.",
-}
-
 _STYLE_ORDER = (
+    "board_substrate",
     "board_outline",
     "board_cutouts",
     "drills",
     "slots",
+    "soldermask_film",
     "copper_traces",
     "vias",
     "copper_polygons",
@@ -353,6 +122,7 @@ _STYLE_ORDER = (
     "assembly_designators",
     "keepout",
     "assembly_hlr",
+    "illustration",
 )
 
 _KICAD_PHYSICAL_LAYER_ALIASES = {
@@ -563,6 +333,20 @@ def normalize_layer_token(value: str) -> str:
         "DESIGNATORS_BOTTOM": "ASSEMBLY_DESIGNATORS_BOTTOM",
         "PIN_1_TOP": "PIN1_TOP",
         "PIN_1_BOTTOM": "PIN1_BOTTOM",
+        "POLARITY_TOP": "PIN1_TOP",
+        "POLARITY_BOTTOM": "PIN1_BOTTOM",
+        "DIODE_TOP": "DIODES_TOP",
+        "DIODE_BOTTOM": "DIODES_BOTTOM",
+        "CAPACITOR_TOP": "CAPACITORS_TOP",
+        "CAPACITOR_BOTTOM": "CAPACITORS_BOTTOM",
+        "INDUCTOR_TOP": "INDUCTORS_TOP",
+        "INDUCTOR_BOTTOM": "INDUCTORS_BOTTOM",
+        "RESISTOR_TOP": "RESISTORS_TOP",
+        "RESISTOR_BOTTOM": "RESISTORS_BOTTOM",
+        "ASSEMBLY_OUTLINE_TOP": "ASSEMBLY_OUTLINES_TOP",
+        "ASSEMBLY_OUTLINE_BOTTOM": "ASSEMBLY_OUTLINES_BOTTOM",
+        "PAD_LABEL_TOP": "PAD_LABELS_TOP",
+        "PAD_LABEL_BOTTOM": "PAD_LABELS_BOTTOM",
     }
     if upper in synthetic_aliases:
         return synthetic_aliases[upper]
@@ -611,144 +395,82 @@ def parse_pcb_layer_selector(raw_layers: str | None) -> list[str] | None:
 
 
 def default_pcb_svg_styles() -> dict[str, dict[str, object]]:
-    """Return the default A0 style table for configured PCB SVG views."""
-    return {
-        "board_substrate": {
-            "enabled": True,
-            "color": "#B6A26B",
-            "opacity": 1.0,
-        },
-        "board_outline": {
-            "enabled": True,
-            "color": "#000000",
-            "line_width_mm": 0.10,
-            "max_arc_segment_mm": 1.0,
-            "max_curve_segment_mm": 0.5,
-            "max_circle_segment_mm": 1.0,
-            "min_arc_segments": 6,
-            "min_curve_segments": 8,
-            "min_circle_segments": 64,
-            "max_arc_segments": 2048,
-            "max_curve_segments": 2048,
-            "max_circle_segments": 2048,
-        },
-        "board_cutouts": {
-            "enabled": True,
-            "color": "#FF0000",
-            "hatch": True,
-            "hatch_spacing_mm": 0.5,
-            "hatch_angle_deg": 45.0,
-            "hatch_line_width_mm": 0.08,
-            "hatch_color": "#FF0000",
-            "hatch_opacity": 1.0,
-            "outline_style": "solid",
-            "outline_dash_mm": 1.5,
-            "outline_width_mm": 0.15,
-            "outline_opacity": 1.0,
-        },
-        "drills": {
-            "enabled": True,
-            "plated_color": "#90EE90",
-            "non_plated_color": "#ADD8E6",
-            "opacity": 1.0,
-            "outline": False,
-            "outline_width_mm": 0.1,
-            "respect_tenting": False,
-        },
-        "slots": {
-            "enabled": True,
-            "plated_color": "#90EE90",
-            "non_plated_color": "#ADD8E6",
-            "opacity": 1.0,
-            "outline": False,
-            "outline_width_mm": 0.1,
-            "respect_tenting": False,
-        },
-        "soldermask_film": {
-            "enabled": True,
-            "color": "auto",
-            "opacity": 0.75,
-        },
-        "copper_traces": {"enabled": True, "color": "#000000"},
-        "vias": {"enabled": True, "color": "#000000"},
-        "copper_polygons": {"enabled": True, "color": "#888888"},
-        "smd_pads": {"enabled": True, "color": "#000000"},
-        "through_hole_pads": {"enabled": True, "color": "#000000"},
-        "silkscreen_component_graphics": {"enabled": True, "color": "#000000"},
-        "silkscreen_designators": {"enabled": True, "color": "#000000"},
-        "silkscreen_board_graphics": {"enabled": True, "color": "#000000"},
-        "pin1_marker": {
-            "enabled": True,
-            "color": "#2563EB",
-            "dot_diameter_mm": 0.55,
-            "pad_diameter_ratio": 0.60,
-            "min_dot_diameter_mm": 0.25,
-            "max_dot_diameter_mm": 1.0,
-        },
-        "assembly_designators": {
-            "enabled": True,
-            "color": "#2563EB",
-            "font_family": "Arial, sans-serif",
-            "box_fill_ratio": 0.80,
-            "min_font_size_mm": 0.35,
-            "max_font_size_mm": 2.5,
-            "rotation_aspect_threshold": 1.5,
-            "rotation_direction": "ccw",
-            "opacity": 1.0,
-        },
-        "keepout": {"enabled": True, "color": "#CC00CC"},
-        "assembly_hlr": {
-            "enabled": True,
-            "color": "#F59E0B",
-            "line_width_mm": 0.12,
-            "opacity": 0.75,
-            "curve_mode": "native_arcs",
-            "samples_per_curve": 24,
-            "round_digits": 3,
-            "include_visible": True,
-            "include_outline": True,
-            "projection_algorithm": "fast",
-            "outline_algorithm": "fast-mesh-shadow",
-            "union_polygons": True,
-        },
-        "illustration": {
-            "enabled": True,
-            "opacity": 1.0,
-            "outline_width_mm": 0.025,
-            "detail_width_mm": 0.01375,
-        },
-    }
+    """The default A0 style table: ``global.styles`` of ``pcb.svg.default.jsonc``."""
+    global_options = default_pcb_svg_config_data()["global"]
+    assert isinstance(global_options, dict)
+    styles = global_options["styles"]
+    assert isinstance(styles, dict)
+    return styles
 
 
-def default_pcb_svg_assembly_view_styles() -> dict[str, dict[str, object]]:
-    """Return muted copper overrides for default assembly review views."""
-    return {
-        "drills": {"plated_color": "#F7F7F7", "non_plated_color": "#F7F7F7"},
-        "slots": {"plated_color": "#F7F7F7", "non_plated_color": "#F7F7F7"},
-        "copper_traces": {"color": "#BBBBBB"},
-        "vias": {"color": "#BBBBBB"},
-        "copper_polygons": {"color": "#DDDDDD"},
-        "smd_pads": {"color": "#AAAAAA"},
-        "through_hole_pads": {"color": "#AAAAAA"},
-        "assembly_designators": {
-            "font_family": "Consolas, 'Liberation Mono', 'Courier New', monospace",
-            "font_weight": "700",
-        },
-    }
+def drop_removed_designator_keys(config: object) -> None:
+    """Drop the designator keys the one designator path no longer reads, warning once each.
+
+    ``min_font_size_mm``, ``rotation_aspect_threshold`` and ``rotation_direction``
+    go from global and view ``styles.assembly_designators``, their
+    ``selector_overrides`` and ``components.<ref>.assembly_designators``; a config
+    that sets them still loads.
+    """
+    from .kicad_cruncher_pcb_designator_layout import REMOVED_KEYS
+
+    if not isinstance(config, dict):
+        return
+    styles = []
+    for owner in [config.get("global"), *(config.get("views") or [])]:
+        if isinstance(owner, dict) and isinstance(owner.get("styles"), dict):
+            styles.append(owner["styles"].get("assembly_designators"))
+    components = config.get("components")
+    if isinstance(components, dict):
+        styles.extend(
+            component.get("assembly_designators")
+            for component in components.values()
+            if isinstance(component, dict)
+        )
+    for style in list(styles):
+        if isinstance(style, dict) and isinstance(style.get("selector_overrides"), dict):
+            styles.extend(style["selector_overrides"].values())
+    met = []
+    clamped: list[str] = []
+    for style in styles:
+        if not isinstance(style, dict):
+            continue
+        for key in REMOVED_KEYS:
+            if key in style:
+                del style[key]
+                if key not in met:
+                    met.append(key)
+        ratio = style.get("box_fill_ratio")
+        if type(ratio) in (int, float) and math.isfinite(ratio) and not 0.05 <= ratio <= 1:
+            text = str(int(ratio)) if float(ratio).is_integer() else repr(float(ratio))
+            if text not in clamped:
+                clamped.append(text)
+    for key in met:
+        log.warning("assembly_designators.%s is no longer used; ignored", key)
+    # Labels clamp box_fill_ratio to 0.05..1 (fill_ratio); each value outside warns once, as Rust.
+    for text in clamped:
+        log.warning("assembly_designators.box_fill_ratio %s is outside 0.05 to 1; clamped", text)
 
 
 def merge_pcb_svg_styles(
     base: dict[str, dict[str, object]],
     override: Mapping[str, object] | None,
 ) -> dict[str, dict[str, object]]:
-    """Merge an A0 style table while preserving default style keys."""
+    """Merge an A0 style table while preserving default and extra style keys."""
     merged = {name: dict(base.get(name, {})) for name in _STYLE_ORDER}
+    for name, raw_base in base.items():
+        if name not in merged and isinstance(raw_base, Mapping):
+            merged[str(name)] = dict(raw_base)
     if override:
         for name, raw_style in override.items():
             if not isinstance(raw_style, dict):
                 raise ValueError(f"pcb-svg style '{name}' must be an object")
             target = merged.setdefault(str(name), {})
-            target.update(raw_style)
+            if name == "assembly_designators":
+                from .kicad_cruncher_label_style import merge_label_style
+
+                merged[str(name)] = merge_label_style(target, raw_style)
+            else:
+                target.update(raw_style)
     return merged
 
 
@@ -856,6 +578,7 @@ class _PcbSvgViewConfig:
     assembly_hlr_mode: str = "detail"
     styles: dict[str, dict[str, object]] = field(default_factory=dict)
     pin1: _PcbSvgPin1Config | None = None
+    virtual_layers: dict[str, object] = field(default_factory=dict)
     description: str | None = None
 
     @classmethod
@@ -903,6 +626,12 @@ class _PcbSvgViewConfig:
             assembly_hlr_mode=mode,
             styles=merge_pcb_svg_styles({}, styles),
             pin1=pin1_config,
+            virtual_layers=(
+                _coerce_object_mapping(
+                    data.get("virtual_layers"), field_name=f"views.{name}.virtual_layers"
+                )
+                or {}
+            ),
             description=_coerce_optional_str(data.get("description")),
         )
 
@@ -1055,9 +784,12 @@ class _PcbSvgDiodeConfig:
 
 @dataclass(slots=True)
 class _PcbSvgPin1Config:
-    exclude_designators: list[str] = field(default_factory=lambda: ["R", "C"])
+    exclude_designators: list[str] = field(
+        default_factory=lambda: ["R", "C", "L", "F", "FB", "FU", "SW"]
+    )
     exclude_designator_prefixes: list[str] = field(default_factory=list)
     exclude_single_pin: bool = True
+    label_orientation: str | None = None
 
     @classmethod
     def from_dict(
@@ -1078,6 +810,15 @@ class _PcbSvgPin1Config:
             default.exclude_designator_prefixes,
             field_name="pin1.exclude_designator_prefixes",
         )
+        raw_orient = data.get("label_orientation")
+        label_orientation = default.label_orientation
+        if raw_orient is not None:
+            orient = str(raw_orient).strip().lower()
+            if orient not in {"pad", "orthogonal", "upright"}:
+                raise ValueError(
+                    f"Unsupported pin1.label_orientation {raw_orient!r}; expected pad, orthogonal, or upright."
+                )
+            label_orientation = orient
         return cls(
             exclude_designators=selectors,
             exclude_designator_prefixes=prefixes,
@@ -1085,6 +826,7 @@ class _PcbSvgPin1Config:
                 data.get("exclude_single_pin"),
                 default.exclude_single_pin,
             ),
+            label_orientation=label_orientation,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -1094,6 +836,8 @@ class _PcbSvgPin1Config:
         }
         if self.exclude_designator_prefixes:
             result["exclude_designator_prefixes"] = list(self.exclude_designator_prefixes)
+        if self.label_orientation is not None:
+            result["label_orientation"] = self.label_orientation
         return result
 
 
@@ -1103,6 +847,7 @@ class _PcbSvgComponentOverride:
     projection: str | None = None
     assembly_hlr: dict[str, object] = field(default_factory=dict)
     assembly_designators: dict[str, object] = field(default_factory=dict)
+    illustration: dict[str, object] = field(default_factory=dict)
     pin1_enabled: bool | None = None
     pin1_pad: str | None = None
     cathode_pad: str | None = None
@@ -1112,7 +857,17 @@ class _PcbSvgComponentOverride:
 
     @classmethod
     def from_dict(cls, designator: str, data: dict[str, object]) -> _PcbSvgComponentOverride:
+        illustration = data.get("illustration", {})
+        if not isinstance(illustration, dict) or set(illustration) - {"opacity"}:
+            raise ValueError(f"components.{designator}.illustration must contain only opacity")
+        if "opacity" in illustration:
+            opacity = illustration["opacity"]
+            if type(opacity) not in (int, float) or not 0 <= opacity <= 1:
+                raise ValueError(
+                    f"components.{designator}.illustration.opacity must be from 0 to 1"
+                )
         return cls(
+            illustration=dict(illustration),
             side=_coerce_component_side(
                 data.get("side"),
                 field_name=f"components.{designator}.side",
@@ -1156,6 +911,22 @@ class _PcbSvgComponentOverride:
             ),
         )
 
+    def merged(self, over: _PcbSvgComponentOverride) -> _PcbSvgComponentOverride:
+        """This override with ``over``'s set fields over it, style keys merged."""
+        from .kicad_cruncher_label_style import merge_label_style
+
+        values = {}
+        for name in self.__slots__:  # type: ignore[attr-defined]
+            mine, theirs = getattr(self, name), getattr(over, name)
+            if isinstance(mine, dict):
+                if name == "assembly_designators":
+                    values[name] = merge_label_style(mine, theirs)
+                else:
+                    values[name] = {**mine, **theirs}
+            else:
+                values[name] = mine if theirs is None else theirs
+        return _PcbSvgComponentOverride(**values)
+
     def to_dict(self) -> dict[str, object]:
         result: dict[str, object] = {}
         for key in (
@@ -1175,14 +946,13 @@ class _PcbSvgComponentOverride:
             result["assembly_hlr"] = dict(self.assembly_hlr)
         if self.assembly_designators:
             result["assembly_designators"] = dict(self.assembly_designators)
+        if self.illustration:
+            result["illustration"] = dict(self.illustration)
         return result
 
 
-def _coerce_layer_outputs_config(
-    data: dict[str, object],
-    default: _PcbSvgConfig,
-) -> dict[str, object]:
-    raw_layer_outputs = data.get("layer_outputs", default.layer_outputs)
+def _coerce_layer_outputs_config(data: dict[str, object]) -> dict[str, object]:
+    raw_layer_outputs = data.get("layer_outputs", {})
     if not isinstance(raw_layer_outputs, dict):
         raise ValueError("pcb-svg config field 'layer_outputs' must be an object")
     layer_outputs = dict(raw_layer_outputs)
@@ -1210,11 +980,8 @@ def _coerce_layer_output_booleans(layer_outputs: dict[str, object]) -> None:
             layer_outputs[key] = _coerce_bool(layer_outputs.get(key), True)
 
 
-def _coerce_view_configs(
-    data: dict[str, object],
-    default: _PcbSvgConfig,
-) -> list[_PcbSvgViewConfig]:
-    raw_views = data.get("views", [view.to_dict() for view in default.views])
+def _coerce_view_configs(data: dict[str, object]) -> list[_PcbSvgViewConfig]:
+    raw_views = data.get("views", [])
     if not isinstance(raw_views, list):
         raise ValueError("pcb-svg config field 'views' must be an array")
     return [_PcbSvgViewConfig.from_dict(view) for view in raw_views]
@@ -1245,80 +1012,99 @@ class _PcbSvgConfig:
     components: dict[str, _PcbSvgComponentOverride] = field(default_factory=dict)
     layer_outputs: dict[str, object] = field(default_factory=dict)
     views: list[_PcbSvgViewConfig] = field(default_factory=list)
+    virtual_layers: dict[str, object] = field(default_factory=dict)
+    # The assembly part rules' entries applied in memory beneath ``components``
+    # (Toon, which writes none); never written out.
+    generated_components: dict[str, _PcbSvgComponentOverride] = field(default_factory=dict)
+    _resolved: dict[str, _PcbSvgComponentOverride | None] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    # The bound board's designators (``set_board_designators``) and the
+    # ``components`` keys that are selectors on it.
+    _board_designators: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    _selectors: list[tuple[str, _PcbSvgComponentOverride]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def set_generated_components(self, entries: dict[str, _PcbSvgComponentOverride]) -> None:
+        self.generated_components = dict(entries)
+        self._resolved.clear()
+
+    def set_board_designators(self, designators: frozenset[str]) -> None:
+        """Bind the board whose parts the keys resolve for (``board_designators``)."""
+        self._board_designators = frozenset(designators)
+        self._selectors = None
+        self._resolved.clear()
+
+    def is_exact_key(self, key: str) -> bool:
+        """A ``components`` key that is a designator on the bound board: it matches
+        only that part. Without a bound board no key is known to be one."""
+        return self._board_designators is not None and key in self._board_designators
+
+    def key_matches(self, key: str, designator: str) -> bool:
+        """A ``components`` or ``selector_overrides`` key for ``designator``: the
+        part's own designator, case-sensitively, or a selector that is no
+        designator on the board (``selector_matches``)."""
+        from .kicad_cruncher_pcb_designator_layout import selector_matches
+
+        if key == designator:
+            return True
+        return not self.is_exact_key(key) and selector_matches(designator, key)
+
+    def component(self, designator: str) -> _PcbSvgComponentOverride | None:
+        """``designator``'s override: its generated entry, then the selector keys
+        that match it in file order, then its exact key, each over the last.
+
+        A key that is a designator on the board matches only that part, so a
+        generated ``"H"`` never catches HS1 nor ``"J1-2"`` a range; any other
+        key is a selector (owner, 2026-11-25).
+        """
+        if designator in self._resolved:
+            return self._resolved[designator]
+        from .kicad_cruncher_pcb_designator_layout import selector_matches
+
+        if self._selectors is None:
+            self._selectors = [
+                (key, override)
+                for key, override in self.components.items()
+                if not self.is_exact_key(key)
+            ]
+        layers = [self.generated_components.get(designator)]
+        layers.extend(
+            override
+            for key, override in self._selectors
+            if key != designator and selector_matches(designator, key)
+        )
+        layers.append(self.components.get(designator))
+        resolved: _PcbSvgComponentOverride | None = None
+        for layer in layers:
+            if layer is not None:
+                resolved = layer if resolved is None else resolved.merged(layer)
+        self._resolved[designator] = resolved
+        return resolved
 
     @classmethod
     def default(cls) -> _PcbSvgConfig:
-        return cls(
-            layer_outputs={
-                "enabled": False,
-                "layers": "auto",
-                "add_edge_cuts_to_physical_layers": True,
-                "add_drills_to_physical_layers": True,
-                "add_slots_to_physical_layers": True,
-                "write_virtual_layers": True,
-                "include_special_layers": [
-                    "BOARD_OUTLINE",
-                    "BOARD_CUTOUTS",
-                    "DRILLS",
-                    "SLOTS",
-                    "ASSEMBLY_HLR_TOP_OUTLINE",
-                    "ASSEMBLY_HLR_TOP_DETAIL",
-                    "ASSEMBLY_HLR_BOTTOM_OUTLINE",
-                    "ASSEMBLY_HLR_BOTTOM_DETAIL",
-                    "ASSEMBLY_BOUNDS_TOP_MODEL",
-                    "ASSEMBLY_BOUNDS_BOTTOM_MODEL",
-                    "ASSEMBLY_BOUNDS_TOP_PADS",
-                    "ASSEMBLY_BOUNDS_BOTTOM_PADS",
-                    "ASSEMBLY_DESIGNATORS_TOP",
-                    "ASSEMBLY_DESIGNATORS_BOTTOM",
-                ],
-                "output_dir": "layers",
-            },
-            views=[
-                _PcbSvgViewConfig(
-                    name="assembly_top_view",
-                    output_svg="views/{board}__assembly_top_view.svg",
-                    layers=[
-                        "BOARD_OUTLINE",
-                        "BOARD_CUTOUTS",
-                        "F.Cu",
-                        "DRILLS",
-                        "SLOTS",
-                        "PIN1_TOP",
-                        "ASSEMBLY_HLR_TOP",
-                        "ASSEMBLY_DESIGNATORS_TOP",
-                    ],
-                    assembly_hlr_mode="outline",
-                    styles=default_pcb_svg_assembly_view_styles(),
-                ),
-                _PcbSvgViewConfig(
-                    name="assembly_bottom_view",
-                    output_svg="views/{board}__assembly_bottom_view.svg",
-                    layers=[
-                        "BOARD_OUTLINE",
-                        "BOARD_CUTOUTS",
-                        "B.Cu",
-                        "DRILLS",
-                        "SLOTS",
-                        "PIN1_BOTTOM",
-                        "ASSEMBLY_HLR_BOTTOM",
-                        "ASSEMBLY_DESIGNATORS_BOTTOM",
-                    ],
-                    assembly_hlr_mode="outline",
-                    styles=default_pcb_svg_assembly_view_styles(),
-                ),
-            ],
-        )
+        """The config ``pcb.svg.default.jsonc`` holds."""
+        return cls._build(default_pcb_svg_config_data())
 
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> _PcbSvgConfig:
+        """An authored config over the defaults, as Rust: objects merge key by key,
+        and authored views replace the default views."""
         schema = data.get("schema")
         if schema != PCB_SVG_CONFIG_SCHEMA:
             raise ValueError(
                 f"pcb-svg config schema must be {PCB_SVG_CONFIG_SCHEMA!r}; got {schema!r}"
             )
-        default = cls.default()
+        merged = default_pcb_svg_config_data()
+        overlay_pcb_svg_config(merged, data)
+        if "views" in data:
+            merged["views"] = copy.deepcopy(data["views"])
+        return cls._build(merged)
 
+    @classmethod
+    def _build(cls, data: dict[str, object]) -> _PcbSvgConfig:
         return cls(
             global_options=_PcbSvgGlobalConfig.from_dict(
                 _coerce_object_mapping(data.get("global"), field_name="global")
@@ -1336,8 +1122,12 @@ class _PcbSvgConfig:
                 _coerce_object_mapping(data.get("pin1"), field_name="pin1")
             ),
             components=_coerce_component_overrides(data),
-            layer_outputs=_coerce_layer_outputs_config(data, default),
-            views=_coerce_view_configs(data, default),
+            layer_outputs=_coerce_layer_outputs_config(data),
+            views=_coerce_view_configs(data),
+            virtual_layers=(
+                _coerce_object_mapping(data.get("virtual_layers"), field_name="virtual_layers")
+                or {}
+            ),
         )
 
     def enabled_views(self) -> list[_PcbSvgViewConfig]:
@@ -1364,16 +1154,6 @@ class _PcbSvgConfig:
             "layer_outputs": self.layer_outputs,
             "views": [view.to_dict() for view in self.views],
         }
-
-
-def pcb_svg_default_config_text(config: _PcbSvgConfig | None = None) -> str:
-    """Render the editable pcb-svg default config."""
-    return render_commented_jsonc(
-        (config or _PcbSvgConfig.default()).to_dict(),
-        comments_by_path=_PCB_SVG_CONFIG_COMMENTS,
-        comments_by_key=_PCB_SVG_COMMENTS_BY_KEY,
-        header_lines=_PCB_SVG_CONFIG_HEADER,
-    )
 
 
 def resolve_config_output_path(

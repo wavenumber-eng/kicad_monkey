@@ -78,15 +78,17 @@ def _pcb_enrichment_payload(svg: str) -> dict:
     return json.loads(html.unescape(match.group(1)))
 
 
-def test_render_pcb_ir_to_svg_viewbox_uses_centerline_bounds():
+def test_render_pcb_ir_to_svg_viewbox_is_the_outline_without_its_stroke():
+    """The page is the 40 x 20 mm outline; its 0.15 mm stroke is not added,
+    as kicad-cli's fit-to-board page (``pcb_plotter.cpp``)."""
     pcb = KiCadPcb.from_string(_PCB_FIXTURE)
 
     ir_svg = render_pcb_ir_to_svg(pcb)
     ir_vb = _extract_viewbox(ir_svg)
 
     assert ir_vb[0] == 0.0 and ir_vb[1] == 0.0
-    assert ir_vb[2] == 40.0
-    assert ir_vb[3] == 20.0
+    assert math.isclose(ir_vb[2], 40.0)
+    assert math.isclose(ir_vb[3], 20.0)
 
 
 def test_render_pcb_ir_to_svg_translates_content_into_viewbox():

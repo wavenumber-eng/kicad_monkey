@@ -32,6 +32,9 @@ uv run twine check dist/*
 
 ## Architecture Boundaries
 
+- Python commands use Python Monkey operations on every platform; standalone
+  Rust Cruncher is separate. Do not restore platform/env-driven Rust delegation.
+
 - Public CLI commands live in dedicated `kicad_cruncher_cmd_*` modules.
 - Shared command parsing and output helpers stay small and reusable.
 - `kicad-monkey` owns KiCad file parsing, models, and base SVG rendering.
@@ -45,10 +48,10 @@ uv run twine check dist/*
 
 - `main` should stay release-ready; version tags identify released source.
 - Public changes should merge through PRs with required CI.
-- Publishing is authorized by immutable `kicad-monkey-v<version>` and
-  `kicad-cruncher-v<version>` tags on the same commit. One manual release
-  workflow dispatch promotes the exact successful CI candidates with PyPI
-  trusted publishing.
+- Releases are named by immutable `kicad-monkey-v<version>` and
+  `kicad-cruncher-v<version>` tags on the same commit. The release workflows
+  were deleted on 2026-11-22 (owner: rebuilt later); do not publish until they
+  are.
 - Date-based versions are standard, for example `2026.6.4`.
 - `CHANGELOG.md` and `docs/releases/<YYYY-MM-DD>.md` must mention the current
   package version.

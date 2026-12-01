@@ -1,10 +1,29 @@
 use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
-use kicad_monkey_core::{
-    SchematicBundleIndex, SchematicBundleLimits, SourceBundle, SourceBundleErrorKind,
-    SourceBundleLimits,
-};
+use kicad_monkey_core::{SchematicBundleIndex, SourceBundle};
+
+#[test]
+fn effective_fields_keep_authored_order_case_spaces_blanks_and_duplicate_value_semantics() {
+    let root = br#"(kicad_sch (uuid root)
+      (symbol (lib_id "Demo:Part") (uuid placed)
+        (property "Reference" "U1")
+        (property "Manufacturer" "first")
+        (property "MANUFACTURER" "different case")
+        (property " Blank " "")
+        (property "Manufacturer" "last exact value")))"#
+        .to_vec();
+    let index = SchematicBundleIndex::build(&bundle(root, b"(kicad_sch)".to_vec())).unwrap();
+    let symbols = index.effective_symbols(1, None).unwrap();
+    let symbol = &symbols[0];
+    assert_eq!(
+        symbol.field_names_in_source_order(),
+        ["Reference", "Manufacturer", "MANUFACTURER", " Blank "]
+    );
+    assert_eq!(symbol.fields["Manufacturer"], "last exact value");
+    assert_eq!(symbol.fields["MANUFACTURER"], "different case");
+    assert_eq!(symbol.fields[" Blank "], "");
+}
 
 #[test]
 fn top_level_legacy_records_resolve_repeated_child_occurrences() {
@@ -25,8 +44,7 @@ fn top_level_legacy_records_resolve_repeated_child_occurrences() {
       (symbol (lib_id "Demo:Part") (uuid child-symbol) (unit 9)
         (property "Reference" "U") (property "Value" "part")))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(&bundle(root, child), SchematicBundleLimits::default())
-        .expect("repeated child index");
+    let index = SchematicBundleIndex::build(&bundle(root, child)).expect("repeated child index");
 
     let first = index.effective_symbols(2, None).expect("first child");
     let second = index.effective_symbols(3, None).expect("second child");
@@ -66,8 +84,7 @@ fn repeated_occurrence_resolution_uses_indexed_suffix_and_fallback_paths() {
            (instances (project \"root\" {paths}))))"
     )
     .into_bytes();
-    let index = SchematicBundleIndex::build(&bundle(root, child), SchematicBundleLimits::default())
-        .expect("indexed suffix bundle");
+    let index = SchematicBundleIndex::build(&bundle(root, child)).expect("indexed suffix bundle");
 
     for occurrence_index in 2..=OCCURRENCES {
         let symbols = index
@@ -96,8 +113,7 @@ fn indexed_suffix_resolution_rejects_ambiguous_compatible_paths() {
           (path "/first/sheet-a" (reference "U1"))
           (path "/second/sheet-a" (reference "U2"))))))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(&bundle(root, child), SchematicBundleLimits::default())
-        .expect("ambiguous suffix index");
+    let index = SchematicBundleIndex::build(&bundle(root, child)).expect("ambiguous suffix index");
 
     let error = index
         .effective_symbols(2, None)
@@ -122,8 +138,7 @@ fn compact_suffix_index_preserves_shorter_path_and_project_scoping() {
           (project "root"
             (path "sheet-a" (reference "RIGHT") (unit 4))))))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(&bundle(root, child), SchematicBundleLimits::default())
-        .expect("short suffix index");
+    let index = SchematicBundleIndex::build(&bundle(root, child)).expect("short suffix index");
 
     let symbol = index.effective_symbols(2, None).expect("child symbol");
     assert_eq!((symbol[0].reference.as_str(), symbol[0].unit), ("RIGHT", 4));
@@ -146,51 +161,11 @@ fn empty_path_still_establishes_project_scope_before_global_suffixes() {
           (project "other"
             (path "/prefix/sheet-a" (reference "WRONG") (unit 8))))))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(&bundle(root, child), SchematicBundleLimits::default())
+    let index = SchematicBundleIndex::build(&bundle(root, child))
         .expect("empty requested-project path index");
 
     let symbol = index.effective_symbols(2, None).expect("child symbol");
     assert_eq!((symbol[0].reference.as_str(), symbol[0].unit), ("ROOT", 3));
-}
-
-#[test]
-fn compact_instance_indexes_enforce_the_aggregate_source_byte_budget() {
-    let long_path = format!("/{}", "x".repeat(4_096));
-    let short_path = "/sheet/second";
-    let root = format!(
-        "(kicad_sch \
-         (symbol (uuid symbol-a) (instances \
-         (project \"root\" \
-           (path \"{long_path}\" (reference \"U1\"))))) \
-         (symbol (uuid symbol-b) (instances \
-         (project \"root\" \
-           (path \"{short_path}\" (reference \"U2\"))))))"
-    )
-    .into_bytes();
-    let source = bundle(root, b"(kicad_sch)".to_vec());
-    let index_bytes = [long_path.as_str(), short_path]
-        .into_iter()
-        .map(logical_instance_index_bytes)
-        .sum();
-
-    SchematicBundleIndex::build(
-        &source,
-        SchematicBundleLimits {
-            max_symbol_instance_index_bytes_per_source: index_bytes,
-            ..SchematicBundleLimits::default()
-        },
-    )
-    .expect("exact compact-index byte limit");
-    let error = SchematicBundleIndex::build(
-        &source,
-        SchematicBundleLimits {
-            max_symbol_instance_index_bytes_per_source: index_bytes - 1,
-            ..SchematicBundleLimits::default()
-        },
-    )
-    .expect_err("one byte over compact-index limit");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("instance index bytes"));
 }
 
 #[test]
@@ -216,11 +191,8 @@ fn embedded_library_pins_select_effective_unit_and_transform_exactly() {
           (project "root"
             (path "/root-source" (reference "U7") (unit 2))))))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(
-        &bundle(root, b"(kicad_sch)".to_vec()),
-        SchematicBundleLimits::default(),
-    )
-    .expect("embedded library pin index");
+    let index = SchematicBundleIndex::build(&bundle(root, b"(kicad_sch)".to_vec()))
+        .expect("embedded library pin index");
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
@@ -257,59 +229,6 @@ fn embedded_library_pins_select_effective_unit_and_transform_exactly() {
 }
 
 #[test]
-fn embedded_library_and_terminal_limits_fail_independently() {
-    let root = br#"(kicad_sch
-      (uuid root-source)
-      (lib_symbols
-        (symbol "Demo:Part"
-          (symbol "Demo:Part_1_1"
-            (pin passive line (at 0 0 0) (name "P") (number "1")))))
-      (symbol (lib_id "Demo:Part") (uuid placed-a)))"#
-        .to_vec();
-    let source = bundle(root, b"(kicad_sch)".to_vec());
-    for limits in [
-        SchematicBundleLimits {
-            max_library_symbols_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_library_subsymbols_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_library_pins_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_library_lookup_key_bytes_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-    ] {
-        assert_eq!(
-            SchematicBundleIndex::build(&source, limits)
-                .expect_err("embedded library limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
-    let limited = SchematicBundleIndex::build(
-        &source,
-        SchematicBundleLimits {
-            max_symbol_terminals_per_occurrence: 0,
-            ..SchematicBundleLimits::default()
-        },
-    )
-    .expect("terminal-limited index");
-    assert_eq!(
-        limited
-            .symbol_terminals(1)
-            .expect_err("terminal count limit")
-            .kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
-}
-
-#[test]
 fn inherited_pin_owners_are_resolved_once_for_long_chains_and_many_placements() {
     const CHAIN_LENGTH: usize = 1_024;
     const PLACEMENT_COUNT: usize = 1_024;
@@ -334,11 +253,8 @@ fn inherited_pin_owners_are_resolved_once_for_long_chains_and_many_placements() 
     }
     let root = format!("(kicad_sch (uuid root-source) (lib_symbols {libraries}) {placements})")
         .into_bytes();
-    let index = SchematicBundleIndex::build(
-        &bundle(root, b"(kicad_sch)".to_vec()),
-        SchematicBundleLimits::default(),
-    )
-    .expect("long inheritance chain");
+    let index = SchematicBundleIndex::build(&bundle(root, b"(kicad_sch)".to_vec()))
+        .expect("long inheritance chain");
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
@@ -354,7 +270,9 @@ fn inherited_pin_owners_are_resolved_once_for_long_chains_and_many_placements() 
 }
 
 #[test]
-fn missing_and_cyclic_library_inheritance_have_no_pin_owner() {
+/// A library symbol with no units and no parent to inherit from owns itself:
+/// it has no body and no pins, and KiCad draws only its visible fields.
+fn missing_and_cyclic_library_inheritance_own_an_empty_body() {
     let root = br#"(kicad_sch
       (uuid root-source)
       (lib_symbols
@@ -365,11 +283,8 @@ fn missing_and_cyclic_library_inheritance_have_no_pin_owner() {
       (symbol (lib_id "CycleB") (uuid cycle-b))
       (symbol (lib_id "Missing") (uuid missing)))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(
-        &bundle(root, b"(kicad_sch)".to_vec()),
-        SchematicBundleLimits::default(),
-    )
-    .expect("invalid inheritance remains representable");
+    let index = SchematicBundleIndex::build(&bundle(root, b"(kicad_sch)".to_vec()))
+        .expect("invalid inheritance remains representable");
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
@@ -378,7 +293,7 @@ fn missing_and_cyclic_library_inheritance_have_no_pin_owner() {
         assert!(
             definition
                 .library_pin_symbol_for_placement(placed)
-                .is_none()
+                .is_some_and(|symbol| symbol.subsymbols.is_empty())
         );
     }
     assert!(
@@ -387,60 +302,6 @@ fn missing_and_cyclic_library_inheritance_have_no_pin_owner() {
             .expect("empty terminals")
             .is_empty()
     );
-}
-
-#[test]
-fn terminal_retained_byte_limit_counts_repeated_symbol_fields() {
-    let root = br#"(kicad_sch
-      (uuid root-source)
-      (lib_symbols
-        (symbol "Demo:Part"
-          (symbol "Demo:Part_1_1"
-            (pin passive line (at 0 0 0) (name "FIRST") (number "1"))
-            (pin passive line (at 1 0 0) (name "SECOND") (number "2")))))
-      (symbol (lib_id "Demo:Part") (uuid long-placed-uuid)
-        (property "Reference" "LONG-REFERENCE")))"#
-        .to_vec();
-    let source = bundle(root, b"(kicad_sch)".to_vec());
-    let baseline = SchematicBundleIndex::build(&source, SchematicBundleLimits::default())
-        .expect("baseline terminal bytes");
-    let terminals = baseline.symbol_terminals(1).expect("baseline terminals");
-    assert_eq!(terminals.len(), 2);
-    let retained_bytes = terminals
-        .iter()
-        .map(|terminal| {
-            terminal.symbol_uuid.len()
-                + terminal.reference.len()
-                + terminal.pin_number.len()
-                + terminal.pin_name.len()
-                + terminal.electrical_type.len()
-                + terminal.graphic_style.len()
-        })
-        .sum();
-
-    SchematicBundleIndex::build(
-        &source,
-        SchematicBundleLimits {
-            max_symbol_terminal_retained_bytes_per_occurrence: retained_bytes,
-            ..SchematicBundleLimits::default()
-        },
-    )
-    .expect("exact retained-byte limit")
-    .symbol_terminals(1)
-    .expect("exact retained-byte output");
-    let limited = SchematicBundleIndex::build(
-        &source,
-        SchematicBundleLimits {
-            max_symbol_terminal_retained_bytes_per_occurrence: retained_bytes - 1,
-            ..SchematicBundleLimits::default()
-        },
-    )
-    .expect("one-over retained-byte index");
-    let error = limited
-        .symbol_terminals(1)
-        .expect_err("one-over retained-byte output");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("terminal retained bytes"));
 }
 
 #[test]
@@ -455,11 +316,8 @@ fn arbitrary_negative_and_mirrored_terminal_transforms_are_deterministic() {
       (symbol (lib_id "Demo:Part") (at 0 0 -90) (uuid negative))
       (symbol (lib_id "Demo:Part") (at 0 0 90) (mirror x) (uuid mirrored)))"#
         .to_vec();
-    let index = SchematicBundleIndex::build(
-        &bundle(root, b"(kicad_sch)".to_vec()),
-        SchematicBundleLimits::default(),
-    )
-    .expect("transform vectors");
+    let index = SchematicBundleIndex::build(&bundle(root, b"(kicad_sch)".to_vec()))
+        .expect("transform vectors");
     let terminals = index.symbol_terminals(1).expect("transformed terminals");
     let point = |uuid: &str| {
         terminals
@@ -506,20 +364,13 @@ fn terminal_transform_and_translation_overflow_fail_closed() {
         (transform_overflow, "transform overflows"),
         (translation_overflow, "translation overflows"),
     ] {
-        let index = SchematicBundleIndex::build(
-            &bundle(source, b"(kicad_sch)".to_vec()),
-            SchematicBundleLimits::default(),
-        )
-        .expect("overflow vector parses");
+        let index = SchematicBundleIndex::build(&bundle(source, b"(kicad_sch)".to_vec()))
+            .expect("overflow vector parses");
         let error = index
             .symbol_terminals(1)
             .expect_err("overflow must fail closed");
         assert!(error.message.contains(expected), "{}", error.message);
     }
-}
-
-fn logical_instance_index_bytes(path: &str) -> usize {
-    14 * size_of::<usize>() + 2 * path.trim_end_matches('/').len()
 }
 
 fn bundle(root: Vec<u8>, child: Vec<u8>) -> SourceBundle {
@@ -539,7 +390,6 @@ fn bundle(root: Vec<u8>, child: Vec<u8>) -> SourceBundle {
             version: "a0".to_owned(),
         },
         vec![project, root, child],
-        SourceBundleLimits::default(),
     )
     .expect("source bundle")
 }

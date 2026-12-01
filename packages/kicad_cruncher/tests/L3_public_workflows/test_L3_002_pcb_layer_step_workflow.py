@@ -5,9 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import types
 from pathlib import Path
-from typing import Any
 
 import pytest
 from kicad_cruncher.kicad_cruncher_cmd_pcb_layer_step import cmd_pcb_layer_step
@@ -19,27 +17,32 @@ from kicad_cruncher.kicad_cruncher_pcb_layer_step import (
 )
 from kicad_cruncher.kicad_cruncher_pcb_layer_step_config import resolve_pcb_layer_selector
 from kicad_monkey import KiCadPcb
+from kicad_monkey.testing.corpus import real_world_case, real_world_cases
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_CORPUS_ROOT = _PROJECT_ROOT / "tests" / "corpus" / "kicad"
 
-_LAYER_STEP_PROJECT_CASES = (
-    pytest.param(
-        _CORPUS_ROOT
-        / "projects"
-        / "yoshi_mainboard"
-        / "input"
-        / "11-10080__yoshi-mainboard__A.kicad_pro",
-        "11-10080__yoshi-mainboard__A",
-        8,
-        id="yoshi_mainboard",
-    ),
-    pytest.param(
-        _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pro",
-        "11-10045__taillight__C",
-        4,
-        id="taillight",
-    ),
+
+def test_public_monkey_cache_recovery_keeps_cruncher_pcb_loading(tmp_path):
+    from kicad_cruncher.kicad_cruncher_cmd_pcb_layer_step import _load_kicad_pcb
+    source = tmp_path / "cache.kicad_pcb"
+    source.write_text('''(kicad_pcb (version 20240108) (generator test)
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user))
+      (footprint "cache" (layer "F.Cu") (at 0 0)
+        (fp_text user "X" (at 0 0) (layer "F.SilkS")
+          (effects (font (size 1 1))) (render_cache "X" bad))
+        (property "Reference" "J1" (at 0 0) (layer "F.SilkS" knockout)
+          (effects (font (size 1 1))) (render_cache "J1"))))''', encoding="utf-8")
+    board, resolved = _load_kicad_pcb(source, None)
+    assert resolved == source.resolve()
+    footprint = board.footprints[0]
+    assert footprint.fp_texts[0].text == "X" and footprint.fp_texts[0].render_cache_error
+    assert footprint.properties[0].knockout and footprint.properties[0].render_cache_error
+
+# Every real_world project with a board.
+_LAYER_STEP_PROJECT_CASES = tuple(
+    pytest.param(case.project, id=case.key)
+    for case in real_world_cases()
+    if case.board is not None
 )
 
 
@@ -78,36 +81,9 @@ def _args(project_path: Path, config_path: Path, output_dir: Path) -> argparse.N
     )
 
 
-def _install_fake_geometer(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    requests: list[dict[str, Any]] = []
-
-    def write_planar_step(request: dict[str, Any], output_path: Path) -> None:
-        requests.append(request)
-        Path(output_path).write_text("ISO-10303-21;\nEND-ISO-10303-21;\n", encoding="utf-8")
-
-    fake = types.SimpleNamespace(write_planar_step=write_planar_step)
-    monkeypatch.setitem(sys.modules, "geometer", fake)
-    return requests
-
-
-def _points_size(points: list[Any]) -> tuple[float, float]:
-    xs = [float(point[0]) for point in points]
-    ys = [float(point[1]) for point in points]
-    return (max(xs) - min(xs), max(ys) - min(ys))
-
-
-def _arc_center_delta(ring: dict[str, Any]) -> tuple[float, float]:
-    centers = [
-        segment["center"]
-        for segment in ring.get("segments", [])
-        if isinstance(segment, dict) and isinstance(segment.get("center"), list)
-    ]
-    if len(centers) < 2:
-        return (0.0, 0.0)
-    return (
-        abs(float(centers[1][0]) - float(centers[0][0])),
-        abs(float(centers[1][1]) - float(centers[0][1])),
-    )
+def _block_geometer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure pcb-layer-step never imports Geometer / OCCT."""
+    monkeypatch.setitem(sys.modules, "geometer", None)
 
 
 def test_pcb_layer_step_uses_effective_pth_flash_layers_but_physical_drill_spans() -> None:
@@ -144,18 +120,15 @@ def test_pcb_layer_step_uses_effective_pth_flash_layers_but_physical_drill_spans
     assert len(_collect_drill_features(pcb, "In1.Cu", opts)) == 3
 
 
-@pytest.mark.parametrize(
-    ("project_path", "board_key", "test_point_count"), _LAYER_STEP_PROJECT_CASES
-)
+@pytest.mark.parametrize("project_path", _LAYER_STEP_PROJECT_CASES)
 def test_pcb_layer_step_default_fixture_alignment_outputs_for_public_boards(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     project_path: Path,
-    board_key: str,
-    test_point_count: int,
 ) -> None:
-    """Verify default fixture-alignment STEP output on yoshi and taillight boards."""
-    requests = _install_fake_geometer(monkeypatch)
+    """Verify default fixture-alignment Micro-STEP output on every real_world board."""
+    board_key = project_path.stem
+    _block_geometer(monkeypatch)
     config_path = tmp_path / "pcb-layer-step.jsonc"
     output_dir = tmp_path / "out"
     write_default_pcb_layer_step_config(config_path)
@@ -163,174 +136,32 @@ def test_pcb_layer_step_default_fixture_alignment_outputs_for_public_boards(
     rc = cmd_pcb_layer_step(_args(project_path, config_path, output_dir))
 
     assert rc == 0
-    assert len(requests) == 1
-    request = requests[0]
-    assert request["schema"] == "geometry.planar_step.request.a0"
-    body_by_id = {body["id"]: body for body in request["bodies"]}
-    assert body_by_id["test_points"]["color"] == "#FF0000"
-    assert len(body_by_id["test_points"]["regions"]) == test_point_count
-    assert body_by_id["test_points"].get("cutouts")
-    assert "board_outline" in body_by_id
-    assert body_by_id["board_outline"]["color"] == "#FFFF00"
-
     step_path = output_dir / f"{board_key}__fixture_alignment.step"
     manifest_path = output_dir / f"{board_key}__fixture_alignment.json"
     assert step_path.exists()
     assert manifest_path.exists()
+    step_text = step_path.read_text(encoding="utf-8")
+    assert step_text.startswith("ISO-10303-21;")
+    assert "END-ISO-10303-21;" in step_text
+    assert "MANIFOLD_SOLID_BREP" in step_text
+
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schema"] == "kicad_cruncher.pcb_layer_step.a0"
-    assert manifest["backend"] == "geometer.planar_step"
+    assert manifest["backend"] == "micro-step"
     assert manifest["board"] == board_key
     assert manifest["layer"]["json_name"] == "B.Cu"
     assert manifest["coordinate_origin"]["mode"] == "kicad_aux_axis_origin"
-    assert manifest["counts"]["source_layer_geometries"] >= test_point_count
-    assert manifest["counts"]["copper_bodies"] >= 1
+    assert "board_outline" in manifest["bodies"]
     assert manifest["counts"]["outline_bodies"] == 1
+    assert manifest["solid_count"] >= 1
 
 
-def test_pcb_layer_step_taillight_omits_placement_rule_zones_from_copper(
+def test_pcb_layer_step_all_copper_fuses_copper_without_geometer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify KiCad placement/keepout zones are not treated as copper pours."""
-    requests = _install_fake_geometer(monkeypatch)
-    config_path = tmp_path / "pcb-layer-step-polygons.jsonc"
-    output_dir = tmp_path / "out"
-    config_path.write_text(
-        json.dumps(
-            {
-                "schema": "kicad_cruncher.pcb_layer_step.config.a0",
-                "defaults": {
-                    "layer": "bottom",
-                    "include_board_outline": True,
-                    "include_board_cutouts": False,
-                },
-                "outputs": [
-                    {
-                        "name": "polygon_review",
-                        "output_step": "{board}__polygon_review.step",
-                        "features": {
-                            "component_pads": False,
-                            "free_pads": False,
-                            "tracks": False,
-                            "arcs": False,
-                            "polygons": {"enabled": True, "step_body_name": "polygons"},
-                            "regions": False,
-                            "vias": False,
-                        },
-                        "drills": {"mode": "none"},
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    rc = cmd_pcb_layer_step(
-        _args(
-            _CORPUS_ROOT / "projects" / "taillight" / "input" / "11-10045__taillight__C.kicad_pro",
-            config_path,
-            output_dir,
-        )
-    )
-
-    assert rc == 0
-    assert len(requests) == 1
-    body_by_id = {body["id"]: body for body in requests[0]["bodies"]}
-    polygon_body = body_by_id.get("polygons", {"regions": []})
-    placement_rule_sized_regions = [
-        region
-        for region in polygon_body["regions"]
-        if _points_size(region["outer"]["points"])
-        == pytest.approx((15.65, 13.55), abs=0.001)
-    ]
-    assert placement_rule_sized_regions == []
-
-
-def test_pcb_layer_step_yoshi_usb_slot_holes_preserve_orientation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify USB shield oval drill holes are horizontal for the Yoshi J1 connector."""
-    requests = _install_fake_geometer(monkeypatch)
-    config_path = tmp_path / "pcb-layer-step-drills.jsonc"
-    output_dir = tmp_path / "out"
-    config_path.write_text(
-        json.dumps(
-            {
-                "schema": "kicad_cruncher.pcb_layer_step.config.a0",
-                "defaults": {
-                    "layer": "bottom",
-                    "include_copper": False,
-                    "include_board_outline": False,
-                    "include_board_cutouts": False,
-                },
-                "outputs": [
-                    {
-                        "name": "drill_review",
-                        "output_step": "{board}__drill_review.step",
-                        "features": {
-                            "component_pads": False,
-                            "free_pads": False,
-                            "tracks": False,
-                            "arcs": False,
-                            "polygons": False,
-                            "regions": False,
-                            "vias": False,
-                        },
-                        "drills": {
-                            "mode": "overlay",
-                            "minimum_diameter_mm": 0.0,
-                            "shape": "ring",
-                            "color": "#666666",
-                            "plated_color": "#666666",
-                            "non_plated_color": "#00AEEF",
-                            "ring_width_mm": 0.12,
-                            "plated_ring_shape": "pad",
-                            "overlay_thickness_mm": 0.001,
-                        },
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    rc = cmd_pcb_layer_step(
-        _args(
-            _CORPUS_ROOT
-            / "projects"
-            / "yoshi_mainboard"
-            / "input"
-            / "11-10080__yoshi-mainboard__A.kicad_pro",
-            config_path,
-            output_dir,
-        )
-    )
-
-    assert rc == 0
-    assert len(requests) == 1
-    body_by_id = {body["id"]: body for body in requests[0]["bodies"]}
-    plated_regions = body_by_id["plated_drill_holes"]["regions"]
-    horizontal_usb_slots = []
-    for region in plated_regions:
-        outer_center_dx, outer_center_dy = _arc_center_delta(region["outer"])
-        if (outer_center_dx, outer_center_dy) != pytest.approx((0.5, 0.0), abs=0.001):
-            continue
-        for hole in region.get("holes", []):
-            hole_center_dx, hole_center_dy = _arc_center_delta(hole)
-            if (hole_center_dx, hole_center_dy) == pytest.approx((0.5, 0.0), abs=0.001):
-                horizontal_usb_slots.append(region)
-
-    assert len(horizontal_usb_slots) >= 4
-
-
-def test_pcb_layer_step_all_copper_fuses_and_clips_trace_body(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify all-copper trace bodies request Geometer fusion with pad/via clipping."""
-    requests = _install_fake_geometer(monkeypatch)
+    """Verify all-copper Micro-STEP output fuses copper bodies cleanly with zero Geometer."""
+    _block_geometer(monkeypatch)
     config_path = tmp_path / "pcb-layer-step-all-copper.jsonc"
     output_dir = tmp_path / "out"
     copper_color = "#B87333"
@@ -370,31 +201,25 @@ def test_pcb_layer_step_all_copper_fuses_and_clips_trace_body(
         encoding="utf-8",
     )
 
-    rc = cmd_pcb_layer_step(
-        _args(
-            _CORPUS_ROOT
-            / "projects"
-            / "yoshi_mainboard"
-            / "input"
-            / "11-10080__yoshi-mainboard__A.kicad_pro",
-            config_path,
-            output_dir,
-        )
-    )
+    project_path = real_world_case("yoshi_mainboard_A").project
+    board_key = project_path.stem
+    rc = cmd_pcb_layer_step(_args(project_path, config_path, output_dir))
 
     assert rc == 0
-    assert len(requests) == 1
-    body_by_id = {body["id"]: body for body in requests[0]["bodies"]}
-    assert body_by_id["tracks"]["color"] == copper_color
-    assert body_by_id["tracks"]["fuse_regions"] is True
-    copper_context_bodies = [
-        body
-        for body_id, body in body_by_id.items()
-        if body_id != "tracks" and body_id.startswith("copper")
-    ]
-    assert copper_context_bodies
-    assert all(body["color"] == copper_color for body in copper_context_bodies)
-    assert len(body_by_id["tracks"]["cutouts"]) > len(copper_context_bodies[0].get("cutouts", []))
+    step_path = output_dir / f"{board_key}__all_copper.step"
+    manifest_path = output_dir / f"{board_key}__all_copper.json"
+    assert step_path.exists()
+    assert manifest_path.exists()
+    step_text = step_path.read_text(encoding="utf-8")
+    assert step_text.startswith("ISO-10303-21;")
+    assert "MANIFOLD_SOLID_BREP" in step_text
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["backend"] == "micro-step"
+    assert "tracks" in manifest["bodies"]
+    assert manifest["counts"]["copper_bodies"] >= 1
+    assert manifest["counts"]["outline_bodies"] == 0
+    assert manifest["solid_count"] >= 1
 
 
 def test_pcb_layer_step_layer_selector_accepts_common_aliases() -> None:

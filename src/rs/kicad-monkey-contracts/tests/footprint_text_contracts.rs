@@ -5,7 +5,7 @@ use kicad_monkey_contracts::{
 
 fn text_vector_document() -> serde_json::Value {
     let footprint_vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/footprint_plotter_a0_vectors.json"
+        "../../../../tests/data/footprint_plot_documents.json"
     ))
     .expect("footprint vectors");
     footprint_vectors["vectors"]
@@ -107,8 +107,15 @@ fn footprint_semantics_accept_standalone_text_and_reject_noncanonical_states() {
         );
     }
 
+    // The text box's border segment: a wrong kind names no variant.
+    let segment = valid["records"][0]["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .position(|operation| operation["kind"] == "ThickSegment")
+        .expect("the fixture's text box border segment");
     let mut wrong_kind = valid;
-    wrong_kind["records"][0]["operations"][7]["kind"] = "WrongSegment".into();
+    wrong_kind["records"][0]["operations"][segment]["kind"] = "WrongSegment".into();
     assert!(
         serde_json::from_value::<FootprintPlotDocumentA0>(wrong_kind).is_err(),
         "operation kind must select its exact structural variant"

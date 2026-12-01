@@ -96,12 +96,15 @@ class KiCadEnvironment:
             self._add_installation_candidate(self._env_value(env_name), roots)
 
         for root in self._standard_install_roots():
-            if not root.exists():
+            try:
+                if not root.is_dir():
+                    continue
+                self._add_installation_candidate(root, roots)
+                for child in root.iterdir():
+                    if child.is_dir():
+                        self._add_installation_candidate(child, roots)
+            except OSError:
                 continue
-            self._add_installation_candidate(root, roots)
-            for child in root.iterdir():
-                if child.is_dir():
-                    self._add_installation_candidate(child, roots)
 
         return [KiCadInstallation(root) for root in sorted(roots, key=lambda path: str(path).casefold())]
 
@@ -128,19 +131,61 @@ class KiCadEnvironment:
     def find_config_paths(self, *, min_major: int | None = None) -> list[Path]:
         """Return KiCad user configuration version directories sorted by version."""
         base_config_path = self._base_config_path()
-        if base_config_path is None or not base_config_path.exists():
+        try:
+            if base_config_path is None or not base_config_path.is_dir():
+                return []
+            entries = list(base_config_path.iterdir())
+        except OSError:
             return []
 
         version_paths: list[Path] = []
-        for item in base_config_path.iterdir():
+        for item in entries:
             version = _parse_version_pair(item.name)
-            if not item.is_dir() or version is None:
+            try:
+                is_dir = item.is_dir()
+            except OSError:
+                continue
+            if not is_dir or version is None:
                 continue
             if min_major is not None and version[0] < min_major:
                 continue
             version_paths.append(item)
 
         return sorted(version_paths, key=lambda path: _parse_version_pair(path.name) or (0, 0))
+
+    def fallback_model_dir(self) -> Path | None:
+        """Return the highest KiCad installation's 3D models directory, preferring non-beta."""
+        installs = self.find_installations()
+        ordered = [
+            *sorted(
+                (i for i in installs if i.version is not None and not i.is_beta),
+                key=lambda i: i.version or (0, 0),
+                reverse=True,
+            ),
+            *sorted(
+                (i for i in installs if i.version is not None and i.is_beta),
+                key=lambda i: i.version or (0, 0),
+                reverse=True,
+            ),
+            *(i for i in installs if i.version is None),
+        ]
+        for inst in ordered:
+            for candidate in (
+                inst.root.joinpath(*self._MODEL_DIR_PARTS),
+                inst.root / "3dmodels",
+            ):
+                try:
+                    if candidate.is_dir():
+                        return candidate
+                except OSError:
+                    continue
+        for candidate in self._standard_model_dirs():
+            try:
+                if candidate.is_dir():
+                    return candidate
+            except OSError:
+                continue
+        return None
 
     def model_directory_variables(self) -> dict[str, str]:
         """Return KiCad's implicit ``KICAD<major>_3DMODEL_DIR`` path variables.
@@ -159,7 +204,11 @@ class KiCadEnvironment:
                 continue
             model_dir = installation.root.joinpath(*self._MODEL_DIR_PARTS)
             if not model_dir.exists():
-                continue
+                alt_dir = installation.root / "3dmodels"
+                if alt_dir.exists():
+                    model_dir = alt_dir
+                else:
+                    continue
             name = f"KICAD{version[0]}_3DMODEL_DIR"
             existing = variables.get(name)
             if existing is None or version > existing[0]:
@@ -205,9 +254,9 @@ class KiCadEnvironment:
         if config_path is None:
             return None
         common = config_path / "kicad_common.json"
-        if not common.is_file():
-            return None
         try:
+            if not common.is_file() or common.stat().st_size > 4 * 1024 * 1024:
+                return None
             data = json.loads(common.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
@@ -247,13 +296,45 @@ class KiCadEnvironment:
                     Path(r"C:\Program Files (x86)\KiCad"),
                 ]
             )
+        elif self._platform.startswith("darwin"):
+            roots.extend(
+                [
+                    Path("/Applications/KiCad"),
+                    Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport"),
+                ]
+            )
+        elif self._platform.startswith("linux"):
+            roots.extend(
+                [
+                    Path("/usr"),
+                    Path("/usr/local"),
+                    Path("/app"),
+                ]
+            )
         return tuple(dict.fromkeys(roots))
 
+    def _standard_model_dirs(self) -> tuple[Path, ...]:
+        if self._platform.startswith("darwin"):
+            return (Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels"),)
+        if self._platform.startswith("linux"):
+            return (
+                Path("/usr/share/kicad/3dmodels"),
+                Path("/usr/local/share/kicad/3dmodels"),
+                Path("/app/share/kicad/3dmodels"),
+            )
+        return ()
+
     def _base_config_path(self) -> Path | None:
+        explicit = self._env_value("KICAD_CONFIG_HOME")
+        if explicit:
+            return Path(explicit).expanduser()
         if self._platform.startswith("win"):
             app_data = self._env_value("APPDATA")
             return Path(app_data) / "kicad" if app_data else None
         if self._platform.startswith("linux"):
+            xdg = self._env_value("XDG_CONFIG_HOME")
+            if xdg:
+                return Path(xdg).expanduser() / "kicad"
             home = Path(self._env_value("HOME") or "~").expanduser()
             return home / ".config" / "kicad"
         if self._platform.startswith("darwin"):

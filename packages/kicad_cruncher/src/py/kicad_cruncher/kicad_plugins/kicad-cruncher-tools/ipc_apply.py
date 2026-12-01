@@ -95,7 +95,7 @@ def _apply_operation(board: object, operation: dict[str, object]) -> _OperationR
         return _reset_layer_user_name(board, operation)
     if op_name == "remove_footprint_item":
         return _remove_footprint_item(board, operation)
-    if op_name == "hide_footprint_value_field":
+    if op_name in ("hide_footprint_value_field", "hide_footprint_reference_field"):
         return _hide_footprint_value_field(board, operation)
     if op_name == "remove_board_item":
         return _remove_board_item(board, operation)

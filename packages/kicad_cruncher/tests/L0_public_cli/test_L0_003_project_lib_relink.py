@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,13 +27,19 @@ def _json_object_list(value: object) -> list[JsonObject]:
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-m", "kicad_cruncher", *args],
-        cwd=_PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # The kcr process, and any kicad-cli it starts, reads a fresh empty
+    # KICAD_CONFIG_HOME, never the real KiCad configuration.
+    with tempfile.TemporaryDirectory(
+        prefix="kicad-config-home-", ignore_cleanup_errors=True
+    ) as home:
+        return subprocess.run(
+            [sys.executable, "-m", "kicad_cruncher", *args],
+            cwd=_PROJECT_ROOT,
+            env={**os.environ, "KICAD_CONFIG_HOME": home},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def _write_fake_kicad_cli_with_project_erc(tmp_path: Path) -> tuple[Path, Path]:
@@ -42,6 +50,7 @@ def _write_fake_kicad_cli_with_project_erc(tmp_path: Path) -> tuple[Path, Path]:
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 log_path = Path({str(log_path)!r})

@@ -1,5 +1,4 @@
 schema = "kicad_monkey.performance_corpus.a0"
-archive_sha256 = "12a23e9849579198395a2a0d58aa8d8c368f08d6fa9612fb9439d765255e8b71"
 status = "measurement"
 operations = ["parse", "roundtrip"]
 
@@ -13,9 +12,9 @@ sha256 = "b515e3d5a18e3a67c6c01ac82a77ea1b6e1d77005270a6be9b451e4083ddcd90"
 [[cases]]
 id = "medium_schematic"
 tier = "medium"
-path = "board_svg/input/speedy/ZYNQ_CONFIG.kicad_sch"
-bytes = 996306
-sha256 = "0a2015aad423ba54940b706dbaf3f7659131c2bc73b8131bfc47729e0b6e700e"
+path = "real_world/speedy_processing_module_C/input/ZYNQ_CONFIG.kicad_sch"
+bytes = 666964
+sha256 = "e5a87af4558696fb2c75c0f0f41bc50e850aeea29938ca72df037a8328c90140"
 
 [[cases]]
 id = "large_board"

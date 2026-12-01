@@ -1,0 +1,48 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "multi_cutout_curved_profile",
+  "origin": "authored_synthetic_project",
+  "root_project": "multi_cutout_curved_profile.kicad_pro",
+  "purpose": "Rounded-corner Edge.Cuts outline with circular, rectangular slot, and concave L interior cutouts.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "curved_outline",
+    "multi_cutout",
+    "concave_cutout"
+  ],
+  "fab_oracle_layers": [
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/multi_cutout_curved_profile.kicad_pcb",
+      "sha256": "5d633b0a8a95f8a7f854f8f8bdaafa7f12506faf6b47efab4925339c31f81eab"
+    },
+    {
+      "path": "input/multi_cutout_curved_profile.kicad_pro",
+      "sha256": "ec0f9da4d4ef681461ae57a075dd424e25f7cb0ef5a08f5d4cd584d7d6f6789c"
+    },
+    {
+      "path": "input/multi_cutout_curved_profile.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/multi_cutout_curved_profile-Edge_Cuts.gm1",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/multi_cutout_curved_profile kicad-cli pcb export gerbers --layers Edge.Cuts --output pcb_gerber multi_cutout_curved_profile.kicad_pcb",
+        "sha256": "e7add306f4ac8c8f19c28b619fb18e11daf123873e26424b9e7b8ed31b324d18"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

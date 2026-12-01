@@ -113,7 +113,7 @@ fn decode(value: &serde_json::Value) -> SchematicPlotDocumentA0 {
 
 fn shared_vector(file: &str, id: &str) -> serde_json::Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../tests/parity")
+        .join("../../../tests/data")
         .join(file);
     let payload: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).expect("read shared vectors"))
@@ -318,7 +318,7 @@ fn schematic_junction_color_preserves_absent_null_and_authored_states() {
 #[test]
 fn shared_schematic_vectors_decode_validate_and_round_trip_exactly() {
     let vectors_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../tests/parity/schematic_plotter_a0_vectors.json");
+        .join("../../../tests/data/schematic_plot_documents.json");
     let vectors: serde_json::Value = serde_json::from_slice(
         &std::fs::read(vectors_path).expect("read shared schematic vectors"),
     )
@@ -357,7 +357,7 @@ fn sheet_with_undecorated_pin(canonical: &serde_json::Value, shape: &str) -> ser
 #[test]
 fn schematic_sheet_accepts_canonical_and_authoritative_variants() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "hierarchical-sheets-follow-symbol-overplots",
     );
     validate_schematic_plot_document(&decode(&canonical)).expect("canonical sheet vector");
@@ -379,7 +379,7 @@ fn schematic_sheet_accepts_canonical_and_authoritative_variants() {
 #[test]
 fn schematic_sheet_semantic_mutations_fail_closed() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "hierarchical-sheets-follow-symbol-overplots",
     );
     let mut mutations = Vec::new();
@@ -461,7 +461,7 @@ fn schematic_sheet_semantic_mutations_fail_closed() {
 #[test]
 fn schematic_sheet_decode_rejects_noncanonical_presence_and_operation_kinds() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "hierarchical-sheets-follow-symbol-overplots",
     );
     let mut null_fill_color = canonical.clone();
@@ -487,7 +487,7 @@ fn schematic_sheet_decode_rejects_noncanonical_presence_and_operation_kinds() {
 #[test]
 fn schematic_annotation_semantic_mutations_fail_closed() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "custom-worksheet-connectivity-and-annotation-family-order",
     );
     validate_schematic_plot_document(&decode(&canonical)).expect("canonical annotation vector");
@@ -538,7 +538,7 @@ fn schematic_annotation_semantic_mutations_fail_closed() {
 #[test]
 fn schematic_graphic_rule_image_and_table_mutations_fail_closed() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "schematic-graphics-rules-images-and-table-family-order",
     );
     validate_schematic_plot_document(&decode(&canonical)).expect("canonical P5_062 vector");
@@ -629,7 +629,7 @@ fn schematic_graphic_rule_image_and_table_mutations_fail_closed() {
 #[test]
 fn schematic_symbol_pin_and_overplot_mutations_fail_closed() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "placed-symbols-pins-fields-dnp-and-overplots",
     );
     validate_schematic_plot_document(&decode(&canonical)).expect("canonical P5_070 vector");
@@ -696,7 +696,7 @@ fn schematic_symbol_pin_and_overplot_mutations_fail_closed() {
 #[test]
 fn schematic_single_pass_filled_shape_preserves_authoritative_fill_states() {
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "schematic-graphics-rules-images-and-table-family-order",
     );
 
@@ -734,7 +734,7 @@ fn schematic_single_pass_filled_shape_preserves_authoritative_fill_states() {
 fn shared_context_and_segment_color_remain_fail_closed_for_existing_producers() {
     let context = serde_json::json!({"hyperlink": {"href": "https://example.test"}});
     let mut board = shared_vector(
-        "board_plotter_a0_vectors.json",
+        "board_plot_documents.json",
         "board-text-follows-python-serializer",
     );
     assert!(insert_first_operation_field(
@@ -747,7 +747,7 @@ fn shared_context_and_segment_color_remain_fail_closed_for_existing_producers() 
     assert!(validate_board_plot_document(&board).is_err());
 
     let mut footprint = shared_vector(
-        "footprint_plotter_a0_vectors.json",
+        "footprint_plot_documents.json",
         "standalone-properties-text-and-text-box",
     );
     assert!(insert_first_operation_field(
@@ -760,7 +760,7 @@ fn shared_context_and_segment_color_remain_fail_closed_for_existing_producers() 
         serde_json::from_value(footprint).expect("footprint context shape");
     assert!(validate_footprint_plot_document(&footprint).is_err());
 
-    let mut symbol = shared_vector("symbol_plotter_a0_vectors.json", "styled-body-and-pin-text");
+    let mut symbol = shared_vector("symbol_plot_documents.json", "styled-body-and-pin-text");
     assert!(insert_first_operation_field(
         &mut symbol,
         "Text",
@@ -771,10 +771,7 @@ fn shared_context_and_segment_color_remain_fail_closed_for_existing_producers() 
         serde_json::from_value(symbol).expect("symbol context shape");
     assert!(validate_symbol_plot_document(&symbol).is_err());
 
-    let mut footprint = shared_vector(
-        "footprint_plotter_a0_vectors.json",
-        "solid-line-with-metadata",
-    );
+    let mut footprint = shared_vector("footprint_plot_documents.json", "solid-line-with-metadata");
     assert!(insert_first_operation_field(
         &mut footprint,
         "ThickSegment",
@@ -789,7 +786,7 @@ fn shared_context_and_segment_color_remain_fail_closed_for_existing_producers() 
 #[test]
 fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers() {
     let mut board = shared_vector(
-        "board_plotter_a0_vectors.json",
+        "board_plot_documents.json",
         "board-text-follows-python-serializer",
     );
     assert!(insert_first_operation_field(
@@ -801,7 +798,7 @@ fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers(
     assert!(serde_json::from_value::<BoardPlotDocumentA0>(board).is_err());
 
     let mut footprint = shared_vector(
-        "footprint_plotter_a0_vectors.json",
+        "footprint_plot_documents.json",
         "standalone-properties-text-and-text-box",
     );
     assert!(insert_first_operation_field(
@@ -812,7 +809,7 @@ fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers(
     ));
     assert!(serde_json::from_value::<FootprintPlotDocumentA0>(footprint).is_err());
 
-    let mut symbol = shared_vector("symbol_plotter_a0_vectors.json", "styled-body-and-pin-text");
+    let mut symbol = shared_vector("symbol_plot_documents.json", "styled-body-and-pin-text");
     assert!(insert_first_operation_field(
         &mut symbol,
         "Text",
@@ -822,7 +819,7 @@ fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers(
     assert!(serde_json::from_value::<SymbolPlotDocumentA0>(symbol).is_err());
 
     let mut board = shared_vector(
-        "board_plotter_a0_vectors.json",
+        "board_plot_documents.json",
         "board-metadata-and-category-ordered-graphics",
     );
     assert!(insert_first_operation_field(
@@ -833,10 +830,7 @@ fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers(
     ));
     assert!(serde_json::from_value::<BoardPlotDocumentA0>(board).is_err());
 
-    let mut footprint = shared_vector(
-        "footprint_plotter_a0_vectors.json",
-        "solid-line-with-metadata",
-    );
+    let mut footprint = shared_vector("footprint_plot_documents.json", "solid-line-with-metadata");
     assert!(insert_first_operation_field(
         &mut footprint,
         "ThickSegment",
@@ -845,7 +839,7 @@ fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers(
     ));
     assert!(serde_json::from_value::<FootprintPlotDocumentA0>(footprint).is_err());
 
-    let mut symbol = shared_vector("symbol_plotter_a0_vectors.json", "styled-body-and-pin-text");
+    let mut symbol = shared_vector("symbol_plot_documents.json", "styled-body-and-pin-text");
     symbol["records"][1]["operations"][0] = serde_json::json!({
         "kind": "ThickSegment", "index": 0,
         "start_x": 0, "start_y": 0, "end_x": 1, "end_y": 1,
@@ -857,25 +851,22 @@ fn shared_context_and_segment_color_reject_explicit_null_for_existing_producers(
 #[test]
 fn frozen_documents_reject_null_optionals_and_missing_required_nullables() {
     let mut board = shared_vector(
-        "board_plotter_a0_vectors.json",
+        "board_plot_documents.json",
         "board-metadata-and-category-ordered-graphics",
     );
     board["source_path"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<BoardPlotDocumentA0>(board).is_err());
 
-    let mut footprint = shared_vector(
-        "footprint_plotter_a0_vectors.json",
-        "solid-line-with-metadata",
-    );
+    let mut footprint = shared_vector("footprint_plot_documents.json", "solid-line-with-metadata");
     footprint["source_path"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<FootprintPlotDocumentA0>(footprint).is_err());
 
-    let mut symbol = shared_vector("symbol_plotter_a0_vectors.json", "styled-body-and-pin-text");
+    let mut symbol = shared_vector("symbol_plot_documents.json", "styled-body-and-pin-text");
     symbol["source_path"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<SymbolPlotDocumentA0>(symbol).is_err());
 
     let canonical = shared_vector(
-        "schematic_plotter_a0_vectors.json",
+        "schematic_plot_documents.json",
         "placed-symbols-pins-fields-dnp-and-overplots",
     );
     let mut schematic = canonical.clone();
@@ -898,7 +889,7 @@ fn frozen_documents_reject_null_optionals_and_missing_required_nullables() {
     assert!(serde_json::from_value::<SchematicPlotDocumentA0>(missing_mirror).is_err());
 
     let mut board = shared_vector(
-        "board_plotter_a0_vectors.json",
+        "board_plot_documents.json",
         "board-metadata-and-category-ordered-graphics",
     );
     board["records"][0]
@@ -909,47 +900,12 @@ fn frozen_documents_reject_null_optionals_and_missing_required_nullables() {
 }
 
 #[test]
-fn schematic_request_requires_every_independent_budget() {
+fn schematic_request_has_no_budgets_and_rejects_ceiling_fields() {
     let request = serde_json::json!({
         "type": "kicad_monkey.schematic_plot.request", "version": "a0",
         "sheet_index": 1, "sheet_count": 1, "sheet_path": "/", "sheet_name": "",
         "worksheet_mode": "default", "text_offset_ratio": 0.15,
-        "default_line_width_nm": 152400, "max_source_bytes": "4096",
-        "max_worksheet_bytes": "4096", "max_output_bytes": "65536",
-        "max_depth": 64, "max_parse_nodes": 1000, "max_selected_forms": 1000,
-        "max_records": 100, "max_operations": 1000, "max_points": 10000,
-        "max_input_points": 10000, "max_text_bytes": "65536",
-        "max_metadata_bytes": "65536", "max_wires": 100, "max_buses": 100,
-        "max_bus_entries": 100, "max_junctions": 100, "max_no_connects": 100,
-        "max_labels": 100, "max_global_labels": 100,
-        "max_hierarchical_labels": 100, "max_netclass_flags": 100,
-        "max_netclass_flag_properties": 100, "max_texts": 100,
-        "max_text_boxes": 100, "max_text_box_lines": 1000,
-        "max_polylines": 100, "max_arcs": 100, "max_circles": 100,
-        "max_rectangles": 100, "max_beziers": 100,
-        "max_rule_areas": 100, "max_images": 100, "max_tables": 100,
-        "max_table_cells": 100, "max_table_cell_lines": 1000,
-        "max_image_data_parts": 100,
-        "max_image_encoded_bytes": "4096",
-        "max_image_decoded_bytes": "4096",
-        "max_image_width_px": 1000, "max_image_height_px": 1000,
-        "max_image_pixels": "1000000", "max_image_decode_work": "8192",
-        "max_symbols": 100, "max_symbol_overplots": 100,
-        "max_symbol_properties": 1000, "max_symbol_pins": 1000,
-        "max_library_symbols": 100, "max_library_subsymbols": 1000,
-        "max_library_pins": 1000, "max_symbol_overlap_checks": "10000",
-        "max_sheets": 100, "max_sheet_properties": 1000,
-        "max_sheet_pins": 1000,
-        "max_text_variables": 100, "max_text_variable_bytes": "4096",
-        "max_worksheet_items": 100, "max_worksheet_repeats": 1000,
-        "max_worksheet_point_sets": 100, "max_worksheet_points": 1000,
-        "max_worksheet_bitmap_data_parts": 100,
-        "max_worksheet_bitmap_encoded_bytes": "4096",
-        "max_worksheet_bitmap_decoded_bytes": "4096",
-        "max_worksheet_bitmap_width_px": 1000,
-        "max_worksheet_bitmap_height_px": 1000,
-        "max_worksheet_bitmap_pixels": "1000000",
-        "max_worksheet_bitmap_decode_work": "4096"
+        "default_line_width_nm": 152400
     });
     serde_json::from_value::<SchematicPlotRequestA0>(request.clone()).expect("complete request");
     let mut null_source_path = request.clone();
@@ -971,44 +927,15 @@ fn schematic_request_requires_every_independent_budget() {
     let mut negative_ratio = request.clone();
     negative_ratio["text_offset_ratio"] = serde_json::json!(-0.01);
     assert!(serde_json::from_value::<SchematicPlotRequestA0>(negative_ratio).is_err());
-    for (field, value) in [
-        ("max_image_encoded_bytes", "not-a-number"),
-        ("max_image_pixels", "18446744073709551616"),
-    ] {
-        let mut invalid_u64 = request.clone();
-        invalid_u64[field] = serde_json::json!(value);
-        assert!(serde_json::from_value::<SchematicPlotRequestA0>(invalid_u64).is_err());
-    }
-    for field in [
-        "max_source_bytes",
-        "max_worksheet_bytes",
-        "max_records",
-        "max_input_points",
-        "max_worksheet_repeats",
-        "max_worksheet_bitmap_decode_work",
-        "max_labels",
-        "max_netclass_flag_properties",
-        "max_text_box_lines",
-        "max_polylines",
-        "max_rule_areas",
-        "max_table_cell_lines",
-        "max_image_decode_work",
-        "max_symbol_overlap_checks",
-        "max_sheets",
-        "max_sheet_properties",
-        "max_sheet_pins",
-        "text_offset_ratio",
-        "default_line_width_nm",
-    ] {
+    for field in ["text_offset_ratio", "default_line_width_nm"] {
         let mut missing = request.clone();
         missing.as_object_mut().expect("request").remove(field);
         assert!(serde_json::from_value::<SchematicPlotRequestA0>(missing).is_err());
     }
-    for field in ["max_sheets", "max_sheet_properties", "max_sheet_pins"] {
-        let mut over_u32 = request.clone();
-        over_u32[field] = serde_json::json!(4_294_967_296_u64);
-        assert!(serde_json::from_value::<SchematicPlotRequestA0>(over_u32).is_err());
-    }
+    // KiCad has no plot ceilings (#612); the strict request now refuses them.
+    let mut ceiling = request;
+    ceiling["max_source_bytes"] = serde_json::json!("4096");
+    assert!(serde_json::from_value::<SchematicPlotRequestA0>(ceiling).is_err());
 }
 
 #[test]

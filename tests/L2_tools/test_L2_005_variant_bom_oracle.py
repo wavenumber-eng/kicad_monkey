@@ -33,12 +33,12 @@ from __future__ import annotations
 
 import csv
 import os
-import subprocess
+import shutil
 from pathlib import Path
 
 import pytest
 
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import KiCadSchematic, assemble
 from kicad_monkey.testing.corpus import get_kicad_upstream_qa_dir
 
@@ -173,9 +173,19 @@ def kicad_cli() -> Path:
     return Path(cli)
 
 
+def _staged_input(path: Path, out_dir: Path) -> Path:
+    """Copy the input's project folder; kicad-cli may write sidecar files next
+    to its input, and the corpus is read-only."""
+    stage = out_dir / "input"
+    if not stage.is_dir():
+        shutil.copytree(path.parent, stage)
+    return stage / path.name
+
+
 def _run_kicad_cli_bom(
     cli: Path, sch_path: Path, out_dir: Path, variant: str | None,
 ) -> Path:
+    sch_path = _staged_input(sch_path, out_dir)
     out_path = out_dir / f"variants_{variant or 'default'}.bom.csv"
     cmd = [str(cli), "sch", "export", "bom"]
     if variant:
@@ -187,7 +197,7 @@ def _run_kicad_cli_bom(
         "-o", str(out_path),
         str(sch_path),
     ])
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = run_kicad_cli(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(
             f"kicad-cli failed (rc={proc.returncode}):\n"

@@ -5,12 +5,12 @@ Circle graphic element in a symbol.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
-from .kicad_base import find_element, get_value, unquote_string
 from .kicad_primitives import Stroke
 from .kicad_sym_rectangle import SymFill, SymFillType
 from .kicad_sexpr import SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 
 
 if TYPE_CHECKING:
@@ -29,26 +29,33 @@ class SymCircle:
     stroke: Stroke = field(default_factory=Stroke)
     fill: SymFill = field(default_factory=SymFill)
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymCircle':
         """Parse from (circle (center X Y) (radius R) ...)."""
-        center_elem = find_element(sexp, 'center')
-        radius_val = get_value(sexp, 'radius', 0.0)
+        reader = SexpReader(sexp, start_index=1)
+        center_elem = reader.take_last('center')
+        radius_val = reader.take_value('radius', 0.0)
 
         center_x = float(center_elem[1]) if center_elem and len(center_elem) > 1 else 0.0
         center_y = float(center_elem[2]) if center_elem and len(center_elem) > 2 else 0.0
         radius = float(radius_val)
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
-        uuid = unquote_string(get_value(sexp, 'uuid')) if get_value(sexp, 'uuid') else None
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['circle', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['circle', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             center_x=center_x, center_y=center_y,
             radius=radius,
-            stroke=stroke, fill=fill, uuid=uuid,
+            stroke=stroke, fill=fill, uuid=uuid or None,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -59,8 +66,9 @@ class SymCircle:
         result.append(['radius', self.radius])
         result.append(self.stroke.to_sexp())
         result.append(self.fill.to_sexp())
-        if self.uuid:
-            result.append(['uuid', self.uuid])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', self.uuid or ''])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

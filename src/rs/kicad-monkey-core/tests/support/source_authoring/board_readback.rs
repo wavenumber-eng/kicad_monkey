@@ -157,6 +157,12 @@ pub(super) fn assert_board_resources(view: &kicad_monkey_core::PcbView<'_>) {
     assert_eq!(model.offset, [0.5, 1.0, 1.5]);
     assert_eq!(model.scale, [1.0, 2.0, 1.0]);
     assert_eq!(model.rotate, [0.0, 45.0, 90.0]);
+    assert_eq!(model.hidden, Some(true));
+    assert!(
+        model
+            .opacity
+            .is_some_and(|opacity| (opacity - 0.25).abs() < 1e-9)
+    );
     let resources = view
         .all_embedded_files()
         .collect::<Result<Vec<_>, _>>()
@@ -165,7 +171,7 @@ pub(super) fn assert_board_resources(view: &kicad_monkey_core::PcbView<'_>) {
     assert_eq!(resources[0].name, "board.step");
     assert_eq!(resources[0].owner, EmbeddedFileOwner::Board);
     assert_eq!(
-        view.decode_embedded_file(&resources[0], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&resources[0])
             .expect("board resource decode")
             .expect("board resource bytes"),
         b"board-owned shared model"
@@ -176,7 +182,7 @@ pub(super) fn assert_board_resources(view: &kicad_monkey_core::PcbView<'_>) {
     );
     assert_eq!(resources[1].name, "footprint.step");
     assert_eq!(
-        view.decode_embedded_file(&resources[1], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&resources[1])
             .expect("footprint resource decode")
             .expect("footprint resource bytes"),
         b"footprint-owned shared model"

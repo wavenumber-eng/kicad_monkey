@@ -757,6 +757,24 @@ def test_recorder_state_ops_are_filtered():
     assert rep.monkey_total == 1
 
 
+def test_recorder_metadata_ops_are_filtered():
+    # The recording proxy also records plot metadata, links and bookmarks.
+    rec = _wrap(
+        KiCadPlotterOp(kind="SetCreator", payload={"creator": "Eeschema-SVG"}),
+        KiCadPlotterOp(kind="SetColorMode", payload={"color_mode": True}),
+        _circle(0, 0, 100),
+        KiCadPlotterOp(kind="HyperlinkMenu", payload={"box": [0, 0, 1, 1], "urls": []}),
+        KiCadPlotterOp(
+            kind="Bookmark", payload={"box": [0, 0, 1, 1], "name": "R1", "group": "Symbols"}
+        ),
+    )
+    mk = _wrap(_circle(0, 0, 100))
+    rep = compute_op_equivalence(rec, mk)
+    assert rep.equivalent is True
+    assert rep.recorder_total == 1
+    assert rep.monkey_total == 1
+
+
 def test_recorder_pen_to_runs_fold_to_declarative_polyline():
     rec = _wrap(
         _op("SetCurrentLineWidth", width_nm=152_400),

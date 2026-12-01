@@ -1,0 +1,45 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "drawing_rules",
+  "case": "dnp",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "dnp.kicad_pro",
+  "purpose": "Parts not fitted (DNP) as a KiCad 10.0.8 schematic plot draws them: their colours greyed and mixed half toward the paper, and an 18 mil cross over the body grown toward the pins; a resistor upright and turned, a capacitor turned a quarter, a mirrored buffer with a body fill, pin names and numbers, a clock and an inverted pin and a blue value, and one fitted resistor.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/dnp.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object; it is the pin_text case's board."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/dnp.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg dnp.kicad_sch",
+        "sha256": "a13b5312eb343358621d2d37e8cc67054fbb6197a03545a10aba456eaac5f470"
+      },
+      {
+        "path": "reference_output/svg_bare/dnp.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare dnp.kicad_sch",
+        "sha256": "e97e9b1a89bb66c684b3bde82a4fb68790841f50226e5c8d948a3bfaf44e2c2f"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-20"
+  },
+  "files": [
+    {
+      "path": "input/dnp.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/dnp.kicad_pro",
+      "sha256": "3efc8ee2151775932ed8a4788645c79b30709ef9031b013e89af55fde75b407b"
+    },
+    {
+      "path": "input/dnp.kicad_sch",
+      "sha256": "db1e5507aae60cf2cd439920886982fe680ca8bb8824fce44d549f6090100375"
+    }
+  ]
+}

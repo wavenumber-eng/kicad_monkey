@@ -13,13 +13,14 @@ Skip behavior:
 
 import logging
 import pytest
-import subprocess
 import shutil
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 from conftest import FOOTPRINTS_DIR, find_kicad_cli
+
+from kicad_cli_resolver import run_kicad_cli
 
 
 # ============================================================================
@@ -46,7 +47,7 @@ class TestKicadCliVersionCheck:
 
     def test_kicad_cli_version(self, kicad_cli):
         """Get and log kicad-cli version."""
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(kicad_cli), "version"],
             capture_output=True,
             text=True,
@@ -96,7 +97,7 @@ class TestKicadCliFootprintValidation:
         shutil.copy(output_path, dest_path)
 
         # Ask kicad-cli to upgrade/validate the library
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(kicad_cli), "fp", "upgrade", str(pretty_dir)],
             capture_output=True,
             text=True,
@@ -160,7 +161,7 @@ class TestKicadCliFootprintValidation:
         shutil.copy(output_path, pretty_dir / output_path.name)
 
         # Validate with kicad-cli
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(kicad_cli), "fp", "upgrade", str(pretty_dir)],
             capture_output=True,
             text=True,
@@ -181,7 +182,7 @@ class TestKicadCliPcbValidation:
 
     def test_pcb_validation_available(self, kicad_cli):
         """Verify kicad-cli pcb commands are available."""
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(kicad_cli), "pcb", "--help"],
             capture_output=True,
             text=True,
@@ -201,7 +202,7 @@ class TestKicadCliSymbolValidation:
 
     def test_symbol_validation_available(self, kicad_cli):
         """Verify kicad-cli sym commands are available."""
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(kicad_cli), "sym", "--help"],
             capture_output=True,
             text=True,

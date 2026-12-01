@@ -6,12 +6,13 @@ use text_effects::effects;
 mod padstacks;
 mod rule_areas;
 use crate::sexpr::{ErrorKind, Sexp, build_with_limit, parse_bytes};
-use crate::text_render_cache::{
-    TextRenderCacheErrorKind, TextRenderCacheLimits, write_text_render_cache_a0,
-};
+use crate::text_render_cache::{TextRenderCacheErrorKind, write_text_render_cache_a0};
 
-pub(super) fn board_text(board: &AuthoredPcb, limits: PcbAuthoringLimits) -> Result<String, Error> {
-    validate::board(board, limits)?;
+pub(super) fn board_text(
+    board: &AuthoredPcb,
+    limits: PcbAuthoringLimits,
+) -> Result<PcbAuthoredText, Error> {
+    let warnings = validate::board(board, limits)?;
     let mut resources = ResourceEncoder::new(
         limits.max_resource_work_bytes,
         limits.max_resource_encoded_bytes,
@@ -52,13 +53,145 @@ pub(super) fn board_text(board: &AuthoredPcb, limits: PcbAuthoringLimits) -> Res
     for value in &board.text_boxes {
         values.push(text_box(value, "gr_", None, limits)?);
     }
+    values.extend(board.barcodes.iter().map(barcode));
+    for value in &board.dimensions {
+        values.push(dimension(value, limits)?);
+    }
     values.extend(board.vias.iter().map(via));
     values.extend(board.segments.iter().map(segment));
     values.extend(board.arcs.iter().map(routing_arc));
     values.extend(board.zones.iter().map(zone));
     values.extend(board.rule_areas.iter().map(rule_areas::rule_area));
     values.extend(board.groups.iter().map(group));
-    build_document(Sexp::List(values), limits.max_output_bytes)
+    Ok(PcbAuthoredText {
+        text: build_document(Sexp::List(values), limits.max_output_bytes)?,
+        warnings,
+    })
+}
+
+/// KiCad 10.0.8's `(dimension ...)`, field for field in its order
+/// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:886-998).
+fn dimension(value: &AuthoredDimension, limits: PcbAuthoringLimits) -> Result<Sexp, Error> {
+    let mut children = vec![
+        atom("dimension"),
+        form("type", [atom(value.kind.source_token())]),
+    ];
+    if value.locked {
+        children.push(form("locked", [atom("yes")]));
+    }
+    children.extend([
+        form("layer", [quoted(&value.layer)]),
+        form("uuid", [quoted(&value.uuid)]),
+        form(
+            "pts",
+            [point_form("xy", value.start), point_form("xy", value.end)],
+        ),
+    ]);
+    match &value.kind {
+        AuthoredDimensionKind::Aligned { height_mm, .. } => {
+            children.push(form("height", [float(*height_mm)]));
+        }
+        AuthoredDimensionKind::Orthogonal {
+            height_mm,
+            orientation,
+            ..
+        } => {
+            children.push(form("height", [float(*height_mm)]));
+            children.push(form("orientation", [integer(orientation.source_code())]));
+        }
+        AuthoredDimensionKind::Radial { leader_length_mm } => {
+            children.push(form("leader_length", [float(*leader_length_mm)]));
+        }
+        AuthoredDimensionKind::Leader { .. } | AuthoredDimensionKind::Center => {}
+    }
+    if let Some(format) = &value.format {
+        children.push(dimension_format(format));
+    }
+    children.push(dimension_style(value));
+    if let Some(text) = &value.text {
+        children.push(dimension_text(value, text, limits)?);
+    }
+    Ok(Sexp::List(children))
+}
+
+fn dimension_format(value: &AuthoredDimensionFormat) -> Sexp {
+    let mut children = vec![
+        form("prefix", [quoted(&value.prefix)]),
+        form("suffix", [quoted(&value.suffix)]),
+        form("units", [integer(value.units.source_code())]),
+        form("units_format", [integer(value.units_format.source_code())]),
+        form("precision", [integer(value.precision)]),
+    ];
+    if let Some(text) = &value.override_value {
+        children.push(form("override_value", [quoted(text)]));
+    }
+    if value.suppress_zeroes {
+        children.push(form("suppress_zeroes", [atom("yes")]));
+    }
+    form("format", children)
+}
+
+fn dimension_style(value: &AuthoredDimension) -> Sexp {
+    let style = &value.style;
+    let mut children = vec![
+        form("thickness", [float(style.thickness_mm)]),
+        form("arrow_length", [float(style.arrow_length_mm)]),
+        form(
+            "text_position_mode",
+            [integer(style.text_position.source_code())],
+        ),
+    ];
+    match &value.kind {
+        AuthoredDimensionKind::Aligned {
+            extension_height_mm,
+            arrow_direction,
+            ..
+        }
+        | AuthoredDimensionKind::Orthogonal {
+            extension_height_mm,
+            arrow_direction,
+            ..
+        } => {
+            children.push(form(
+                "arrow_direction",
+                [atom(arrow_direction.source_token())],
+            ));
+            children.push(form("extension_height", [float(*extension_height_mm)]));
+        }
+        AuthoredDimensionKind::Leader { text_frame } => {
+            children.push(form("text_frame", [integer(text_frame.source_code())]));
+        }
+        AuthoredDimensionKind::Center | AuthoredDimensionKind::Radial { .. } => {}
+    }
+    children.push(form("extension_offset", [float(style.extension_offset_mm)]));
+    if style.keep_text_aligned {
+        children.push(form("keep_text_aligned", [atom("yes")]));
+    }
+    form("style", children)
+}
+
+/// The dimension's own text, as KiCad formats a PCB_TEXT for it
+/// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:2265-2329): always
+/// `gr_text`, the dimension's lock, layer and UUID.
+fn dimension_text(
+    owner: &AuthoredDimension,
+    value: &AuthoredDimensionText,
+    limits: PcbAuthoringLimits,
+) -> Result<Sexp, Error> {
+    let mut children = vec![atom("gr_text"), quoted(&value.text)];
+    if owner.locked {
+        children.push(form("locked", [atom("yes")]));
+    }
+    children.extend([
+        position_form("at", value.at, value.angle_degrees),
+        text_layer(&owner.layer, value.knockout),
+        form("uuid", [quoted(&owner.uuid)]),
+        effects(&value.effects),
+    ]);
+    if let Some(cache) = &value.render_cache {
+        children.push(render_cache(cache, None, limits)?);
+    }
+    Ok(Sexp::List(children))
 }
 
 fn group(value: &AuthoredGroup) -> Sexp {
@@ -73,8 +206,8 @@ fn group(value: &AuthoredGroup) -> Sexp {
 pub(super) fn footprint_text(
     footprint: &AuthoredStandaloneFootprint,
     limits: PcbAuthoringLimits,
-) -> Result<String, Error> {
-    validate::footprint(footprint, limits)?;
+) -> Result<PcbAuthoredText, Error> {
+    let warnings = validate::footprint(footprint, limits)?;
     let mut resources = ResourceEncoder::new(
         limits.max_resource_work_bytes,
         limits.max_resource_encoded_bytes,
@@ -85,7 +218,47 @@ pub(super) fn footprint_text(
         &mut resources,
         limits,
     )?;
+    Ok(PcbAuthoredText {
+        text: build_document(value, limits.max_output_bytes)?,
+        warnings,
+    })
+}
+
+pub(super) fn occurrence_text(
+    occurrence: &AuthoredFootprintOccurrence,
+    limits: PcbAuthoringLimits,
+) -> Result<String, Error> {
+    validate::occurrence_fragment(occurrence, limits)?;
+    let mut resources = ResourceEncoder::new(
+        limits.max_resource_work_bytes,
+        limits.max_resource_encoded_bytes,
+    );
+    let value = footprint_form(
+        &occurrence.footprint,
+        FootprintEnvelope::Occurrence(occurrence),
+        &mut resources,
+        limits,
+    )?;
     build_document(value, limits.max_output_bytes)
+}
+
+pub(super) fn zone_text(
+    value: &AuthoredZone,
+    layers: &[AuthoredLayer],
+    nets: &[AuthoredNet],
+    limits: PcbAuthoringLimits,
+) -> Result<String, Error> {
+    validate::zone_fragment(value, layers, nets, limits)?;
+    build_document(zone(value), limits.max_output_bytes)
+}
+
+pub(super) fn board_text_fragment(
+    value: &AuthoredBoardText,
+    layers: &[AuthoredLayer],
+    limits: PcbAuthoringLimits,
+) -> Result<String, Error> {
+    validate::board_text_fragment(value, layers, limits)?;
+    build_document(board_text_value(value, limits)?, limits.max_output_bytes)
 }
 
 fn build_document(value: Sexp, maximum: usize) -> Result<String, Error> {
@@ -121,7 +294,6 @@ fn setup(value: &AuthoredSetup) -> Sexp {
     let mut children = vec![
         atom("setup"),
         point_form("aux_axis_origin", value.aux_axis_origin),
-        point_form("grid_origin", value.grid_origin),
         form(
             "pad_to_mask_clearance",
             [float(value.pad_to_mask_clearance_mm)],
@@ -135,21 +307,35 @@ fn setup(value: &AuthoredSetup) -> Sexp {
             [float(value.pad_to_paste_clearance_ratio)],
         ),
     ];
+    if value.emit_grid_origin != Some(false) {
+        children.insert(2, point_form("grid_origin", value.grid_origin));
+    }
     if value.allow_soldermask_bridges_in_footprints {
         children.push(form(
             "allow_soldermask_bridges_in_footprints",
             [atom("yes")],
         ));
     }
-    // Emit even the empty clause: both false is an explicit board policy,
-    // independent of per-via source overrides and old-version defaults.
-    children.push(form(
-        "tenting",
-        [("front", value.tenting_front), ("back", value.tenting_back)]
+    if let Some(policy) = &value.tenting_declaration {
+        let sides = [("front", policy.front), ("back", policy.back)]
             .into_iter()
-            .filter(|(_, enabled)| *enabled)
-            .map(|(side, _)| atom(side)),
-    ));
+            .filter_map(|(side, enabled)| {
+                enabled.map(|enabled| form(side, [atom(if enabled { "yes" } else { "no" })]))
+            })
+            .collect::<Vec<_>>();
+        if !sides.is_empty() {
+            children.push(form("tenting", sides));
+        }
+    } else {
+        // Preserve exact legacy output, including its empty clause.
+        children.push(form(
+            "tenting",
+            [("front", value.tenting_front), ("back", value.tenting_back)]
+                .into_iter()
+                .filter(|(_, enabled)| *enabled)
+                .map(|(side, _)| atom(side)),
+        ));
+    }
     if let Some(stackup) = &value.stackup {
         children.push(stackup_form(stackup));
     }
@@ -199,6 +385,28 @@ fn stackup_layer(value: &AuthoredStackupLayer) -> Sexp {
     }
     if let Some(color) = &value.color {
         children.push(form("color", [quoted(color)]));
+    }
+    for sublayer in &value.sublayers {
+        children.push(atom("addsublayer"));
+        if let Some(thickness) = sublayer.thickness_mm {
+            let mut values = vec![float(thickness)];
+            if sublayer.thickness_locked {
+                values.push(atom("locked"));
+            }
+            children.push(form("thickness", values));
+        }
+        if let Some(material) = &sublayer.material {
+            children.push(form("material", [quoted(material)]));
+        }
+        if let Some(epsilon_r) = sublayer.epsilon_r {
+            children.push(form("epsilon_r", [float(epsilon_r)]));
+        }
+        if let Some(loss_tangent) = sublayer.loss_tangent {
+            children.push(form("loss_tangent", [float(loss_tangent)]));
+        }
+        if let Some(color) = &sublayer.color {
+            children.push(form("color", [quoted(color)]));
+        }
     }
     Sexp::List(children)
 }
@@ -253,8 +461,23 @@ fn footprint_form(
     for box_value in &value.text_boxes {
         children.push(text_box(box_value, "fp_", occurrence, limits)?);
     }
+    children.extend(value.barcodes.iter().map(barcode));
     children.extend(value.graphics.iter().map(|item| graphic(item, "fp_")));
     children.extend(value.pads.iter().map(pad));
+    // KiCad stores a footprint's zones in board coordinates.
+    children.extend(value.rule_areas.iter().map(|area| {
+        let mut area = area.clone();
+        for outline in &mut area.outlines {
+            for point in outline
+                .points
+                .iter_mut()
+                .chain(outline.arc_mids.iter_mut().flatten())
+            {
+                *point = occurrence_point(*point, occurrence);
+            }
+        }
+        rule_areas::rule_area(&area)
+    }));
     children.extend(value.models.iter().map(model));
     if !value.embedded_files.is_empty() {
         children.push(resources.files(&value.embedded_files)?);
@@ -284,6 +507,37 @@ fn append_footprint_metadata(value: &AuthoredFootprint, children: &mut Vec<Sexp>
     }
     if let Some(connection) = value.zone_connect {
         children.push(form("zone_connect", [integer(connection.source_code())]));
+    }
+    // KiCad's order: net ties, then the duplicate-number flag, then jumpers.
+    if !value.net_tie_pad_groups.is_empty() {
+        children.push(form(
+            "net_tie_pad_groups",
+            value
+                .net_tie_pad_groups
+                .iter()
+                .map(|group| quoted(&group.join(", "))),
+        ));
+    }
+    if value.duplicate_pad_numbers_are_jumpers {
+        children.push(form("duplicate_pad_numbers_are_jumpers", [yes_no(true)]));
+    }
+    if !value.jumper_pad_groups.is_empty() {
+        children.push(form(
+            "jumper_pad_groups",
+            value
+                .jumper_pad_groups
+                .iter()
+                .map(|group| Sexp::List(group.iter().map(|name| quoted(name)).collect())),
+        ));
+    }
+    if !value.component_classes.is_empty() {
+        children.push(form(
+            "component_classes",
+            value
+                .component_classes
+                .iter()
+                .map(|name| form("class", [quoted(name)])),
+        ));
     }
 }
 
@@ -434,6 +688,34 @@ fn text_box(
     Ok(Sexp::List(children))
 }
 
+/// KiCad 10's `barcode` form, in the order KiCad writes it.
+fn barcode(value: &AuthoredBarcode) -> Sexp {
+    let mut children = vec![atom("barcode")];
+    if value.locked {
+        children.push(form("locked", [atom("yes")]));
+    }
+    children.extend([
+        position_form("at", value.at, value.angle_degrees),
+        form("layer", [quoted(&value.layer)]),
+        form("size", [float(value.width_mm), float(value.height_mm)]),
+        form("text", [quoted(&value.text)]),
+        form("text_height", [float(value.text_height_mm)]),
+        form("type", [atom(value.kind.source_token())]),
+    ]);
+    if let Some(level) = value.ecc_level {
+        children.push(form("ecc_level", [atom(level.source_token())]));
+    }
+    children.extend([
+        form("hide", [yes_no(!value.show_text)]),
+        form("knockout", [yes_no(value.knockout)]),
+    ]);
+    if value.knockout || value.margins_mm.x_mm != 0.0 || value.margins_mm.y_mm != 0.0 {
+        children.push(point_form("margins", value.margins_mm));
+    }
+    children.push(form("uuid", [quoted(&value.uuid)]));
+    Sexp::List(children)
+}
+
 fn text_layer(layer: &str, knockout: bool) -> Sexp {
     let mut values = vec![quoted(layer)];
     if knockout {
@@ -445,16 +727,8 @@ fn text_layer(layer: &str, knockout: bool) -> Sexp {
 fn render_cache(
     value: &TextRenderCache,
     transform: Option<CacheTransform<'_>>,
-    limits: PcbAuthoringLimits,
+    _limits: PcbAuthoringLimits,
 ) -> Result<Sexp, Error> {
-    let cache_limits = TextRenderCacheLimits {
-        max_text_bytes: limits.max_string_bytes,
-        max_polygons: limits.max_objects,
-        max_contours: limits.max_objects,
-        max_points: limits.max_points,
-        max_output_bytes: limits.max_output_bytes,
-        ..TextRenderCacheLimits::default()
-    };
     let transformed;
     let value = if let Some(transform) = transform {
         transformed = occurrence_render_cache(value, transform);
@@ -462,7 +736,7 @@ fn render_cache(
     } else {
         value
     };
-    let source = write_text_render_cache_a0(value, cache_limits).map_err(|error| {
+    let source = write_text_render_cache_a0(value).map_err(|error| {
         let kind = if error.kind == TextRenderCacheErrorKind::ResourceLimit {
             ErrorKind::ResourceLimit
         } else {
@@ -833,44 +1107,60 @@ fn yes_no(value: bool) -> Sexp {
     atom(if value { "yes" } else { "no" })
 }
 
+/// KiCad 10.0.8's footprint model, in its order
+/// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:1517-1540): the path,
+/// `(hide yes)`, `(opacity {:.4f})`, then the offset, scale and rotation.
 fn model(value: &AuthoredModel) -> Sexp {
-    form(
-        "model",
-        [
-            quoted(&value.path),
-            xyz_parent("offset", value.offset_mm),
-            xyz_parent("scale", value.scale),
-            xyz_parent("rotate", value.rotate_degrees),
-        ],
-    )
+    let mut children = vec![quoted(&value.path)];
+    if value.hidden {
+        children.push(form("hide", [atom("yes")]));
+    }
+    if let Some(opacity) = value.opacity {
+        children.push(form("opacity", [atom(&format!("{opacity:.4}"))]));
+    }
+    children.extend([
+        xyz_parent("offset", value.offset_mm),
+        xyz_parent("scale", value.scale),
+        xyz_parent("rotate", value.rotate_degrees),
+    ]);
+    form("model", children)
 }
 
 fn segment(value: &AuthoredSegment) -> Sexp {
-    form(
-        "segment",
-        [
-            point_form("start", value.start),
-            point_form("end", value.end),
-            form("width", [float(value.width_mm)]),
-            form("layer", [quoted(&value.layer)]),
-            form("net", [integer(value.net_code)]),
-            form("uuid", [quoted(&value.uuid)]),
-        ],
-    )
+    let mut children = vec![
+        point_form("start", value.start),
+        point_form("end", value.end),
+        form("width", [float(value.width_mm)]),
+        route_layers(&value.layer, value.solder_mask_layer.as_deref()),
+        form("net", [integer(value.net_code)]),
+        form("uuid", [quoted(&value.uuid)]),
+    ];
+    if let Some(margin) = value.solder_mask_margin_mm {
+        children.push(form("solder_mask_margin", [float(margin)]));
+    }
+    form("segment", children)
 }
 
 fn routing_arc(value: &AuthoredRoutingArc) -> Sexp {
-    form(
-        "arc",
-        [
-            point_form("start", value.start),
-            point_form("mid", value.mid),
-            point_form("end", value.end),
-            form("width", [float(value.width_mm)]),
-            form("layer", [quoted(&value.layer)]),
-            form("net", [integer(value.net_code)]),
-            form("uuid", [quoted(&value.uuid)]),
-        ],
+    let mut children = vec![
+        point_form("start", value.start),
+        point_form("mid", value.mid),
+        point_form("end", value.end),
+        form("width", [float(value.width_mm)]),
+        route_layers(&value.layer, value.solder_mask_layer.as_deref()),
+        form("net", [integer(value.net_code)]),
+        form("uuid", [quoted(&value.uuid)]),
+    ];
+    if let Some(margin) = value.solder_mask_margin_mm {
+        children.push(form("solder_mask_margin", [float(margin)]));
+    }
+    form("arc", children)
+}
+
+fn route_layers(copper: &str, solder_mask: Option<&str>) -> Sexp {
+    solder_mask.map_or_else(
+        || form("layer", [quoted(copper)]),
+        |mask| form("layers", [quoted(copper), quoted(mask)]),
     )
 }
 
@@ -922,24 +1212,72 @@ fn zone(value: &AuthoredZone) -> Sexp {
 
 fn zone_fill(value: &AuthoredZoneFill) -> Sexp {
     let mut children = vec![
-        atom("yes"),
         form("thermal_gap", [float(value.thermal_gap_mm)]),
         form(
             "thermal_bridge_width",
             [float(value.thermal_bridge_width_mm)],
         ),
     ];
+    // pcbnew's order: yes, mode, thermal settings, island removal, then the
+    // hatch pattern.
+    if value.hatch.is_some() {
+        children.insert(0, form("mode", [atom("hatch")]));
+    }
+    if value.enabled {
+        children.insert(0, atom("yes"));
+    }
     if let Some(mode) = value.island_removal_mode {
         children.push(form("island_removal_mode", [integer(mode)]));
     }
     if let Some(area) = value.island_area_min_mm2 {
         children.push(form("island_area_min", [float(area)]));
     }
+    if let Some(hatch) = &value.hatch {
+        children.extend([
+            form("hatch_thickness", [float(hatch.thickness_mm)]),
+            form("hatch_gap", [float(hatch.gap_mm)]),
+            form("hatch_orientation", [float(hatch.orientation_deg)]),
+        ]);
+        if hatch.smoothing_level > 0 {
+            children.extend([
+                form("hatch_smoothing_level", [integer(hatch.smoothing_level)]),
+                form("hatch_smoothing_value", [float(hatch.smoothing_value)]),
+            ]);
+        }
+        children.extend([
+            form("hatch_border_algorithm", [atom(hatch.border.as_str())]),
+            form("hatch_min_hole_area", [float(hatch.min_hole_area)]),
+        ]);
+    }
     form("fill", children)
 }
 
 fn zone_polygon(value: &AuthoredZonePolygon) -> Sexp {
-    form("polygon", [points_form(&value.points)])
+    if value.arc_mids.iter().all(Option::is_none) {
+        return form("polygon", [points_form(&value.points)]);
+    }
+    // An arc carries its start; a vertex an arc ended on is not repeated.
+    let mut elements = Vec::with_capacity(value.points.len());
+    let mut arc_ended = false;
+    for (index, &start) in value.points.iter().enumerate() {
+        match value.arc_mids.get(index).copied().flatten() {
+            Some(mid) => {
+                elements.push(AuthoredPolygonPoint::Arc {
+                    start,
+                    mid,
+                    end: value.points[(index + 1) % value.points.len()],
+                });
+                arc_ended = true;
+            }
+            None => {
+                if !arc_ended {
+                    elements.push(AuthoredPolygonPoint::Xy(start));
+                }
+                arc_ended = false;
+            }
+        }
+    }
+    form("polygon", [graphic_polygon_points_form(&elements)])
 }
 
 fn zone_filled_polygon(value: &AuthoredZoneFilledPolygon) -> Sexp {

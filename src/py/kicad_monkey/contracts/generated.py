@@ -1501,77 +1501,10 @@ class OutlineClose(Struct, forbid_unknown_fields=True, frozen=True, tag="close",
 NonNegativeFiniteFloat = Annotated[float, Meta(ge=0)]
 
 
-class NativeFileSlot(Struct, forbid_unknown_fields=True, frozen=True):
-    slot: Annotated[int, Meta(ge=0, le=4294967295)]
-    path: str
-
-
-class NativeDesignFactsLimits(Struct, forbid_unknown_fields=True, frozen=True):
-    max_sources: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_source_bytes: CanonicalUint64Decimal
-    max_total_source_bytes: CanonicalUint64Decimal
-    max_path_bytes: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_output_bytes: CanonicalUint64Decimal
-
-
-class NativeNetlistMetadata(Struct, forbid_unknown_fields=True, frozen=True):
-    source_path: str
-    date: str
-    tool: str
-
-
-NativeSvgPlotDocument = Union["NativeFootprintSvgDocument", "NativeSymbolSvgDocument", "NativeBoardSvgDocument", "NativeSchematicSvgDocument"]
-
-
-class NativeSvgViewport(Struct, forbid_unknown_fields=True, frozen=True):
-    min_x_nm: JavaScriptSafeInteger
-    min_y_nm: JavaScriptSafeInteger
-    width_nm: NativeSvgPositiveSafeInteger
-    height_nm: NativeSvgPositiveSafeInteger
-
-
-class NativeSvgRenderLimits(Struct, forbid_unknown_fields=True, frozen=True):
-    max_records: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_operations: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_points: CanonicalUint64Decimal
-    max_text_bytes: CanonicalUint64Decimal
-    max_image_encoded_bytes: CanonicalUint64Decimal
-    max_block_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_svg_elements: CanonicalUint64Decimal
-    max_render_work: CanonicalUint64Decimal
-    max_svg_bytes: CanonicalUint64Decimal
-    max_result_bytes: CanonicalUint64Decimal
-
-
-class NativeFootprintSvgDocument(Struct, forbid_unknown_fields=True, frozen=True, tag="footprint", tag_field="kind"):
-    value: FootprintPlotDocumentA0
-
-
-class NativeSymbolSvgDocument(Struct, forbid_unknown_fields=True, frozen=True, tag="symbol", tag_field="kind"):
-    value: SymbolPlotDocumentA0
-
-
-class NativeBoardSvgDocument(Struct, forbid_unknown_fields=True, frozen=True, tag="board", tag_field="kind"):
-    value: BoardPlotDocumentA0
-
-
-class NativeSchematicSvgDocument(Struct, forbid_unknown_fields=True, frozen=True, tag="schematic", tag_field="kind"):
-    value: SchematicPlotDocumentA0
-
-
-NativeSvgPositiveSafeInteger = Annotated[int, Meta(ge=1, le=9007199254740991)]
-
-
-NativeErrorKind = Literal["request", "path", "io", "resource_limit", "core"]
-
-
 class SExpressionBuildRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
     type_: Literal["kicad_monkey.sexpr_build.request"] = field(name="type")
     version: Literal["a0"]
     root: Node
-    max_output_bytes: str
-    max_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_nodes: Annotated[int, Meta(ge=0, le=4294967295)]
 
 
 class SExpressionBuildResultA0(Struct, forbid_unknown_fields=True, frozen=True):
@@ -1585,9 +1518,6 @@ class SExpressionScanRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
     type_: Literal["kicad_monkey.sexpr_scan.request"] = field(name="type")
     version: Literal["a0"]
     selector: Selector
-    max_source_bytes: str
-    max_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_selected_forms: Annotated[int, Meta(ge=0, le=4294967295)]
 
 
 class SExpressionScanResultA0(Struct, forbid_unknown_fields=True, frozen=True):
@@ -1732,18 +1662,9 @@ class SymbolPlotRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
     version: Literal["a0"]
     symbol_name: str
     style: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_source_bytes: str
-    max_output_bytes: str
-    max_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_subsymbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_operations: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_points: Annotated[int, Meta(ge=0, le=4294967295)]
     unit: Annotated[int, Meta(ge=0, le=4294967295)] | UnsetType = field(default=UNSET)
     source_path: str | UnsetType = field(default=UNSET)
     document_id: str | UnsetType = field(default=UNSET)
-    max_text_carriers: Annotated[int, Meta(ge=0, le=4294967295)] | UnsetType = field(default=UNSET)
-    max_text_bytes: str | UnsetType = field(default=UNSET)
     text_variables: list[SymbolTextVariable] | UnsetType = field(default=UNSET)
 
 
@@ -1776,72 +1697,6 @@ class SchematicPlotRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
     worksheet_mode: SchematicWorksheetMode
     text_offset_ratio: SchematicTextOffsetRatio
     default_line_width_nm: SchematicDefaultLineWidthNm
-    max_source_bytes: str
-    max_worksheet_bytes: str
-    max_output_bytes: str
-    max_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_parse_nodes: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_selected_forms: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_records: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_operations: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_points: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_input_points: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_text_bytes: str
-    max_metadata_bytes: str
-    max_wires: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_buses: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_bus_entries: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_junctions: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_no_connects: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_labels: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_global_labels: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_hierarchical_labels: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_netclass_flags: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_netclass_flag_properties: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_texts: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_text_boxes: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_text_box_lines: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_polylines: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_arcs: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_circles: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_rectangles: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_beziers: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_rule_areas: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_images: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_tables: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_table_cells: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_table_cell_lines: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_image_data_parts: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_image_encoded_bytes: str
-    max_image_decoded_bytes: str
-    max_image_width_px: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_image_height_px: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_image_pixels: str
-    max_image_decode_work: str
-    max_symbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbol_overplots: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbol_properties: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbol_pins: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_library_symbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_library_subsymbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_library_pins: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbol_overlap_checks: str
-    max_sheets: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_sheet_properties: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_sheet_pins: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_text_variables: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_text_variable_bytes: str
-    max_worksheet_items: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_repeats: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_point_sets: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_points: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_bitmap_data_parts: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_bitmap_encoded_bytes: str
-    max_worksheet_bitmap_decoded_bytes: str
-    max_worksheet_bitmap_width_px: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_bitmap_height_px: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_worksheet_bitmap_pixels: str
-    max_worksheet_bitmap_decode_work: str
     source_path: str | UnsetType = field(default=UNSET)
     document_id: str | UnsetType = field(default=UNSET)
     text_variables: list[SchematicTextVariable] | UnsetType = field(default=UNSET)
@@ -1861,13 +1716,6 @@ class SymbolLibraryEditRequestA0(Struct, forbid_unknown_fields=True, frozen=True
     symbol_name: str
     field: SymbolBooleanField
     value: bool
-    max_source_bytes: str
-    max_output_bytes: str
-    max_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_metadata_forms: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_subsymbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_pins: Annotated[int, Meta(ge=0, le=4294967295)]
 
 
 class SymbolLibraryEditResultA0(Struct, forbid_unknown_fields=True, frozen=True):
@@ -1881,12 +1729,6 @@ class SymbolLibraryEditResultA0(Struct, forbid_unknown_fields=True, frozen=True)
 class SymbolLibraryReadRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
     type_: Literal["kicad_monkey.symbol_library_read.request"] = field(name="type")
     version: Literal["a0"]
-    max_source_bytes: str
-    max_depth: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_symbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_metadata_forms: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_subsymbols: Annotated[int, Meta(ge=0, le=4294967295)]
-    max_pins: Annotated[int, Meta(ge=0, le=4294967295)]
 
 
 class SymbolLibraryReadResultA0(Struct, forbid_unknown_fields=True, frozen=True):
@@ -1960,98 +1802,6 @@ class OutlineVectorA0(Struct, forbid_unknown_fields=True, frozen=True):
     glyph_id: Annotated[int, Meta(ge=0, le=4294967295)]
     units_per_em: PositiveUint32
     commands: list[OutlineCommand]
-
-
-class NativeHandshakeA0(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.handshake"] = field(name="type")
-    version: Literal["a0"]
-    engine_version: str
-    operations: list[Literal["design-facts"]]
-
-
-class NativeHandshakeA1(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.handshake"] = field(name="type")
-    version: Literal["a1"]
-    engine_version: str
-    operations: tuple[Literal["design-facts"], Literal["render-svg"]]
-
-
-class NativeHandshakeA2(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.handshake"] = field(name="type")
-    version: Literal["a2"]
-    engine_version: str
-    operations: tuple[Literal["design-facts"], Literal["render-svg"], Literal["design-facts-a1"]]
-
-
-class NativeDesignFactsRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.design_facts.request"] = field(name="type")
-    version: Literal["a0"]
-    bundle_root: str
-    manifest: SourceBundleManifestA0
-    file_slots: list[NativeFileSlot]
-    limits: NativeDesignFactsLimits
-    netlist: NativeNetlistMetadata
-
-
-class NativeDesignFactsResultA0(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.design_facts.result"] = field(name="type")
-    version: Literal["a0"]
-    engine_version: str
-    compiled_schematic_graph: CompiledSchematicGraphA0
-    kicad_netlist_version: Literal["E"]
-    kicad_netlist: str
-
-
-class NativeDesignFactsRequestA1(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.design_facts.request"] = field(name="type")
-    version: Literal["a1"]
-    resource_profile: Literal["design-facts-bounded-a1"]
-    bundle_root: str
-    manifest: SourceBundleManifestA0
-    file_slots: list[NativeFileSlot]
-    limits: NativeDesignFactsLimits
-    netlist: NativeNetlistMetadata
-
-
-class NativeDesignFactsResultA1(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.design_facts.result"] = field(name="type")
-    version: Literal["a1"]
-    engine_version: str
-    resource_profile: Literal["design-facts-bounded-a1"]
-    source_snapshot_sha256: Annotated[str, Meta(pattern="^[0-9a-f]{64}$")]
-    compiled_schematic_graph: CompiledSchematicGraphA0
-    kicad_netlist_version: Literal["E"]
-    kicad_netlist: str
-    kicad_netlist_bytes: CanonicalUint64Decimal
-    kicad_netlist_sha256: Annotated[str, Meta(pattern="^[0-9a-f]{64}$")]
-
-
-class NativeSVGRenderRequestA0(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.svg.request"] = field(name="type")
-    version: Literal["a0"]
-    profile: Literal["plotter-base-a0"]
-    document: NativeSvgPlotDocument
-    viewport: NativeSvgViewport
-    limits: NativeSvgRenderLimits
-
-
-class NativeSVGRenderResultA0(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.svg.result"] = field(name="type")
-    version: Literal["a0"]
-    engine_version: str
-    profile: Literal["plotter-base-a0"]
-    source_kind: Union[Literal["MOD"], Literal["SYM"], Literal["PCB"], Literal["SCH"]]
-    document_id: str
-    svg_utf8: str
-    svg_bytes: CanonicalUint64Decimal
-    svg_sha256: Annotated[str, Meta(pattern="^[0-9a-f]{64}$")]
-
-
-class NativeErrorA0(Struct, forbid_unknown_fields=True, frozen=True):
-    type_: Literal["kicad_monkey.native.error"] = field(name="type")
-    version: Literal["a0"]
-    kind: NativeErrorKind
-    message: str
 
 
 decode_sexpr_build_request_a0 = msgspec.json.Decoder(SExpressionBuildRequestA0).decode
@@ -3208,11 +2958,8 @@ def decode_schematic_plot_request_a0(data: bytes) -> SchematicPlotRequestA0:
 
 
 def validate_schematic_plot_request_a0(value: SchematicPlotRequestA0) -> None:
-    fields = ('max_source_bytes', 'max_worksheet_bytes', 'max_output_bytes', 'max_text_bytes', 'max_metadata_bytes', 'max_image_encoded_bytes', 'max_image_decoded_bytes', 'max_image_pixels', 'max_image_decode_work', 'max_symbol_overlap_checks', 'max_text_variable_bytes', 'max_worksheet_bitmap_encoded_bytes', 'max_worksheet_bitmap_decoded_bytes', 'max_worksheet_bitmap_pixels', 'max_worksheet_bitmap_decode_work')
-    for field_name in fields:
-        encoded = getattr(value, field_name)
-        if not encoded or not encoded.isascii() or not encoded.isdigit() or int(encoded) > 18_446_744_073_709_551_615:
-            raise msgspec.ValidationError(f"invalid_uint64 at $.{field_name}")
+    # The request has no uint64 ceiling fields to check (#612).
+    del value
 decode_schematic_plot_result_a0 = msgspec.json.Decoder(SchematicPlotResultA0).decode
 decode_symbol_library_edit_request_a0 = msgspec.json.Decoder(SymbolLibraryEditRequestA0).decode
 decode_symbol_library_edit_result_a0 = msgspec.json.Decoder(SymbolLibraryEditResultA0).decode
@@ -3494,203 +3241,6 @@ def _outline_command_coordinates(command: OutlineCommand) -> tuple[float, ...]:
     if isinstance(command, OutlineCurveTo):
         return (command.control1_x, command.control1_y, command.control2_x, command.control2_y, command.x, command.y)
     return ()
-_native_handshake_a0_decoder = msgspec.json.Decoder(NativeHandshakeA0)
-
-
-def decode_native_handshake_a0(data: bytes) -> NativeHandshakeA0:
-    value = _native_handshake_a0_decoder.decode(data)
-    validate_native_handshake_a0(value)
-    return value
-
-
-def validate_native_handshake_a0(value: NativeHandshakeA0) -> None:
-    if not value.engine_version:
-        raise msgspec.ValidationError("invalid_value at $.engine_version")
-    if len(value.operations) != 1 or value.operations[0] != 'design-facts':
-        raise msgspec.ValidationError("unsupported_contract at $.operations")
-_native_handshake_a1_decoder = msgspec.json.Decoder(NativeHandshakeA1)
-
-
-def decode_native_handshake_a1(data: bytes) -> NativeHandshakeA1:
-    value = _native_handshake_a1_decoder.decode(data)
-    validate_native_handshake_a1(value)
-    return value
-
-
-def validate_native_handshake_a1(value: NativeHandshakeA1) -> None:
-    if not value.engine_version:
-        raise msgspec.ValidationError("invalid_value at $.engine_version")
-    if value.operations != ('design-facts', 'render-svg'):
-        raise msgspec.ValidationError("unsupported_contract at $.operations")
-_native_handshake_a2_decoder = msgspec.json.Decoder(NativeHandshakeA2)
-
-
-def decode_native_handshake_a2(data: bytes) -> NativeHandshakeA2:
-    value = _native_handshake_a2_decoder.decode(data)
-    validate_native_handshake_a2(value)
-    return value
-
-
-def validate_native_handshake_a2(value: NativeHandshakeA2) -> None:
-    if not value.engine_version:
-        raise msgspec.ValidationError("invalid_value at $.engine_version")
-    if value.operations != ('design-facts', 'render-svg', 'design-facts-a1'):
-        raise msgspec.ValidationError("unsupported_contract at $.operations")
-_native_design_facts_request_a0_decoder = msgspec.json.Decoder(NativeDesignFactsRequestA0)
-
-
-def decode_native_design_facts_request_a0(data: bytes) -> NativeDesignFactsRequestA0:
-    value = _native_design_facts_request_a0_decoder.decode(data)
-    validate_native_design_facts_request_a0(value)
-    return value
-
-
-def validate_native_design_facts_request_a0(value: NativeDesignFactsRequestA0) -> None:
-    fields = ('max_source_bytes', 'max_total_source_bytes', 'max_output_bytes')
-    for field_name in fields:
-        encoded = getattr(value.limits, field_name)
-        if int(encoded) > 18_446_744_073_709_551_615:
-            raise msgspec.ValidationError(f"invalid_uint64 at $.limits.{field_name}")
-    for index, source in enumerate(value.manifest.sources):
-        if int(source.source_bytes) > 18_446_744_073_709_551_615:
-            raise msgspec.ValidationError(f"invalid_uint64 at $.manifest.sources[{index}].source_bytes")
-_native_design_facts_result_a0_decoder = msgspec.json.Decoder(NativeDesignFactsResultA0)
-
-
-def decode_native_design_facts_result_a0(data: bytes) -> NativeDesignFactsResultA0:
-    value = _native_design_facts_result_a0_decoder.decode(data)
-    validate_native_design_facts_result_a0(value)
-    return value
-
-
-def validate_native_design_facts_result_a0(value: NativeDesignFactsResultA0) -> None:
-    if not value.engine_version:
-        raise msgspec.ValidationError("invalid_value at $.engine_version")
-_native_design_facts_request_a1_decoder = msgspec.json.Decoder(NativeDesignFactsRequestA1)
-
-
-def decode_native_design_facts_request_a1(data: bytes) -> NativeDesignFactsRequestA1:
-    value = _native_design_facts_request_a1_decoder.decode(data)
-    validate_native_design_facts_request_a1(value)
-    return value
-
-
-def validate_native_design_facts_request_a1(value: NativeDesignFactsRequestA1) -> None:
-    fields = ('max_source_bytes', 'max_total_source_bytes', 'max_output_bytes')
-    for field_name in fields:
-        encoded = getattr(value.limits, field_name)
-        if int(encoded) > 18_446_744_073_709_551_615:
-            raise msgspec.ValidationError(f"invalid_uint64 at $.limits.{field_name}")
-    for index, source in enumerate(value.manifest.sources):
-        if int(source.source_bytes) > 18_446_744_073_709_551_615:
-            raise msgspec.ValidationError(f"invalid_uint64 at $.manifest.sources[{index}].source_bytes")
-_native_design_facts_result_a1_decoder = msgspec.json.Decoder(NativeDesignFactsResultA1)
-
-
-def decode_native_design_facts_result_a1(data: bytes) -> NativeDesignFactsResultA1:
-    value = _native_design_facts_result_a1_decoder.decode(data)
-    validate_native_design_facts_result_a1(value)
-    return value
-
-
-def validate_native_design_facts_result_a1(value: NativeDesignFactsResultA1) -> None:
-    if not value.engine_version:
-        raise msgspec.ValidationError("invalid_value at $.engine_version")
-    if not value.kicad_netlist:
-        raise msgspec.ValidationError("invalid_value at $.kicad_netlist")
-    declared_bytes = int(value.kicad_netlist_bytes)
-    if declared_bytes > 18_446_744_073_709_551_615:
-        raise msgspec.ValidationError("invalid_uint64 at $.kicad_netlist_bytes")
-    encoded = value.kicad_netlist.encode('utf-8')
-    if declared_bytes != len(encoded):
-        raise msgspec.ValidationError("length_mismatch at $.kicad_netlist_bytes")
-    if value.kicad_netlist_sha256 != hashlib.sha256(encoded).hexdigest():
-        raise msgspec.ValidationError("hash_mismatch at $.kicad_netlist_sha256")
-_native_svg_render_request_a0_decoder = msgspec.json.Decoder(NativeSVGRenderRequestA0)
-
-
-def decode_native_svg_render_request_a0(data: bytes) -> NativeSVGRenderRequestA0:
-    value = _native_svg_render_request_a0_decoder.decode(data)
-    validate_native_svg_render_request_a0(value)
-    return value
-
-
-def validate_native_svg_render_request_a0(value: NativeSVGRenderRequestA0) -> None:
-    for field_name in (
-        'max_points',
-        'max_text_bytes',
-        'max_image_encoded_bytes',
-        'max_svg_elements',
-        'max_render_work',
-        'max_svg_bytes',
-        'max_result_bytes',
-    ):
-        _validate_native_uint64(getattr(value.limits, field_name), f'$.limits.{field_name}')
-    document = value.document
-    if isinstance(document, NativeFootprintSvgDocument):
-        validate_footprint_plot_document_a0(document.value)
-        expected_source_kind = 'MOD'
-    elif isinstance(document, NativeSymbolSvgDocument):
-        validate_symbol_plot_document_a0(document.value)
-        expected_source_kind = 'SYM'
-    elif isinstance(document, NativeBoardSvgDocument):
-        validate_board_plot_document_a0(document.value)
-        expected_source_kind = 'PCB'
-    elif isinstance(document, NativeSchematicSvgDocument):
-        validate_schematic_plot_document_a0(document.value)
-        expected_source_kind = 'SCH'
-        canvas = document.value.canvas
-        viewport = value.viewport
-        if (
-            viewport.min_x_nm != 0
-            or viewport.min_y_nm != 0
-            or viewport.width_nm != canvas.width_nm
-            or viewport.height_nm != canvas.height_nm
-        ):
-            raise msgspec.ValidationError("viewport_mismatch at $.viewport")
-    else:
-        raise msgspec.ValidationError("unsupported_contract at $.document.kind")
-    if not document.value.document_id:
-        raise msgspec.ValidationError("invalid_value at $.document.value.document_id")
-    if document.value.source_kind != expected_source_kind:
-        raise msgspec.ValidationError("source_kind_mismatch at $.document.value.source_kind")
-
-
-def _validate_native_uint64(value: str, path: str) -> None:
-    canonical = value == '0' or (
-        bool(value)
-        and value[0] in '123456789'
-        and value.isascii()
-        and value.isdecimal()
-    )
-    if (
-        not canonical
-        or len(value) > 20
-        or (len(value) == 20 and value > '18446744073709551615')
-    ):
-        raise msgspec.ValidationError(f"invalid_uint64 at {path}")
-_native_svg_render_result_a0_decoder = msgspec.json.Decoder(NativeSVGRenderResultA0)
-
-
-def decode_native_svg_render_result_a0(data: bytes) -> NativeSVGRenderResultA0:
-    value = _native_svg_render_result_a0_decoder.decode(data)
-    validate_native_svg_render_result_a0(value)
-    return value
-
-
-def validate_native_svg_render_result_a0(value: NativeSVGRenderResultA0) -> None:
-    if not value.engine_version:
-        raise msgspec.ValidationError("invalid_value at $.engine_version")
-    if not value.document_id:
-        raise msgspec.ValidationError("invalid_value at $.document_id")
-    if not value.svg_utf8:
-        raise msgspec.ValidationError("invalid_value at $.svg_utf8")
-    _validate_native_uint64(value.svg_bytes, '$.svg_bytes')
-    if int(value.svg_bytes) != len(value.svg_utf8.encode('utf-8')):
-        raise msgspec.ValidationError("length_mismatch at $.svg_bytes")
-    if value.svg_sha256 != hashlib.sha256(value.svg_utf8.encode('utf-8')).hexdigest():
-        raise msgspec.ValidationError("hash_mismatch at $.svg_sha256")
-decode_native_error_a0 = msgspec.json.Decoder(NativeErrorA0).decode
 
 
 __all__ = (
@@ -3866,18 +3416,6 @@ __all__ = (
     "OutlineCurveTo",
     "OutlineClose",
     "NonNegativeFiniteFloat",
-    "NativeFileSlot",
-    "NativeDesignFactsLimits",
-    "NativeNetlistMetadata",
-    "NativeSvgPlotDocument",
-    "NativeSvgViewport",
-    "NativeSvgRenderLimits",
-    "NativeFootprintSvgDocument",
-    "NativeSymbolSvgDocument",
-    "NativeBoardSvgDocument",
-    "NativeSchematicSvgDocument",
-    "NativeSvgPositiveSafeInteger",
-    "NativeErrorKind",
     "SExpressionBuildRequestA0",
     "SExpressionBuildResultA0",
     "SExpressionScanRequestA0",
@@ -3908,16 +3446,6 @@ __all__ = (
     "FontResolutionRequestA0",
     "ShapingRecordA0",
     "OutlineVectorA0",
-    "NativeHandshakeA0",
-    "NativeHandshakeA1",
-    "NativeHandshakeA2",
-    "NativeDesignFactsRequestA0",
-    "NativeDesignFactsResultA0",
-    "NativeDesignFactsRequestA1",
-    "NativeDesignFactsResultA1",
-    "NativeSVGRenderRequestA0",
-    "NativeSVGRenderResultA0",
-    "NativeErrorA0",
     "decode_sexpr_build_request_a0",
     "decode_sexpr_build_result_a0",
     "decode_sexpr_scan_request_a0",
@@ -3948,16 +3476,6 @@ __all__ = (
     "decode_font_resolution_request_a0",
     "decode_shaping_record_a0",
     "decode_outline_vector_a0",
-    "decode_native_handshake_a0",
-    "decode_native_handshake_a1",
-    "decode_native_handshake_a2",
-    "decode_native_design_facts_request_a0",
-    "decode_native_design_facts_result_a0",
-    "decode_native_design_facts_request_a1",
-    "decode_native_design_facts_result_a1",
-    "decode_native_svg_render_request_a0",
-    "decode_native_svg_render_result_a0",
-    "decode_native_error_a0",
     "validate_footprint_plot_document_a0",
     "validate_board_plot_document_a0",
     "resolve_font_selection_a0",
@@ -3967,13 +3485,4 @@ __all__ = (
     "validate_symbol_plot_document_a0",
     "validate_schematic_plot_request_a0",
     "validate_schematic_plot_document_a0",
-    "validate_native_handshake_a0",
-    "validate_native_handshake_a1",
-    "validate_native_handshake_a2",
-    "validate_native_design_facts_request_a0",
-    "validate_native_design_facts_result_a0",
-    "validate_native_design_facts_request_a1",
-    "validate_native_design_facts_result_a1",
-    "validate_native_svg_render_request_a0",
-    "validate_native_svg_render_result_a0",
 )

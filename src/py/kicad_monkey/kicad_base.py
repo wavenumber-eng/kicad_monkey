@@ -188,6 +188,14 @@ class Stroke:
     type: StrokeType = StrokeType.DEFAULT
     color: Optional[Tuple[int, int, int, float]] = None
 
+    def to_sexp(self) -> list:
+        """Serialize stroke parameters to an S-expression."""
+        stroke_type = self.type.value if isinstance(self.type, StrokeType) else str(self.type)
+        result: list = ['stroke', ['width', self.width], ['type', stroke_type]]
+        if self.color is not None:
+            result.append(['color', self.color[0], self.color[1], self.color[2], self.color[3]])
+        return result
+
 
 # =============================================================================
 # ToPolyMixin - Adds polygon conversion to graphical elements

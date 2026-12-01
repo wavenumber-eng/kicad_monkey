@@ -25,7 +25,7 @@ impl Validation {
         finite(pad.angle_degrees, "pad angle")?;
         positive(pad.size_x_mm, "pad size X")?;
         positive(pad.size_y_mm, "pad size Y")?;
-        self.identity(&pad.uuid)?;
+        self.identity(&pad.uuid, "pad")?;
         self.pad_drill(pad)?;
         if let Some(net) = &pad.net {
             if pad.kind == AuthoredPadKind::NonPlatedThroughHole {

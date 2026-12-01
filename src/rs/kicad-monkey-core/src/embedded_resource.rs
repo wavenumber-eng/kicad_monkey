@@ -15,6 +15,7 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EmbeddedFileOwner {
     Board,
+    Schematic,
     EmbeddedFootprint { footprint_index: usize },
     StandaloneFootprint,
 }
@@ -40,24 +41,6 @@ pub struct EmbeddedFile {
     pub data_presence: EmbeddedDataPresence,
     pub encoded_data_bytes: usize,
     pub source_range: Range<usize>,
-}
-
-/// Per-resource ceilings for explicit payload access.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EmbeddedDecodeLimits {
-    pub max_encoded_bytes: usize,
-    pub max_compressed_bytes: usize,
-    pub max_decoded_bytes: usize,
-}
-
-impl Default for EmbeddedDecodeLimits {
-    fn default() -> Self {
-        Self {
-            max_encoded_bytes: 384 * 1024 * 1024,
-            max_compressed_bytes: 288 * 1024 * 1024,
-            max_decoded_bytes: 256 * 1024 * 1024,
-        }
-    }
 }
 
 pub(crate) fn metadata_from_span(
@@ -114,27 +97,15 @@ pub(crate) fn encoded_data(
 }
 
 #[cfg(feature = "embedded-resource-zstd")]
-pub(crate) fn decoded_data(
-    source: &str,
-    file: &EmbeddedFile,
-    limits: EmbeddedDecodeLimits,
-) -> Result<Option<Vec<u8>>, Error> {
-    let Some(encoded) = encoded_data(source, file, limits.max_encoded_bytes)? else {
+pub(crate) fn decoded_data(source: &str, file: &EmbeddedFile) -> Result<Option<Vec<u8>>, Error> {
+    let Some(encoded) = encoded_data(source, file, usize::MAX)? else {
         return Ok(None);
     };
     let bytes = if encoded.is_empty() {
         Vec::new()
     } else {
-        let compressed = decode_base64(&encoded, limits.max_compressed_bytes).map_err(|error| {
-            resource_error(
-                file,
-                match error {
-                    Base64DecodeError::Invalid(_) => ErrorKind::UnexpectedToken,
-                    Base64DecodeError::ResourceLimit => ErrorKind::ResourceLimit,
-                },
-                error,
-            )
-        })?;
+        let compressed = decode_base64(&encoded)
+            .map_err(|error| resource_error(file, ErrorKind::UnexpectedToken, error))?;
         let mut decoder =
             zstd::stream::read::Decoder::new(compressed.as_slice()).map_err(|error| {
                 resource_error(
@@ -144,26 +115,15 @@ pub(crate) fn decoded_data(
                 )
             })?;
         let mut bytes = Vec::new();
-        decoder
-            .by_ref()
-            .take(limits.max_decoded_bytes.saturating_add(1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                resource_error(
-                    file,
-                    ErrorKind::UnexpectedToken,
-                    format!("could not decompress payload: {error}"),
-                )
-            })?;
+        decoder.read_to_end(&mut bytes).map_err(|error| {
+            resource_error(
+                file,
+                ErrorKind::UnexpectedToken,
+                format!("could not decompress payload: {error}"),
+            )
+        })?;
         bytes
     };
-    if bytes.len() > limits.max_decoded_bytes {
-        return Err(resource_error(
-            file,
-            ErrorKind::ResourceLimit,
-            "decoded bytes exceed max_decoded_bytes",
-        ));
-    }
     // KiCad 9.0.0 could author an explicitly empty `(data)` form. Its loader
     // deliberately skips decoding and checksum validation for that case.
     if !encoded.is_empty() {
@@ -181,23 +141,28 @@ fn verify_checksum(file: &EmbeddedFile, bytes: &[u8]) -> Result<(), Error> {
             "nonempty embedded payload is missing its checksum",
         ));
     };
-    let (kind, actual, legacy_actual) = if expected.len() == 64 {
+    let (kind, actual) = if expected.len() == 64 {
         let digest = Sha256::digest(bytes);
         let mut actual = String::with_capacity(digest.len() * 2);
         for byte in digest {
             write!(&mut actual, "{byte:02x}").expect("writing SHA-256 hex to a String cannot fail");
         }
-        ("SHA-256", actual, None)
+        ("SHA-256", actual)
     } else {
-        let actual = mmh3_128(bytes, false);
-        let legacy = mmh3_128(bytes, true);
-        ("MMH3-128", actual, Some(legacy))
+        // Both tail variants share the whole-block body, so it is hashed once;
+        // the legacy tail is finished only when the current one does not match
+        // and differs from it only when the last block is partial.
+        let body = mmh3_body(bytes);
+        let actual = mmh3_finish(bytes, body, false);
+        if !expected.eq_ignore_ascii_case(&actual)
+            && !bytes.len().is_multiple_of(16)
+            && expected.eq_ignore_ascii_case(&mmh3_finish(bytes, body, true))
+        {
+            return Ok(());
+        }
+        ("MMH3-128", actual)
     };
-    if expected.eq_ignore_ascii_case(&actual)
-        || legacy_actual
-            .as_deref()
-            .is_some_and(|legacy| expected.eq_ignore_ascii_case(legacy))
-    {
+    if expected.eq_ignore_ascii_case(&actual) {
         return Ok(());
     }
     Err(resource_error(
@@ -208,22 +173,39 @@ fn verify_checksum(file: &EmbeddedFile, bytes: &[u8]) -> Result<(), Error> {
 }
 
 /// KiCad's seeded MurmurHash3 x64 128-bit checksum. `legacy_tail` reproduces
-/// the pre-fix tail padding accepted by newer KiCad loaders for old files.
+/// the tail padding KiCad 10.0.8 hashes with, which newer KiCad loaders accept
+/// as their V1 hash; the writer uses it so 10.0.8 can load what it writes.
 #[cfg(feature = "embedded-resource-zstd")]
 pub(crate) fn mmh3_128(bytes: &[u8], legacy_tail: bool) -> String {
+    mmh3_finish(bytes, mmh3_body(bytes), legacy_tail)
+}
+
+#[cfg(feature = "embedded-resource-zstd")]
+const MMH3_C1: u64 = 0x87c3_7b91_1142_53d5;
+#[cfg(feature = "embedded-resource-zstd")]
+const MMH3_C2: u64 = 0x4cf5_ad43_2745_937f;
+
+/// The seeded state after every whole 16-byte block; both tails share it.
+#[cfg(feature = "embedded-resource-zstd")]
+fn mmh3_body(bytes: &[u8]) -> (u64, u64) {
     const SEED: u64 = 0xABBA_2345;
-    const C1: u64 = 0x87c3_7b91_1142_53d5;
-    const C2: u64 = 0x4cf5_ad43_2745_937f;
 
     let mut h1 = SEED;
     let mut h2 = SEED;
-    let (chunks, remainder) = bytes.as_chunks::<16>();
-    for chunk in chunks {
+    for chunk in bytes.as_chunks::<16>().0 {
         let k1 = u64::from_le_bytes(chunk[..8].try_into().expect("fixed chunk"));
         let k2 = u64::from_le_bytes(chunk[8..].try_into().expect("fixed chunk"));
-        mix_mmh3_block(&mut h1, &mut h2, k1, k2, C1, C2);
+        mix_mmh3_block(&mut h1, &mut h2, k1, k2, MMH3_C1, MMH3_C2);
     }
+    (h1, h2)
+}
 
+#[cfg(feature = "embedded-resource-zstd")]
+fn mmh3_finish(bytes: &[u8], (mut h1, mut h2): (u64, u64), legacy_tail: bool) -> String {
+    const C1: u64 = MMH3_C1;
+    const C2: u64 = MMH3_C2;
+
+    let remainder = bytes.as_chunks::<16>().1;
     let mut tail = [0_u8; 16];
     tail[..remainder.len()].copy_from_slice(remainder);
     let (tail_length, total_length) = mmh3_tail_lengths(bytes.len(), remainder.len(), legacy_tail);
@@ -502,7 +484,6 @@ fn encoded_octal_len(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Base64DecodeError {
     Invalid(&'static str),
-    ResourceLimit,
 }
 
 #[cfg(feature = "embedded-resource-zstd")]
@@ -510,15 +491,12 @@ impl std::fmt::Display for Base64DecodeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => formatter.write_str(message),
-            Self::ResourceLimit => {
-                formatter.write_str("compressed bytes exceed max_compressed_bytes")
-            }
         }
     }
 }
 
 #[cfg(feature = "embedded-resource-zstd")]
-fn decode_base64(value: &str, maximum: usize) -> Result<Vec<u8>, Base64DecodeError> {
+fn decode_base64(value: &str) -> Result<Vec<u8>, Base64DecodeError> {
     let bytes = value.as_bytes();
     if !bytes.len().is_multiple_of(4) {
         return Err(Base64DecodeError::Invalid("base64 length is invalid"));
@@ -530,9 +508,6 @@ fn decode_base64(value: &str, maximum: usize) -> Result<Vec<u8>, Base64DecodeErr
         .ok_or(Base64DecodeError::Invalid("base64 size overflowed"))?;
     if padding > 2 {
         return Err(Base64DecodeError::Invalid("base64 padding is invalid"));
-    }
-    if decoded_len > maximum {
-        return Err(Base64DecodeError::ResourceLimit);
     }
     let mut output = Vec::with_capacity(decoded_len);
     for (block_index, encoded) in bytes.as_chunks::<4>().0.iter().enumerate() {

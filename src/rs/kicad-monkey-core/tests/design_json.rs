@@ -2,23 +2,15 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    KiCadDesignJsonLimits, KiCadDesignJsonPaths, KiCadNetlistLimits, ProjectLimits,
-    SchematicBundleIndex, SchematicBundleLimits, SourceBundle, SourceBundleLimits,
-    build_kicad_design_facts, build_kicad_design_facts_profiled, build_kicad_design_json,
-    build_kicad_design_json_profiled, build_kicad_design_json_with_limits,
+    KiCadDesignJsonPaths, SchematicBundleIndex, SourceBundle, build_kicad_design_facts,
+    build_kicad_design_facts_profiled, build_kicad_design_json, build_kicad_design_json_profiled,
 };
 
 #[test]
 fn profiled_facts_and_design_json_preserve_public_results() {
     let (bundle, index) = design_input("Profiled");
-    let (facts, facts_profile) = build_kicad_design_facts_profiled(
-        &index,
-        &bundle,
-        ProjectLimits::default(),
-        Default::default(),
-        KiCadNetlistLimits::default(),
-    )
-    .expect("profiled design facts");
+    let (facts, facts_profile) =
+        build_kicad_design_facts_profiled(&index, &bundle).expect("profiled design facts");
     assert!(
         facts_profile
             .project_parse_ns
@@ -82,14 +74,7 @@ fn profiled_facts_and_design_json_preserve_public_results() {
 #[test]
 fn public_builder_validates_binding_and_enforces_exact_limits() {
     let (bundle, index) = design_input("One");
-    let facts = build_kicad_design_facts(
-        &index,
-        &bundle,
-        ProjectLimits::default(),
-        Default::default(),
-        KiCadNetlistLimits::default(),
-    )
-    .expect("structured design facts");
+    let facts = build_kicad_design_facts(&index, &bundle).expect("structured design facts");
     let instances = facts.schematic_instances().expect("schematic instances");
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].sheet_name, "demo");
@@ -99,52 +84,18 @@ fn public_builder_validates_binding_and_enforces_exact_limits() {
     assert_eq!(instances[0].document_id, "root");
     assert!(instances[0].is_top_level);
     let paths = KiCadDesignJsonPaths::default();
-    let baseline =
+    let _baseline =
         build_kicad_design_json(&index, &facts, &paths, None, true).expect("baseline design JSON");
-    let output_bytes = serde_json::to_vec(&baseline).unwrap().len();
 
-    build_kicad_design_json_with_limits(
-        &index,
-        &facts,
-        &paths,
-        None,
-        true,
-        KiCadDesignJsonLimits {
-            max_output_bytes: output_bytes,
-            ..KiCadDesignJsonLimits::default()
-        },
-    )
-    .expect("exact limits");
-    for limits in [
-        KiCadDesignJsonLimits {
-            max_derived_items: 0,
-            max_output_bytes: output_bytes,
-            ..KiCadDesignJsonLimits::default()
-        },
-        KiCadDesignJsonLimits {
-            max_output_bytes: output_bytes - 1,
-            ..KiCadDesignJsonLimits::default()
-        },
-    ] {
-        assert!(
-            build_kicad_design_json_with_limits(&index, &facts, &paths, None, true, limits)
-                .is_err()
-        );
-    }
+    build_kicad_design_json(&index, &facts, &paths, None, true).expect("exact limits");
 
     let (stale_bundle, stale_index) = design_input("Stale");
     let error = build_kicad_design_json(&stale_index, &facts, &paths, None, true)
         .expect_err("same-path stale graph");
     assert!(error.to_string().contains("does not belong"));
 
-    let error = build_kicad_design_facts(
-        &index,
-        &stale_bundle,
-        ProjectLimits::default(),
-        Default::default(),
-        KiCadNetlistLimits::default(),
-    )
-    .expect_err("mismatched project and schematic bundle");
+    let error = build_kicad_design_facts(&index, &stale_bundle)
+        .expect_err("mismatched project and schematic bundle");
     assert!(error.to_string().contains("does not belong"));
 }
 
@@ -177,10 +128,8 @@ fn design_input(value: &str) -> (SourceBundle, SchematicBundleIndex) {
         type_: "kicad_monkey.source_bundle_manifest".to_owned(),
         version: "a0".to_owned(),
     };
-    let bundle = SourceBundle::from_manifest(manifest, buffers, SourceBundleLimits::default())
-        .expect("source bundle");
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("schematic index");
+    let bundle = SourceBundle::from_manifest(manifest, buffers).expect("source bundle");
+    let index = SchematicBundleIndex::build(&bundle).expect("schematic index");
     (bundle, index)
 }
 

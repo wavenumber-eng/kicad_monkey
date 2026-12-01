@@ -2,6 +2,9 @@ use super::{
     CompiledGraphIdentityAllocator, IdentityMapping, compiled_schematic_graph_design_scope,
     validate_compiled_schematic_graph,
 };
+use crate::schematic_compilation::{
+    KiCadBodyBinding, KiCadCompilationBindings, KiCadPageBinding, KiCadSymbolOccurrence,
+};
 use crate::{
     SchematicBundleIndex, SchematicDefinition, SchematicOccurrence, SchematicPlacedSymbol,
     SourceBundleError, SourceBundleErrorKind,
@@ -22,46 +25,47 @@ const IDENTITY_NAMESPACE: &str = "sch.compiled_schematic_graph.a0";
 const DRAWING_ARTIFACT_KEY: &str = "sch.dwg_scene";
 const UUID_TEXT_BYTES: usize = 36;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CompiledSchematicGraphLimits {
-    pub design: crate::SchematicDesignNetLimits,
-    pub max_unit_definitions: usize,
-    pub max_page_definitions: usize,
-    pub max_unit_occurrences: usize,
-    pub max_page_occurrences: usize,
-    pub max_hierarchy_occurrences: usize,
-    pub max_component_occurrences: usize,
-    pub max_local_net_occurrences: usize,
-    pub max_terminal_occurrences: usize,
-    pub max_hierarchy_terminal_bindings: usize,
-    pub max_graphical_artifact_links: usize,
-    pub max_retained_string_bytes: usize,
-}
-
-impl Default for CompiledSchematicGraphLimits {
-    fn default() -> Self {
-        Self {
-            design: crate::SchematicDesignNetLimits::default(),
-            max_unit_definitions: 1_000_000,
-            max_page_definitions: 1_000_000,
-            max_unit_occurrences: 8_000_000,
-            max_page_occurrences: 8_000_000,
-            max_hierarchy_occurrences: 8_000_000,
-            max_component_occurrences: 16_000_000,
-            max_local_net_occurrences: 16_000_000,
-            max_terminal_occurrences: 32_000_000,
-            max_hierarchy_terminal_bindings: 8_000_000,
-            max_graphical_artifact_links: 64_000_000,
-            max_retained_string_bytes: 4_usize.saturating_mul(1024 * 1024 * 1024),
-        }
-    }
-}
-
 pub fn build_compiled_schematic_graph(
     index: &SchematicBundleIndex,
-    limits: CompiledSchematicGraphLimits,
 ) -> Result<CompiledSchematicGraphA0, SourceBundleError> {
-    StructuralGraphBuilder::new(index, limits)?.build()
+    StructuralGraphBuilder::new(index)?.build()
+}
+
+pub(crate) fn build_graph_from_compiled(
+    index: &SchematicBundleIndex,
+    compiled: &crate::schematic_design::SchematicCompiledDesign,
+) -> Result<GraphBuild, SourceBundleError> {
+    let mut builder = StructuralGraphBuilder::new(index)?;
+    builder.bindings = Some(KiCadCompilationBindings::default());
+    builder.build_from_compiled(compiled)
+}
+
+/// The graph, its source bindings and what the graph repaired instead of
+/// stopping.
+pub(crate) type GraphBuild = (
+    CompiledSchematicGraphA0,
+    KiCadCompilationBindings,
+    Vec<crate::KiCadDiagnostic>,
+);
+
+/// A graph with no rows: what the compilation keeps when even the unconnected
+/// design's structure could not be compiled.
+pub(crate) fn empty_graph() -> CompiledSchematicGraphA0 {
+    CompiledSchematicGraphA0 {
+        component_occurrences: Vec::new(),
+        graphical_artifact_links: Vec::new(),
+        hierarchy_occurrences: Vec::new(),
+        hierarchy_terminal_bindings: Vec::new(),
+        identity_namespace: IDENTITY_NAMESPACE.to_owned(),
+        local_net_occurrences: Vec::new(),
+        page_definitions: Vec::new(),
+        page_occurrences: Vec::new(),
+        schema: GRAPH_SCHEMA.to_owned(),
+        terminal_occurrences: Vec::new(),
+        type_: GRAPH_TYPE.to_owned(),
+        unit_definitions: Vec::new(),
+        unit_occurrences: Vec::new(),
+    }
 }
 
 #[derive(Clone)]
@@ -78,39 +82,24 @@ struct OccurrenceRefs {
 
 struct StructuralGraphBuilder<'a> {
     index: &'a SchematicBundleIndex,
-    limits: CompiledSchematicGraphLimits,
     budget: RetainedStringBudget,
     allocator: CompiledGraphIdentityAllocator,
     graph: CompiledSchematicGraphA0,
     definitions: HashMap<&'a str, DefinitionRefs>,
     occurrences: Vec<OccurrenceRefs>,
     component_by_symbol: HashMap<usize, HashMap<String, String>>,
+    bindings: Option<KiCadCompilationBindings>,
+    contact_binding_by_terminal: HashMap<usize, usize>,
+    diagnostics: Vec<crate::KiCadDiagnostic>,
 }
 
 impl<'a> StructuralGraphBuilder<'a> {
-    fn new(
-        index: &'a SchematicBundleIndex,
-        limits: CompiledSchematicGraphLimits,
-    ) -> Result<Self, SourceBundleError> {
+    fn new(index: &'a SchematicBundleIndex) -> Result<Self, SourceBundleError> {
         let scope = compiled_schematic_graph_design_scope("kicad", index.project_file())
             .map_err(identity_error)?;
         let allocator = CompiledGraphIdentityAllocator::new(&scope).map_err(identity_error)?;
-        let graph = CompiledSchematicGraphA0 {
-            component_occurrences: Vec::new(),
-            graphical_artifact_links: Vec::new(),
-            hierarchy_occurrences: Vec::new(),
-            hierarchy_terminal_bindings: Vec::new(),
-            identity_namespace: IDENTITY_NAMESPACE.to_owned(),
-            local_net_occurrences: Vec::new(),
-            page_definitions: Vec::new(),
-            page_occurrences: Vec::new(),
-            schema: GRAPH_SCHEMA.to_owned(),
-            terminal_occurrences: Vec::new(),
-            type_: GRAPH_TYPE.to_owned(),
-            unit_definitions: Vec::new(),
-            unit_occurrences: Vec::new(),
-        };
-        let mut budget = RetainedStringBudget::new(limits.max_retained_string_bytes);
+        let graph = empty_graph();
+        let mut budget = RetainedStringBudget::new(usize::MAX);
         budget.reserve([
             GRAPH_SCHEMA.len(),
             GRAPH_TYPE.len(),
@@ -118,18 +107,33 @@ impl<'a> StructuralGraphBuilder<'a> {
         ])?;
         Ok(Self {
             index,
-            limits,
             budget,
             allocator,
             graph,
             definitions: HashMap::new(),
             occurrences: Vec::with_capacity(index.occurrences().len()),
             component_by_symbol: HashMap::new(),
+            bindings: None,
+            contact_binding_by_terminal: HashMap::new(),
+            diagnostics: Vec::new(),
         })
     }
 
-    fn build(mut self) -> Result<CompiledSchematicGraphA0, SourceBundleError> {
-        let mut connectivity = self.prepare_connectivity()?;
+    fn build(self) -> Result<CompiledSchematicGraphA0, SourceBundleError> {
+        let compiled = crate::schematic_design::build_schematic_compiled_design(
+            self.index,
+            1,
+            self.index.subpart_settings(),
+        )?;
+        self.build_from_compiled(&compiled)
+            .map(|(graph, _, _)| graph)
+    }
+
+    fn build_from_compiled(
+        mut self,
+        compiled: &crate::schematic_design::SchematicCompiledDesign,
+    ) -> Result<GraphBuild, SourceBundleError> {
+        let mut connectivity = self.prepare_connectivity(compiled)?;
         for (position, occurrence) in self.index.occurrences().enumerate() {
             let definition = self.definition(occurrence)?;
             let definition_refs = self.ensure_definition(definition, occurrence)?;
@@ -146,7 +150,11 @@ impl<'a> StructuralGraphBuilder<'a> {
         self.finish_connectivity(connectivity)?;
         validate_compiled_schematic_graph(&self.graph)
             .map_err(|error| graph_error(error.to_string()))?;
-        Ok(self.graph)
+        Ok((
+            self.graph,
+            self.bindings.unwrap_or_default(),
+            self.diagnostics,
+        ))
     }
 
     fn definition(
@@ -173,12 +181,12 @@ impl<'a> StructuralGraphBuilder<'a> {
         }
         ensure_capacity(
             self.graph.unit_definitions.len(),
-            self.limits.max_unit_definitions,
+            usize::MAX,
             "compiled graph unit-definition count",
         )?;
         ensure_capacity(
             self.graph.page_definitions.len(),
-            self.limits.max_page_definitions,
+            usize::MAX,
             "compiled graph page-definition count",
         )?;
         let source_path = self.index.portable_source_path(&definition.source_path);
@@ -237,12 +245,12 @@ impl<'a> StructuralGraphBuilder<'a> {
     ) -> Result<OccurrenceRefs, SourceBundleError> {
         ensure_capacity(
             self.graph.unit_occurrences.len(),
-            self.limits.max_unit_occurrences,
+            usize::MAX,
             "compiled graph unit-occurrence count",
         )?;
         ensure_capacity(
             self.graph.page_occurrences.len(),
-            self.limits.max_page_occurrences,
+            usize::MAX,
             "compiled graph page-occurrence count",
         )?;
         let source_uuid = self.occurrence_source_uuid(occurrence)?;
@@ -301,6 +309,12 @@ impl<'a> StructuralGraphBuilder<'a> {
             type_: "sch.unit_occurrence".to_owned(),
             unit_definition_ref: definition.unit.clone(),
         });
+        if let Some(bindings) = &mut self.bindings {
+            bindings.pages.push(KiCadPageBinding {
+                graph_page_index: self.graph.page_occurrences.len(),
+                occurrence_index: occurrence.index,
+            });
+        }
         self.graph.page_occurrences.push(PageOccurrence {
             address_key: Some(address_key),
             display_name: display_name.to_owned(),
@@ -325,7 +339,7 @@ impl<'a> StructuralGraphBuilder<'a> {
     ) -> Result<(), SourceBundleError> {
         ensure_capacity(
             self.graph.hierarchy_occurrences.len(),
-            self.limits.max_hierarchy_occurrences,
+            usize::MAX,
             "compiled graph hierarchy-occurrence count",
         )?;
         let parent_index = occurrence
@@ -396,7 +410,9 @@ impl<'a> StructuralGraphBuilder<'a> {
                 "compiled graph effective symbol cardinality does not match its definition",
             ));
         }
-        for (symbol, effective) in definition.symbols.iter().zip(effective.iter()) {
+        for (symbol_index, (symbol, effective)) in
+            definition.symbols.iter().zip(effective.iter()).enumerate()
+        {
             if is_power_symbol(definition, symbol)
                 || effective.reference.is_empty()
                 || effective.reference.starts_with('#')
@@ -405,7 +421,7 @@ impl<'a> StructuralGraphBuilder<'a> {
             }
             ensure_capacity(
                 self.graph.component_occurrences.len(),
-                self.limits.max_component_occurrences,
+                usize::MAX,
                 "compiled graph component-occurrence count",
             )?;
             let source_designator = authored_reference(symbol);
@@ -434,6 +450,16 @@ impl<'a> StructuralGraphBuilder<'a> {
                 .ok_or_else(|| graph_error("compiled graph component unit is invalid"))?;
             let body_style = u32::try_from(symbol.convert)
                 .map_err(|_| graph_error("compiled graph component body style exceeds uint32"))?;
+            if let Some(bindings) = &mut self.bindings {
+                bindings.bodies.push(KiCadBodyBinding {
+                    graph_component_index: self.graph.component_occurrences.len(),
+                    source: KiCadSymbolOccurrence {
+                        occurrence_index: occurrence.index,
+                        symbol_index,
+                    },
+                    component_index: None,
+                });
+            }
             self.graph.component_occurrences.push(ComponentOccurrence {
                 body_style,
                 design_component_ref: None,
@@ -498,7 +524,7 @@ impl<'a> StructuralGraphBuilder<'a> {
     ) -> Result<(), SourceBundleError> {
         ensure_capacity(
             self.graph.graphical_artifact_links.len(),
-            self.limits.max_graphical_artifact_links,
+            usize::MAX,
             "compiled graph graphical-artifact-link count",
         )?;
         self.budget.reserve([
@@ -570,15 +596,11 @@ impl<'a> StructuralGraphBuilder<'a> {
 
 struct RetainedStringBudget {
     retained: usize,
-    maximum: usize,
 }
 
 impl RetainedStringBudget {
-    fn new(maximum: usize) -> Self {
-        Self {
-            retained: 0,
-            maximum,
-        }
+    fn new(_maximum: usize) -> Self {
+        Self { retained: 0 }
     }
 
     fn reserve(
@@ -595,11 +617,6 @@ impl RetainedStringBudget {
             .retained
             .checked_add(added)
             .ok_or_else(|| limit_error("compiled graph retained string bytes overflow"))?;
-        if total > self.maximum {
-            return Err(limit_error(
-                "compiled graph retained string bytes exceed their limit",
-            ));
-        }
         self.retained = total;
         Ok(())
     }
@@ -684,10 +701,11 @@ fn portable_stem(path: &str) -> Option<&str> {
         .or((!filename.is_empty()).then_some(filename))
 }
 
-fn ensure_capacity(current: usize, maximum: usize, family: &str) -> Result<(), SourceBundleError> {
-    if current >= maximum {
-        return Err(limit_error(&format!("{family} exceeds its limit")));
-    }
+fn ensure_capacity(
+    _current: usize,
+    _maximum: usize,
+    _family: &str,
+) -> Result<(), SourceBundleError> {
     Ok(())
 }
 

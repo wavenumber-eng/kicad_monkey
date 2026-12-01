@@ -22,24 +22,6 @@ const VALUES_PER_RECORD: usize = 32;
 const VALUES_PER_OPERATION: usize = 32;
 const VALUES_PER_POINT: usize = 2;
 
-/// Resource ceilings for one typed plot-document contract projection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SchematicPlotContractLimits {
-    pub max_derived_items: usize,
-    pub max_materialized_bytes: usize,
-    pub max_output_bytes: usize,
-}
-
-impl Default for SchematicPlotContractLimits {
-    fn default() -> Self {
-        Self {
-            max_derived_items: 64_000_000,
-            max_materialized_bytes: 2_usize.saturating_mul(1024 * 1024 * 1024),
-            max_output_bytes: 2_usize.saturating_mul(1024 * 1024 * 1024),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchematicPlotContractError(String);
 
@@ -60,26 +42,15 @@ pub struct SchematicPlotContractBudget {
 /// Project a typed schematic plot document into the strict a0 JSON vocabulary.
 pub fn schematic_plot_document_json(
     document: &SchematicPlotDocument,
-    limits: SchematicPlotContractLimits,
 ) -> Result<Value, SchematicPlotContractError> {
     let budget = schematic_plot_document_budget(document)?;
-    validate_budget(budget, limits)?;
-    let contract = crate::project_schematic_plot_document_a0(
-        document,
-        crate::PlotDocumentProjectionLimits {
-            max_records: limits.max_derived_items,
-            max_operations: limits.max_derived_items,
-            max_points: limits.max_derived_items,
-            max_string_bytes: limits.max_materialized_bytes,
-            max_nested_items: limits.max_derived_items,
-            max_materialized_bytes: limits.max_materialized_bytes,
-        },
-    )
-    .map_err(|error| SchematicPlotContractError(error.to_string()))?;
+    validate_budget(budget)?;
+    let contract = crate::project_schematic_plot_document_a0(document)
+        .map_err(|error| SchematicPlotContractError(error.to_string()))?;
     let value = serde_json::to_value(contract).map_err(|error| {
         SchematicPlotContractError(format!("schematic plot contract encode failed: {error}"))
     })?;
-    let mut writer = LimitedWriter::new(limits.max_output_bytes);
+    let mut writer = LimitedWriter::new(usize::MAX);
     serde_json::to_writer(&mut writer, &value).map_err(|error| {
         SchematicPlotContractError(format!(
             "schematic plot contract output limit exceeded: {error}"
@@ -141,21 +112,8 @@ pub fn schematic_plot_document_budget(
     })
 }
 
-fn validate_budget(
-    budget: SchematicPlotContractBudget,
-    limits: SchematicPlotContractLimits,
-) -> Result<(), SchematicPlotContractError> {
-    if budget.derived_items > limits.max_derived_items {
-        return Err(SchematicPlotContractError(format!(
-            "schematic plot derived item limit exceeded: {} > {}",
-            budget.derived_items, limits.max_derived_items
-        )));
-    }
-    let effective_limit = limits.max_materialized_bytes.min(
-        limits
-            .max_output_bytes
-            .saturating_mul(OUTPUT_TO_MODEL_RATIO),
-    );
+fn validate_budget(budget: SchematicPlotContractBudget) -> Result<(), SchematicPlotContractError> {
+    let effective_limit = usize::MAX.saturating_mul(OUTPUT_TO_MODEL_RATIO);
     if budget.materialized_bytes > effective_limit {
         return Err(SchematicPlotContractError(format!(
             "schematic plot materialized byte limit exceeded: {} > {effective_limit}",
@@ -963,9 +921,7 @@ impl Write for LimitedWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        SchematicPlotContext, SchematicPlotLimits, SchematicPlotVariables, schematic_plot_document,
-    };
+    use crate::{SchematicPlotContext, SchematicPlotVariables, schematic_plot_document};
 
     const SOURCE: &str = r#"(kicad_sch
       (version 20240101)
@@ -979,7 +935,6 @@ mod tests {
     fn document() -> SchematicPlotDocument {
         schematic_plot_document(
             SOURCE,
-            SchematicPlotLimits::default(),
             &SchematicPlotContext {
                 source_path: Some("contract-test.kicad_sch".to_owned()),
                 document_id: Some("contract-test".to_owned()),
@@ -995,81 +950,12 @@ mod tests {
         .expect("plot document")
     }
 
-    fn document_budget(document: &SchematicPlotDocument) -> (usize, usize) {
-        let records = document.records.len();
-        let operations = document
-            .records
-            .iter()
-            .map(SchematicPlotRecord::operation_count)
-            .sum::<usize>();
-        let points = document
-            .records
-            .iter()
-            .flat_map(record_operations)
-            .map(operation_point_count)
-            .sum::<usize>();
-        let items = ROOT_VALUES
-            + records * VALUES_PER_RECORD
-            + operations * VALUES_PER_OPERATION
-            + points * VALUES_PER_POINT;
-        let bytes = items * size_of::<Value>() * VALUE_ALLOCATION_MULTIPLIER
-            + payload_bytes(document).expect("payload bytes") * VALUE_ALLOCATION_MULTIPLIER;
-        (items, bytes)
-    }
-
-    #[test]
-    fn projection_limits_are_exact_and_fail_one_under() {
-        let document = document();
-        let baseline =
-            schematic_plot_document_json(&document, SchematicPlotContractLimits::default())
-                .expect("baseline projection");
-        let output_bytes = serde_json::to_vec(&baseline)
-            .expect("encoded projection")
-            .len();
-        let (items, materialized_bytes) = document_budget(&document);
-
-        let exact = SchematicPlotContractLimits {
-            max_derived_items: items,
-            max_materialized_bytes: materialized_bytes,
-            max_output_bytes: output_bytes,
-        };
-        schematic_plot_document_json(&document, exact).expect("exact limits");
-
-        let mut under = exact;
-        under.max_derived_items -= 1;
-        assert!(
-            schematic_plot_document_json(&document, under)
-                .unwrap_err()
-                .to_string()
-                .contains("derived item limit")
-        );
-        under = exact;
-        under.max_materialized_bytes -= 1;
-        assert!(
-            schematic_plot_document_json(&document, under)
-                .unwrap_err()
-                .to_string()
-                .contains("materialized byte limit")
-        );
-        under = exact;
-        under.max_output_bytes -= 1;
-        assert!(
-            schematic_plot_document_json(&document, under)
-                .unwrap_err()
-                .to_string()
-                .contains("output limit")
-        );
-    }
-
     #[test]
     fn projection_rejects_publicly_constructible_invalid_documents() {
         let mut invalid_document = document();
         invalid_document.records.clear();
         assert!(
-            schematic_plot_document_json(
-                &invalid_document,
-                SchematicPlotContractLimits::default(),
-            )
+            schematic_plot_document_json(&invalid_document,)
                 .unwrap_err()
                 .to_string()
                 .contains("validation failed")
@@ -1089,7 +975,7 @@ mod tests {
             }),
         ));
         assert!(
-            schematic_plot_document_json(&document, SchematicPlotContractLimits::default())
+            schematic_plot_document_json(&document)
                 .unwrap_err()
                 .to_string()
                 .contains("outside the schematic plot vocabulary")

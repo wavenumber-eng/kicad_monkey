@@ -18,6 +18,8 @@ fn zone() -> AuthoredZone {
         min_thickness_mm: 0.25,
         filled_areas_thickness: Some(false),
         fill: Some(AuthoredZoneFill {
+            enabled: true,
+            hatch: None,
             thermal_gap_mm: 0.3,
             thermal_bridge_width_mm: 0.4,
             island_removal_mode: Some(2),
@@ -111,6 +113,8 @@ pub(super) fn board() -> AuthoredPcb {
             end: point(3.0, 2.0),
             width_mm: 0.2,
             layer: "F.Cu".to_owned(),
+            solder_mask_layer: None,
+            solder_mask_margin_mm: None,
             net_code: 0,
             uuid: uuid(200),
         }],
@@ -128,6 +132,8 @@ pub(super) fn board() -> AuthoredPcb {
             end: point(end.0, end.1),
             width_mm: 0.2,
             layer: "In1.Cu".to_owned(),
+            solder_mask_layer: None,
+            solder_mask_margin_mm: None,
             net_code: 0,
             uuid: uuid(201 + index as u64),
         })

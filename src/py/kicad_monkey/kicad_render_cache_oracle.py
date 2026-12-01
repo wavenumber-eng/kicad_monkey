@@ -899,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
         "--kicad-root",
         type=Path,
         default=None,
-        help="Path to the KiCad corpus root. Defaults to resolved KM_CORPUS.",
+        help="Path to the KiCad corpus root. Defaults to WN_TEST_CORPUS/kicad.",
     )
     parser.add_argument(
         "--status",

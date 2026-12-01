@@ -105,6 +105,7 @@ from .kicad_schematic_style import (
     symbol_property_layer_color,
 )
 from .kicad_base import find_all_elements, find_element, unquote_string
+from .kicad_schematic_connectivity import _placed_pin_uuids
 from .kicad_schematic_ids import schematic_pin_group_id, schematic_sheet_pin_group_id
 
 if TYPE_CHECKING:
@@ -3009,6 +3010,12 @@ def schematic_image_to_op(img: "SchImage") -> KiCadPlotterOp:
     image_format, width_px, height_px, ppi_x, ppi_y = _image_metadata(
         _image_bytes_from_b64(data_b64)
     )
+    if width_px <= 0 or height_px <= 0:
+        # An image KiCad Monkey cannot decode is left out with an
+        # ``object_not_drawn`` error, the twin of the Rust plotter; KiCad
+        # itself refuses the whole file (eeschema/sch_io/kicad_sexpr/
+        # sch_io_kicad_sexpr_parser.cpp:4223-4224).
+        raise ValueError("Unsupported or malformed schematic image")
     scale = float(img.scale) if img.scale is not None else 1.0
     return styled_plotter_op(
         KiCadPlotterOp.plot_image(
@@ -3433,6 +3440,17 @@ def _selected_pin_name_and_style(pin, alternate_name: Optional[str]) -> tuple[st
     return alternate_name, graphic_style
 
 
+def _pin_text_offset_nm(text_offset_ratio: float) -> int:
+    """KiCad 10.0.8 ``SCH_PIN::PlotPinTexts`` pin-text offset.
+
+    KiCad 9773c27e0f (issue 24796; eeschema/sch_pin.cpp:910-914) adds the
+    painter's clearance, ``KiROUND(24 * text_offset_ratio)`` mils, to the
+    plotted pin-number and outside pin-name offsets: 4 mil at the default
+    ratio 0.15, 7 mil at 0.3. Twin of the Rust ``pin_text_offset_nm``.
+    """
+    return _ki_round(24.0 * float(text_offset_ratio)) * 25_400
+
+
 def _placed_pin_to_ops_kicad_plot(
     pin,
     *,
@@ -3442,6 +3460,7 @@ def _placed_pin_to_ops_kicad_plot(
     pin_numbers_hide: bool,
     default_line_width_nm: int | None = None,
     alternate_name: Optional[str] = None,
+    pin_text_offset_nm: int = 0,
 ) -> list[KiCadPlotterOp]:
     if getattr(pin, "hide", False):
         return []
@@ -3484,7 +3503,7 @@ def _placed_pin_to_ops_kicad_plot(
         kwargs["h_align"] = KiCadHorizAlign.CENTER
         kwargs["v_align"] = KiCadVertAlign.BOTTOM
         if _text_kwargs_have_visible_size(kwargs):
-            text_clearance_nm = _pin_text_clearance_nm(kwargs)
+            text_clearance_nm = _pin_text_clearance_nm(kwargs) + pin_text_offset_nm
 
             if pin_names_offset > 0 or not draws_name:
                 num_x = midpoint_x if horizontal else root_x - text_clearance_nm
@@ -3516,7 +3535,9 @@ def _placed_pin_to_ops_kicad_plot(
         )
         if not _text_kwargs_have_visible_size(kwargs):
             return ops
-        text_clearance_nm = _pin_text_clearance_nm(kwargs)
+        # Only a name beside the pin uses it; a name inside the body sits at
+        # the library's pin-name offset.
+        text_clearance_nm = _pin_text_clearance_nm(kwargs) + pin_text_offset_nm
 
         if pin_names_offset > 0:
             offset_nm = mm_to_nm(pin_names_offset)
@@ -3596,6 +3617,7 @@ def _placed_symbol_pin_ops(
     *,
     pin_block_factory: Optional[Callable[[Any], dict | None]] = None,
     default_line_width_nm: int | None = None,
+    pin_text_offset_nm: int = 0,
 ) -> list[KiCadPlotterOp]:
     transform = _placement_transform(sym)
     operations: list[KiCadPlotterOp] = []
@@ -3620,6 +3642,7 @@ def _placed_symbol_pin_ops(
                 alternate_name=selected_alternate_by_number.get(
                     str(getattr(pin, "number", "") or "")
                 ),
+                pin_text_offset_nm=pin_text_offset_nm,
             )
             if not pin_ops:
                 continue
@@ -3660,6 +3683,7 @@ def _compose_symbol_body_and_pin_ops(
     default_line_width_nm: int | None = None,
     project_vars: Optional[dict] = None,
     pin_group_id_suffix: str = "",
+    pin_text_offset_nm: int = 0,
 ) -> tuple[List[KiCadPlotterOp], List[KiCadPlotterOp]]:
     """
     Compose a placed symbol's body ops by feeding the library symbol
@@ -3670,15 +3694,12 @@ def _compose_symbol_body_and_pin_ops(
     ``lib_symbol`` header record carries metadata (no draw ops) and
     is dropped here.
     """
-    placed_pin_uuid_by_number = {
-        str(getattr(pin, "number", "") or ""): str(getattr(pin, "uuid", "") or "")
-        for pin in getattr(sym, "pins", ()) or ()
-    }
+    placed_pin_uuids = _placed_pin_uuids(sym, lib_sym)
     seen_group_ids: dict[str, int] = {}
 
     def _pin_block_factory(pin) -> dict | None:
         pin_number = str(getattr(pin, "number", "") or "")
-        source_pin_uuid = placed_pin_uuid_by_number.get(pin_number, "")
+        source_pin_uuid = placed_pin_uuids.get(id(pin), "")
         group_id = schematic_pin_group_id(
             symbol_uuid=getattr(sym, "uuid", "") or "",
             pin_number=pin_number,
@@ -3728,6 +3749,7 @@ def _compose_symbol_body_and_pin_ops(
         lib_sym,
         pin_block_factory=_pin_block_factory,
         default_line_width_nm=default_line_width_nm,
+        pin_text_offset_nm=pin_text_offset_nm,
     )
     return placed_body_ops, placed_pin_ops
 
@@ -4010,6 +4032,7 @@ def _symbol_instance_record(
     default_line_width_nm: int | None = None,
     sheet_instance_path: Optional[str] = None,
     project_vars: Optional[dict] = None,
+    pin_text_offset_nm: int = 0,
 ) -> KiCadPlotterRecord:
     """Header + composed body ops for a placed symbol.
 
@@ -4044,6 +4067,7 @@ def _symbol_instance_record(
             default_polyline_stroke_width_nm=default_polyline_stroke_width_nm,
             default_line_width_nm=default_line_width_nm,
             project_vars=project_vars,
+            pin_text_offset_nm=pin_text_offset_nm,
         )
     operations: List[KiCadPlotterOp] = body_ops + pin_ops
     reference_unit_suffix = (
@@ -4363,6 +4387,7 @@ def _symbol_overplot_record(
     default_line_width_nm: int | None = None,
     sheet_instance_path: Optional[str] = None,
     project_vars: Optional[dict] = None,
+    pin_text_offset_nm: int = 0,
 ) -> Optional[KiCadPlotterRecord]:
     if lib_sym is None:
         return None
@@ -4375,6 +4400,7 @@ def _symbol_overplot_record(
         default_line_width_nm=default_line_width_nm,
         project_vars=project_vars,
         pin_group_id_suffix="__overplot",
+        pin_text_offset_nm=pin_text_offset_nm,
     )
     operations: List[KiCadPlotterOp] = []
     reference_unit_suffix = (
@@ -4899,9 +4925,11 @@ def _sheet_header_record(
             fill_color=LAYER_SCHEMATIC_BACKGROUND,
         )
     ]
-    # KiCad leaves ${SHEETNAME} empty on the virtual root sheet; named
-    # hierarchical sheets resolve from the parent sheet placement.
-    drawing_sheet_name = "" if sheet_path == "/" else sheet_name
+    # ``${SHEETNAME}`` is the sheet's name on every page. KiCad 10.0.8 names
+    # the root sheet when it loads the schematic (eeschema/eeschema_helpers.cpp:
+    # 188-195; see ``kicad_root_sheet_name``); the caller supplies it, as the
+    # Rust plotter's context does.
+    drawing_sheet_name = sheet_name
     operations.extend(drawing_sheet_to_ops(
         wks,
         paper_width_nm=width_nm,
@@ -5005,27 +5033,61 @@ def _schematic_ir_context(
     )
 
 
+class _ObjectCatch:
+    """Draw one object; a failure leaves it out with an error diagnostic.
+
+    Twin of the Rust plotter's per-object catch: the page is never stopped.
+    """
+
+    def __init__(self, diagnostics: Optional[list], source_path: Optional[str]) -> None:
+        self.diagnostics = diagnostics
+        self.source_path = source_path or ""
+
+    def run(self, kind: str, obj: object, draw: Callable[[], Any]) -> Any:
+        try:
+            return draw()
+        except Exception as error:  # noqa: BLE001 - never stop the page
+            if self.diagnostics is not None:
+                from .kicad_diagnostics import KiCadDiagnostic
+
+                self.diagnostics.append(
+                    KiCadDiagnostic.of(
+                        "object_not_drawn",
+                        source_path=self.source_path,
+                        object_kind=kind,
+                        object_uuid=str(getattr(obj, "uuid", "") or "") or None,
+                        message=f"{kind} could not be drawn ({error}); it is left out",
+                    )
+                )
+            return None
+
+    def keep(self, records: List[KiCadPlotterRecord], kind: str, obj: object, draw) -> None:
+        record = self.run(kind, obj, draw)
+        if record is not None:
+            records.append(record)
+
+
 def _append_schematic_connectivity_records(
     records: List[KiCadPlotterRecord],
     schematic: "KiCadSchematic",
     *,
     default_line_width_nm: int,
+    catch: "_ObjectCatch",
 ) -> None:
     for w in schematic.wires:
-        rec = _wire_record(w)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "wire", w, lambda: _wire_record(w))
     for b in schematic.buses:
-        rec = _bus_record(b)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "bus", b, lambda: _bus_record(b))
     for be in schematic.bus_entries:
-        records.append(_bus_entry_record(be))
+        catch.keep(records, "bus_entry", be, lambda: _bus_entry_record(be))
     for j in schematic.junctions:
-        records.append(_junction_record(j))
+        catch.keep(records, "junction", j, lambda: _junction_record(j))
     for nc in schematic.no_connects:
-        records.append(
-            _no_connect_record(nc, default_line_width_nm=default_line_width_nm)
+        catch.keep(
+            records,
+            "no_connect",
+            nc,
+            lambda: _no_connect_record(nc, default_line_width_nm=default_line_width_nm),
         )
 
 
@@ -5035,10 +5097,14 @@ def _append_schematic_label_records(
     *,
     default_line_width_nm: int,
     text_offset_ratio: float,
+    catch: "_ObjectCatch",
 ) -> None:
     for lbl in schematic.labels:
-        records.append(
-            _label_record(
+        catch.keep(
+            records,
+            "label",
+            lbl,
+            lambda: _label_record(
                 lbl,
                 "label",
                 lambda item: label_to_op(
@@ -5046,11 +5112,14 @@ def _append_schematic_label_records(
                     text_offset_ratio=text_offset_ratio,
                     default_line_width_nm=default_line_width_nm,
                 ),
-            )
+            ),
         )
     for lbl in schematic.global_labels:
-        records.append(
-            _label_record(
+        catch.keep(
+            records,
+            "global_label",
+            lbl,
+            lambda: _label_record(
                 lbl,
                 "global_label",
                 lambda item: global_label_to_op(
@@ -5059,11 +5128,14 @@ def _append_schematic_label_records(
                     default_line_width_nm=default_line_width_nm,
                 ),
                 decoration_fn=global_label_decoration_to_op,
-            )
+            ),
         )
     for lbl in schematic.hierarchical_labels:
-        records.append(
-            _label_record(
+        catch.keep(
+            records,
+            "hierarchical_label",
+            lbl,
+            lambda: _label_record(
                 lbl,
                 "hierarchical_label",
                 lambda item: hierarchical_label_to_op(
@@ -5072,7 +5144,7 @@ def _append_schematic_label_records(
                     default_line_width_nm=default_line_width_nm,
                 ),
                 decoration_fn=hierarchical_label_decoration_to_op,
-            )
+            ),
         )
 
 
@@ -5082,21 +5154,30 @@ def _append_schematic_text_records(
     *,
     default_line_width_nm: int,
     project_vars: dict[str, str],
+    catch: "_ObjectCatch",
 ) -> None:
     for flag in getattr(schematic, "netclass_flags", ()) or ():
-        records.append(
-            _netclass_flag_record(flag, default_line_width_nm=default_line_width_nm)
+        catch.keep(
+            records,
+            "netclass_flag",
+            flag,
+            lambda: _netclass_flag_record(flag, default_line_width_nm=default_line_width_nm),
         )
     for t in schematic.texts:
-        records.append(
-            _text_record(
+        catch.keep(
+            records,
+            "text",
+            t,
+            lambda: _text_record(
                 t,
                 default_line_width_nm=default_line_width_nm,
                 project_vars=project_vars,
-            )
+            ),
         )
     for tb in getattr(schematic, "text_boxes", ()) or ():
-        records.append(_text_box_record(tb, project_vars=project_vars))
+        catch.keep(
+            records, "text_box", tb, lambda: _text_box_record(tb, project_vars=project_vars)
+        )
 
 
 def _append_schematic_graphics_records(
@@ -5104,35 +5185,26 @@ def _append_schematic_graphics_records(
     schematic: "KiCadSchematic",
     *,
     project_vars: dict[str, str],
+    catch: "_ObjectCatch",
 ) -> None:
     for poly in getattr(schematic, "polylines", ()) or ():
-        rec = _graphic_polyline_record(poly)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "polyline", poly, lambda: _graphic_polyline_record(poly))
     for arc in getattr(schematic, "arcs", ()) or ():
-        rec = _graphic_arc_record(arc)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "arc", arc, lambda: _graphic_arc_record(arc))
     for circle in getattr(schematic, "circles", ()) or ():
-        rec = _graphic_circle_record(circle)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "circle", circle, lambda: _graphic_circle_record(circle))
     for rect in getattr(schematic, "rectangles", ()) or ():
-        rec = _graphic_rectangle_record(rect)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "rectangle", rect, lambda: _graphic_rectangle_record(rect))
     for bez in getattr(schematic, "beziers", ()) or ():
-        rec = _graphic_bezier_record(bez)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "bezier", bez, lambda: _graphic_bezier_record(bez))
     for area in getattr(schematic, "rule_areas", ()) or ():
-        rec = _rule_area_record(area)
-        if rec is not None:
-            records.append(rec)
+        catch.keep(records, "rule_area", area, lambda: _rule_area_record(area))
     for img in getattr(schematic, "images", ()) or ():
-        records.append(_image_record(img))
+        catch.keep(records, "image", img, lambda: _image_record(img))
     for table in getattr(schematic, "tables", ()) or ():
-        records.append(_table_record(table, project_vars=project_vars))
+        catch.keep(
+            records, "table", table, lambda: _table_record(table, project_vars=project_vars)
+        )
 
 
 def _append_schematic_symbol_records(
@@ -5142,7 +5214,10 @@ def _append_schematic_symbol_records(
     default_line_width_nm: int,
     sheet_instance_path: Optional[str],
     project_vars: dict[str, str],
+    catch: "_ObjectCatch",
+    text_offset_ratio: float = DEFAULT_TEXT_OFFSET_RATIO,
 ) -> None:
+    pin_text_offset_nm = _pin_text_offset_nm(text_offset_ratio)
     symbol_default_stroke_width_nm = _symbol_body_stroke_width_for_schematic(schematic)
     symbol_default_polyline_stroke_width_nm = (
         _symbol_polyline_stroke_width_for_schematic(schematic)
@@ -5153,29 +5228,41 @@ def _append_schematic_symbol_records(
             lib_sym = schematic.get_lib_symbol_for_symbol(sym)
         else:
             lib_sym = schematic.get_lib_symbol(sym.lib_id) if sym.lib_id else None
-        record = _symbol_instance_record(
+        record = catch.run(
+            "symbol",
             sym,
-            lib_sym,
-            default_stroke_width_nm=symbol_default_stroke_width_nm,
-            default_polyline_stroke_width_nm=symbol_default_polyline_stroke_width_nm,
-            default_line_width_nm=default_line_width_nm,
-            sheet_instance_path=sheet_instance_path,
-            project_vars=project_vars,
+            lambda: _symbol_instance_record(
+                sym,
+                lib_sym,
+                default_stroke_width_nm=symbol_default_stroke_width_nm,
+                default_polyline_stroke_width_nm=symbol_default_polyline_stroke_width_nm,
+                default_line_width_nm=default_line_width_nm,
+                sheet_instance_path=sheet_instance_path,
+                project_vars=project_vars,
+                pin_text_offset_nm=pin_text_offset_nm,
+            ),
         )
+        if record is None:
+            continue
         symbol_entries.append((sym, lib_sym, record))
         records.append(record)
 
     symbol_records = [entry[2] for entry in symbol_entries]
     for idx in sorted(_overlapping_symbol_indices(symbol_records)):
         sym, lib_sym, _record = symbol_entries[idx]
-        overplot = _symbol_overplot_record(
+        overplot = catch.run(
+            "symbol",
             sym,
-            lib_sym,
-            default_stroke_width_nm=symbol_default_stroke_width_nm,
-            default_polyline_stroke_width_nm=symbol_default_polyline_stroke_width_nm,
-            default_line_width_nm=default_line_width_nm,
-            sheet_instance_path=sheet_instance_path,
-            project_vars=project_vars,
+            lambda: _symbol_overplot_record(
+                sym,
+                lib_sym,
+                default_stroke_width_nm=symbol_default_stroke_width_nm,
+                default_polyline_stroke_width_nm=symbol_default_polyline_stroke_width_nm,
+                default_line_width_nm=default_line_width_nm,
+                sheet_instance_path=sheet_instance_path,
+                project_vars=project_vars,
+                pin_text_offset_nm=pin_text_offset_nm,
+            ),
         )
         if overplot is not None:
             records.append(overplot)
@@ -5187,14 +5274,21 @@ def _append_schematic_sheet_records(
     *,
     default_line_width_nm: int,
     text_offset_ratio: float,
+    catch: "_ObjectCatch",
 ) -> None:
-    for sh in schematic.sheets:
-        records.append(
-            _sheet_record(
+    removed = getattr(schematic, "removed_sheets", set()) or set()
+    for sheet_index, sh in enumerate(schematic.sheets):
+        if sheet_index in removed:
+            continue
+        catch.keep(
+            records,
+            "sheet",
+            sh,
+            lambda: _sheet_record(
                 sh,
                 default_line_width_nm=default_line_width_nm,
                 text_offset_ratio=text_offset_ratio,
-            )
+            ),
         )
 
 
@@ -5209,9 +5303,14 @@ def schematic_to_ir(
     sheet_instance_path: Optional[str] = None,
     sheet_name: str = "",
     project_vars: Optional[dict] = None,
+    diagnostics: Optional[list] = None,
 ) -> KiCadPlotterDocument:
     """
     Convert a :class:`KiCadSchematic` to a :class:`KiCadPlotterDocument`.
+
+    An object that cannot be drawn is left out and the rest of the page is
+    drawn. When ``diagnostics`` is a list, an ``object_not_drawn`` error is
+    appended to it for each such object; diagnostics never enter the IR.
 
     Emits one ``sheet_header`` record (paper + title block) followed
     by per-element records in KiCad's natural emit order:
@@ -5237,6 +5336,7 @@ def schematic_to_ir(
         sheet_instance_path=sheet_instance_path,
         project_vars=project_vars,
     )
+    catch = _ObjectCatch(diagnostics, source_path)
     records: List[KiCadPlotterRecord] = [_sheet_header_record(
         schematic,
         source_path=source_path,
@@ -5251,23 +5351,27 @@ def schematic_to_ir(
         records,
         schematic,
         default_line_width_nm=default_line_width_nm,
+        catch=catch,
     )
     _append_schematic_label_records(
         records,
         schematic,
         default_line_width_nm=default_line_width_nm,
         text_offset_ratio=text_offset_ratio,
+        catch=catch,
     )
     _append_schematic_text_records(
         records,
         schematic,
         default_line_width_nm=default_line_width_nm,
         project_vars=effective_project_vars,
+        catch=catch,
     )
     _append_schematic_graphics_records(
         records,
         schematic,
         project_vars=effective_project_vars,
+        catch=catch,
     )
     _append_schematic_symbol_records(
         records,
@@ -5275,12 +5379,15 @@ def schematic_to_ir(
         default_line_width_nm=default_line_width_nm,
         sheet_instance_path=sheet_instance_path,
         project_vars=effective_project_vars,
+        catch=catch,
+        text_offset_ratio=text_offset_ratio,
     )
     _append_schematic_sheet_records(
         records,
         schematic,
         default_line_width_nm=default_line_width_nm,
         text_offset_ratio=text_offset_ratio,
+        catch=catch,
     )
 
     width_nm, height_nm = paper_size_to_nm(schematic.paper)

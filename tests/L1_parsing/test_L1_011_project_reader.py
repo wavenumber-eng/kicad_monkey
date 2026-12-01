@@ -180,6 +180,60 @@ class TestKiCadProjectBusAliases:
 
 
 # ===========================================================================
+# Root sheet name (KiCad 10.0.8)
+# ===========================================================================
+
+
+def _root_sheet_name(sheets: list, root: str) -> str:
+    project = KiCadProject.from_json_dict({"schematic": {"top_level_sheets": sheets}})
+    present = {"demo.kicad_sch", "other.kicad_sch"}
+    return project.root_sheet_name(
+        root,
+        project_name="demo",
+        file_exists=lambda name: name in present,
+    )
+
+
+def test_root_sheet_name_follows_kicad_10_0_8() -> None:
+    """Twin of the Rust ``root_sheet_name_follows_kicad_10_0_8``.
+
+    KiCad 10.0.8 names the root sheet as it loads the project
+    (common/project/project_file.cpp:692-755,
+    eeschema/eeschema_helpers.cpp:140-196).
+    """
+    # No entries: KiCad adds one named for the project.
+    assert _root_sheet_name([], "demo.kicad_sch") == "demo"
+    assert _root_sheet_name([], "other.kicad_sch") == "Root"
+    # The entry for the loaded file names it; an empty name is "Root".
+    named = [{"filename": "./demo.kicad_sch", "name": "Main", "uuid": "u"}]
+    assert _root_sheet_name(named, "demo.kicad_sch") == "Main"
+    assert _root_sheet_name([{"filename": "demo.kicad_sch", "name": ""}], "demo.kicad_sch") == "Root"
+    # An entry for a missing file is pointed at the project's own file.
+    stale = [{"filename": "template.kicad_sch", "name": "Template"}]
+    assert _root_sheet_name(stale, "demo.kicad_sch") == "demo"
+    # Several top-level sheets keep their names, empty or not.
+    several = [
+        {"filename": "demo.kicad_sch", "name": ""},
+        {"filename": "other.kicad_sch", "name": "Other"},
+    ]
+    assert _root_sheet_name(several, "demo.kicad_sch") == ""
+    assert _root_sheet_name(several, "other.kicad_sch") == "Other"
+
+
+def test_root_sheet_name_reads_files_beside_the_project(tmp_path: Path) -> None:
+    project_path = tmp_path / "demo.kicad_pro"
+    project_path.write_text(
+        json.dumps({"schematic": {"top_level_sheets": [{"filename": "gone.kicad_sch", "name": "Gone"}]}}),
+        encoding="utf-8",
+    )
+    project = KiCadProject.from_file(project_path)
+    # gone.kicad_sch is missing and demo.kicad_sch is absent too: no fix-up.
+    assert project.root_sheet_name("demo.kicad_sch") == "Root"
+    (tmp_path / "demo.kicad_sch").write_text("(kicad_sch)", encoding="utf-8")
+    assert project.root_sheet_name("demo.kicad_sch") == "demo"
+
+
+# ===========================================================================
 # Backward-compat alias
 # ===========================================================================
 

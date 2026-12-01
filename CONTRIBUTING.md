@@ -64,7 +64,7 @@ Design documentation is release-signoff material:
 Expected local checks:
 
 ```powershell
-uv run --extra test python scripts/kicad_corpus_archive.py restore --check-zip
+$env:WN_TEST_CORPUS = 'C:\path\to\wn_test_corpus'
 uv run --extra test python tests/rack.py run L0_foundation
 uv run --extra test python tests/rack.py run L1_029
 uv run --extra test python tests/rack.py run L99_signoff
@@ -73,8 +73,9 @@ uv run --extra test twine check dist/*
 ```
 
 Run narrower targeted tests while developing, then run the signoff gates before
-opening a PR. Corpus-backed tests use `tests/corpus/kicad.zip` unless
-`KM_CORPUS` points at an external reviewed `kicad.zip` archive.
+opening a PR. Corpus-backed tests read the shared test corpus that
+`WN_TEST_CORPUS` names (its `kicad/` tree); real-world projects are the
+`kicad/real_world/<key>/` case folders. See ADR-002.
 
 Release decisions, compatibility policy, and public contract changes should be
 recorded in `docs/adrs/`.

@@ -1,4 +1,4 @@
-"""PCB projection parity checks on real KiCad corpus boards."""
+"""PCB projection parity checks on every real_world corpus board."""
 
 from __future__ import annotations
 
@@ -8,29 +8,13 @@ from pathlib import Path
 import pytest
 
 from kicad_monkey import KiCadPcb, KiCadPcbProjection
+from kicad_monkey.testing.corpus import real_world_cases
+
+pytestmark = pytest.mark.release
 
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-_CORPUS_BOARDS = (
-    _PROJECT_ROOT
-    / "tests"
-    / "corpus"
-    / ".unpacked"
-    / "kicad"
-    / "projects"
-    / "4-ch-backplane"
-    / "input"
-    / "4-ch-backplane.kicad_pcb",
-    _PROJECT_ROOT
-    / "tests"
-    / "corpus"
-    / ".unpacked"
-    / "kicad"
-    / "projects"
-    / "speedy_processing_module"
-    / "input"
-    / "11-10084__speedy_processing_module__B.kicad_pcb",
+_CORPUS_BOARDS = tuple(
+    (case.key, case.board) for case in real_world_cases() if case.board is not None
 )
 
 _PCB_COLLECTIONS = (
@@ -62,20 +46,22 @@ _PCB_COLLECTIONS = (
 )
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=1)
 def _full_board(path_text: str) -> KiCadPcb:
     return KiCadPcb.from_file(Path(path_text))
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=1)
 def _projection(path_text: str) -> KiCadPcbProjection:
     return KiCadPcbProjection.from_file(Path(path_text))
 
 
-@pytest.mark.parametrize("board_path", _CORPUS_BOARDS, ids=lambda path: path.parent.parent.name)
-def test_pcb_projection_collection_counts_match_full_parser(board_path: Path) -> None:
-    assert board_path.exists(), f"missing corpus board: {board_path}"
+@pytest.fixture(scope="module", params=_CORPUS_BOARDS, ids=lambda case: case[0])
+def board_path(request: pytest.FixtureRequest) -> Path:
+    return request.param[1]
 
+
+def test_pcb_projection_collection_counts_match_full_parser(board_path: Path) -> None:
     board = _full_board(str(board_path))
     projection = _projection(str(board_path))
 
@@ -85,10 +71,7 @@ def test_pcb_projection_collection_counts_match_full_parser(board_path: Path) ->
         assert len(projected) == len(full), collection_name
 
 
-@pytest.mark.parametrize("board_path", _CORPUS_BOARDS, ids=lambda path: path.parent.parent.name)
 def test_pcb_projection_nested_pad_and_model_counts_match_full_parser(board_path: Path) -> None:
-    assert board_path.exists(), f"missing corpus board: {board_path}"
-
     board = _full_board(str(board_path))
     projection = _projection(str(board_path))
 
@@ -96,10 +79,7 @@ def test_pcb_projection_nested_pad_and_model_counts_match_full_parser(board_path
     assert len(projection.model_references()) == sum(len(footprint.models) for footprint in board.footprints)
 
 
-@pytest.mark.parametrize("board_path", _CORPUS_BOARDS, ids=lambda path: path.parent.parent.name)
 def test_pcb_projection_core_fields_match_full_parser(board_path: Path) -> None:
-    assert board_path.exists(), f"missing corpus board: {board_path}"
-
     board = _full_board(str(board_path))
     projection = _projection(str(board_path))
 

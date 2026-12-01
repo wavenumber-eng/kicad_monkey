@@ -15,13 +15,12 @@ Skips entirely if no `kicad-cli` is resolvable on this machine.
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from _suite_paths import TEST_CORPUS_ROOT
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import KiCadSchematic, KiCadSymbolLib
 
 try:
@@ -56,7 +55,7 @@ _PACKAGE_CORPUS = TEST_CORPUS_ROOT
 
 
 def _find_fixture(rel: str) -> Path | None:
-    """Look up a fixture in the resolved ``KM_CORPUS`` archive."""
+    """Look up a fixture in the ``WN_TEST_CORPUS`` corpus."""
     candidate = _PACKAGE_CORPUS / rel
     return candidate if candidate.is_file() else None
 
@@ -172,7 +171,7 @@ def test_kicad_cli_accepts_emitted(
     ``kicad-cli * upgrade --force`` returns 0."""
     src = _find_fixture(rel)
     if src is None:
-        pytest.skip(f"fixture {rel!r} not found in the resolved $KM_CORPUS archive")
+        pytest.skip(f"fixture {rel!r} not found in the WN_TEST_CORPUS corpus")
 
     # Stage the source's parent directory (siblings — `.kicad_pro`, `sym-lib-table`, etc.).
     stage = tmp_path / "ours"
@@ -181,7 +180,7 @@ def test_kicad_cli_accepts_emitted(
 
     suffix = src.suffix
     sub, verb = CLI_VERB[suffix]
-    proc = subprocess.run(
+    proc = run_kicad_cli(
         [str(kicad_cli), sub, verb, "--force", str(target)],
         capture_output=True,
         text=True,
@@ -215,7 +214,7 @@ def test_kicad_cli_accepts_unfilled_copper_zone(
     )
     src = _find_fixture(rel)
     if src is None:
-        pytest.skip(f"fixture {rel!r} not found in the resolved $KM_CORPUS archive")
+        pytest.skip(f"fixture {rel!r} not found in the WN_TEST_CORPUS corpus")
 
     pcb = KiCadPcb.from_file(src)
     copper_zones = [zone for zone in pcb.zones if zone.keepout is None]
@@ -242,7 +241,7 @@ def test_kicad_cli_accepts_unfilled_copper_zone(
     stage = tmp_path / "ours"
     target = _stage_file_with_siblings(src, stage)
     target.write_text(text, encoding="utf-8")
-    proc = subprocess.run(
+    proc = run_kicad_cli(
         [str(kicad_cli), "pcb", "upgrade", "--force", str(target)],
         capture_output=True,
         text=True,

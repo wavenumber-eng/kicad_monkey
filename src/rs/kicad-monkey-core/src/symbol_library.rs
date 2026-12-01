@@ -4,36 +4,14 @@ use crate::sexpr::{
     Error, ErrorKind, ErrorPhase, Lexer, Patch, Position, Token, TokenKind,
     apply_patches_with_limit, decode_quoted,
 };
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-/// Resource ceilings for one symbol-library read or edit.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SymbolLibraryLimits {
-    pub max_source_bytes: usize,
-    pub max_output_bytes: usize,
-    pub max_depth: usize,
-    pub max_symbols: usize,
-    pub max_metadata_forms: usize,
-    pub max_subsymbols: usize,
-    pub max_pins: usize,
-}
-
-impl Default for SymbolLibraryLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_output_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_symbols: 100_000,
-            max_metadata_forms: 1_000_000,
-            max_subsymbols: 1_000_000,
-            max_pins: 4_000_000,
-        }
-    }
-}
+#[path = "symbol_library/rename.rs"]
+mod rename;
+pub(crate) use rename::item_prefix;
 
 /// Supported focused boolean writes on a top-level library symbol.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,35 +66,22 @@ pub struct SymbolLibraryView<'a> {
 
 impl<'a> SymbolLibraryView<'a> {
     /// Validate one library root and index summaries without a generic tree.
-    pub fn parse(source: &'a str, limits: SymbolLibraryLimits) -> Result<Self, Error> {
-        validate_root(source, limits)?;
-        let selected_limit = selected_limit(limits)?;
+    pub fn parse(source: &'a str) -> Result<Self, Error> {
+        validate_root(source)?;
         let selector = Selector {
             paths: Some(selected_paths()),
             min_depth: Some(1),
             max_depth: Some(3),
             ..Selector::default()
         };
-        let spans = scan_form_spans_with_limits(
-            source,
-            &selector,
-            ProjectionLimits {
-                max_source_bytes: limits.max_source_bytes,
-                max_depth: limits.max_depth,
-                max_selected_forms: selected_limit,
-                ..ProjectionLimits::default()
-            },
-        )?;
+        let spans = scan_form_spans(source, &selector)?;
         let mut symbols = spans
             .iter()
             .filter(|span| span.depth == 1 && span.head.as_deref() == Some("symbol"))
             .cloned()
             .map(SymbolIndex::new)
             .collect::<Vec<_>>();
-        if symbols.len() > limits.max_symbols {
-            return Err(limit_error("Symbol library symbol limit exceeded"));
-        }
-        associate_children(&spans, &mut symbols, limits)?;
+        associate_children(&spans, &mut symbols)?;
         Ok(Self { source, symbols })
     }
 
@@ -139,9 +104,6 @@ impl<'a> SymbolLibraryView<'a> {
         value: bool,
         max_output_bytes: usize,
     ) -> Result<SymbolLibraryEdit, Error> {
-        if self.source.len() > max_output_bytes {
-            return Err(build_limit_error());
-        }
         let index = self.unique_symbol(symbol_name)?;
         let form = match field {
             SymbolBooleanField::InBom => index.in_bom.as_ref(),
@@ -204,22 +166,13 @@ impl SymbolIndex {
     }
 }
 
-fn validate_root(source: &str, limits: SymbolLibraryLimits) -> Result<(), Error> {
+fn validate_root(source: &str) -> Result<(), Error> {
     let selector = Selector {
         min_depth: Some(0),
         max_depth: Some(0),
         ..Selector::default()
     };
-    let roots = scan_form_spans_with_limits(
-        source,
-        &selector,
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms: 2,
-            ..ProjectionLimits::default()
-        },
-    )?;
+    let roots = scan_form_spans(source, &selector)?;
     let [root] = roots.as_slice() else {
         return Err(source_error(
             "Expected exactly one top-level symbol-library form",
@@ -248,20 +201,7 @@ fn selected_paths() -> BTreeSet<Vec<String>> {
     .collect()
 }
 
-fn selected_limit(limits: SymbolLibraryLimits) -> Result<usize, Error> {
-    limits
-        .max_symbols
-        .checked_add(limits.max_metadata_forms)
-        .and_then(|value| value.checked_add(limits.max_subsymbols))
-        .and_then(|value| value.checked_add(limits.max_pins))
-        .ok_or_else(|| limit_error("Symbol library selected-form limit overflow"))
-}
-
-fn associate_children(
-    spans: &[FormSpan],
-    symbols: &mut [SymbolIndex],
-    limits: SymbolLibraryLimits,
-) -> Result<(), Error> {
+fn associate_children(spans: &[FormSpan], symbols: &mut [SymbolIndex]) -> Result<(), Error> {
     let mut current = 0usize;
     let mut metadata_count = 0usize;
     let mut subsymbol_count = 0usize;
@@ -288,14 +228,6 @@ fn associate_children(
             &mut subsymbol_count,
             &mut pin_count,
         );
-    }
-    if metadata_count > limits.max_metadata_forms
-        || subsymbol_count > limits.max_subsymbols
-        || pin_count > limits.max_pins
-    {
-        return Err(limit_error(
-            "Symbol library typed read exceeds configured limits",
-        ));
     }
     Ok(())
 }
@@ -545,21 +477,5 @@ fn source_error(message: &'static str, position: Position) -> Error {
         ErrorKind::UnexpectedToken,
         message,
         position,
-    )
-}
-
-fn limit_error(message: &'static str) -> Error {
-    Error::at(
-        ErrorPhase::Tree,
-        ErrorKind::ResourceLimit,
-        message,
-        Position::START,
-    )
-}
-
-fn build_limit_error() -> Error {
-    Error::build(
-        ErrorKind::ResourceLimit,
-        "Symbol library output exceeds max_output_bytes",
     )
 }

@@ -3,10 +3,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from corpus_output_paths import (
-    TEST_GENERATED_CORPUS_ROOT as TEST_GENERATED_CORPUS_ROOT,
-    resolve_test_corpus_output_path as resolve_test_corpus_output_path,
-)
+import corpus_output_paths as _corpus_output_paths
+from _native_test_profile import source_free_native_enabled
+
+TEST_GENERATED_CORPUS_ROOT = _corpus_output_paths.TEST_GENERATED_CORPUS_ROOT
+resolve_test_corpus_output_path = _corpus_output_paths.resolve_test_corpus_output_path
 
 TESTS_DIR = Path(__file__).resolve().parent
 KICAD_PACKAGE_ROOT = TESTS_DIR.parent
@@ -17,13 +18,21 @@ SOURCE_ROOT = KICAD_PACKAGE_ROOT / "src" / "py"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from kicad_monkey.testing import corpus as _corpus  # noqa: E402
+from kicad_monkey.testing import corpus as _corpus
+
+# WN_TEST_CORPUS root (the folder holding kicad/), resolved at import for
+# ordinary runs; the source-free native profile never resolves it.
+TEST_CORPUS_ROOT: Path
+if not source_free_native_enabled():
+    TEST_CORPUS_ROOT = _corpus.get_test_corpus_root()
 
 
-TEST_CORPUS_ARCHIVE = _corpus.DEFAULT_CORPUS_ARCHIVE
-TEST_CORPUS_DIR = _corpus.DEFAULT_CORPUS_AUTHORING_ROOT
-TEST_CORPUS_UNPACKED_DIR = _corpus.DEFAULT_CORPUS_CACHE_ROOT
-TEST_CORPUS_ROOT = _corpus.get_test_corpus_root()
+def __getattr__(name: str) -> Path:
+    if name == "TEST_CORPUS_ROOT" and source_free_native_enabled():
+        raise RuntimeError("source-free native Rack tests cannot request a corpus root")
+    raise AttributeError(name)
+
+
 def ensure_import_paths() -> None:
     paths = [TESTS_DIR, KICAD_PACKAGE_ROOT / "src" / "py"]
     for path in paths:

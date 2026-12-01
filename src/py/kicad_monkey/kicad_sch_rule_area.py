@@ -23,9 +23,9 @@ are always written via ``KICAD_FORMAT::FormatBool`` (explicit yes/no);
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, List, Optional
 
-from .kicad_base import find_element
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
 
 # Shape-type tokens dispatched by saveShape (sch_io_kicad_sexpr.cpp:1332).
 _SHAPE_TOKENS = ('polyline', 'rectangle', 'circle', 'arc', 'bezier')
@@ -40,23 +40,19 @@ class SchRuleArea:
     in_bom: bool = True
     on_board: bool = True
     dnp: bool = False
-    # Inner shape stored as a parsed dataclass when we recognise the
-    # token (polyline / rectangle), or as the raw sexp list for shape
-    # types we don't have dedicated parsers for. Either form must
-    # expose ``to_sexp()`` returning a list. For the raw fallback we
-    # store the list directly.
     shape: Optional[object] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchRuleArea':
         from .kicad_sch_shapes import SchPolyline, SchRectangle
 
+        reader = SexpReader(sexp, start_index=1)
+
         def _bool(name: str, default: bool) -> bool:
-            elem = find_element(sexp, name)
-            if elem and len(elem) > 1:
-                return elem[1] == 'yes'
-            return default
+            present, val, _ = reader.take_flag(name)
+            return bool(val) if present else default
 
         locked = _bool('locked', False)
         exclude_from_sim = _bool('exclude_from_sim', False)
@@ -65,20 +61,15 @@ class SchRuleArea:
         dnp = _bool('dnp', False)
 
         shape: Optional[object] = None
-        for item in sexp[1:]:
-            if not isinstance(item, list) or not item:
-                continue
-            tag = item[0]
-            if tag == 'polyline':
-                shape = SchPolyline.from_sexp(item)
-                break
-            if tag == 'rectangle':
-                shape = SchRectangle.from_sexp(item)
-                break
-            if tag in _SHAPE_TOKENS:
-                # Round-trip raw for shapes we don't have a dedicated
-                # parser for yet (arc / circle / bezier).
-                shape = item
+        for tag in _SHAPE_TOKENS:
+            elem = reader.take(tag)
+            if elem is not None:
+                if tag == 'polyline':
+                    shape = SchPolyline.from_sexp(elem)
+                elif tag == 'rectangle':
+                    shape = SchRectangle.from_sexp(elem)
+                else:
+                    shape = elem
                 break
 
         return cls(
@@ -88,6 +79,7 @@ class SchRuleArea:
             on_board=on_board,
             dnp=dnp,
             shape=shape,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -95,7 +87,6 @@ class SchRuleArea:
         result: list = ['rule_area']
         if self.locked:
             result.append(['locked', 'yes'])
-        # KiCad always emits these four via FormatBool.
         result.append(['exclude_from_sim', 'yes' if self.exclude_from_sim else 'no'])
         result.append(['in_bom', 'yes' if self.in_bom else 'no'])
         result.append(['on_board', 'yes' if self.on_board else 'no'])
@@ -107,6 +98,7 @@ class SchRuleArea:
                 to_sexp = getattr(self.shape, "to_sexp", None)
                 if callable(to_sexp):
                     result.append(to_sexp())
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 

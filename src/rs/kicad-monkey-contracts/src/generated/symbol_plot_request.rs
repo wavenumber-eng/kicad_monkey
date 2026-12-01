@@ -24,7 +24,7 @@ pub mod error {
         }
     }
 }
-///Resource-bounded library-symbol plot operation. Source bytes are out of band.
+///Library-symbol plot operation. Source bytes are out of band.
 ///
 /// <details><summary>JSON schema</summary>
 ///
@@ -32,16 +32,9 @@ pub mod error {
 ///{
 ///  "$id": "urn:wavenumber:schema:kicad_monkey.symbol_plot.request:a0",
 ///  "title": "Symbol plot request a0",
-///  "description": "Resource-bounded library-symbol plot operation. Source bytes are out of band.",
+///  "description": "Library-symbol plot operation. Source bytes are out of band.",
 ///  "type": "object",
 ///  "required": [
-///    "max_depth",
-///    "max_operations",
-///    "max_output_bytes",
-///    "max_points",
-///    "max_source_bytes",
-///    "max_subsymbols",
-///    "max_symbols",
 ///    "style",
 ///    "symbol_name",
 ///    "type",
@@ -50,45 +43,6 @@ pub mod error {
 ///  "properties": {
 ///    "document_id": {
 ///      "type": "string"
-///    },
-///    "max_depth": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_operations": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_output_bytes": {
-///      "type": "string"
-///    },
-///    "max_points": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_source_bytes": {
-///      "type": "string"
-///    },
-///    "max_subsymbols": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_symbols": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_text_bytes": {
-///      "type": "string"
-///    },
-///    "max_text_carriers": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
 ///    },
 ///    "source_path": {
 ///      "type": "string"
@@ -135,25 +89,6 @@ pub struct SymbolPlotRequestA0 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub document_id: ::std::option::Option<::std::string::String>,
-    pub max_depth: u32,
-    pub max_operations: u32,
-    pub max_output_bytes: ::std::string::String,
-    pub max_points: u32,
-    pub max_source_bytes: ::std::string::String,
-    pub max_subsymbols: u32,
-    pub max_symbols: u32,
-    #[serde(
-        default,
-        deserialize_with = "crate::deserialize_present_nonnull",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub max_text_bytes: ::std::option::Option<::std::string::String>,
-    #[serde(
-        default,
-        deserialize_with = "crate::deserialize_present_nonnull",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub max_text_carriers: ::std::option::Option<u32>,
     #[serde(
         default,
         deserialize_with = "crate::deserialize_present_nonnull",

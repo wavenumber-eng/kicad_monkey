@@ -7,17 +7,16 @@ One class per file.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, TYPE_CHECKING
+from typing import Any, List, Optional, TYPE_CHECKING
 
 from .kicad_sexpr import QuotedString
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
     from .kicad_pcb_polygon_ops import PolygonSet
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
-    find_element,
-    get_value,
     unquote_string,
 )
 from .kicad_primitives import Stroke
@@ -35,13 +34,23 @@ class FpArc:
     layer: str = FRONT_SILKSCREEN_LAYER
     stroke: Stroke = field(default_factory=Stroke)
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'FpArc':
-        start = find_element(sexp, 'start')
-        mid = find_element(sexp, 'mid')
-        end = find_element(sexp, 'end')
+        reader = SexpReader(sexp)
+        start = reader.take_last('start')
+        mid = reader.take_last('mid')
+        end = reader.take_last('end')
+        stroke_elem = reader.take_last('stroke')
+        if stroke_elem is not None:
+            stroke = Stroke.from_sexp(['fp_arc', stroke_elem])
+        else:
+            legacy_w = reader.take_value('width')
+            stroke = Stroke(width=float(legacy_w)) if legacy_w is not None else Stroke()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             start_x=float(start[1]) if start else 0.0,
@@ -50,9 +59,11 @@ class FpArc:
             mid_y=float(mid[2]) if mid else 0.0,
             end_x=float(end[1]) if end else 0.0,
             end_y=float(end[2]) if end else 0.0,
-            layer=unquote_string(get_value(sexp, 'layer', FRONT_SILKSCREEN_LAYER)),
-            stroke=Stroke.from_sexp(sexp),
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            layer=unquote_string(reader.take_value('layer', FRONT_SILKSCREEN_LAYER)),
+            stroke=stroke,
+            uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -157,8 +168,9 @@ class FpArc:
                   ['end', self.end_x, self.end_y],
                   self.stroke.to_sexp(),
                   ['layer', QuotedString(self.layer)]]
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         return result
 
     def _to_poly(self, error: float = 0.005) -> 'PolygonSet':

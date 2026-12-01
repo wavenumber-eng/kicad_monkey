@@ -1,9 +1,11 @@
 """L3 oracle parity — project-rooted (Phase G Slice N-10).
 
-For every ``.kicad_pro`` under the resolved ``$KM_CORPUS`` projects tree,
-load via :class:`KiCadDesign` and structurally compare our compiled
-netlist against ``kicad-cli sch export netlist --format kicadsexpr``
-on the project's top schematic.
+For every ``kicad/real_world`` case, and every other real-world project the
+corpus manifest lists, load via :class:`KiCadDesign` and structurally compare
+our compiled netlist against kicad-cli's. A ``real_world`` case carries its
+kicad-cli netlist reference (``references.netlist``); the other projects run
+``kicad-cli sch export netlist --format kicadsexpr`` live on a staged copy of
+the project's top schematic.
 
 KiCad designs always have a project file; per project direction
 (2026-05-11) the L3 oracle harness only validates full projects,
@@ -21,23 +23,24 @@ terminal set. Cases that exercise compiler gaps already documented in
 Gated by:
 * a kicad-cli binary resolvable via ``$KICAD_CLI``,
   ``$KICAD_CLI_CACHE_ROOT``, or installed KiCad.
-* the resolved ``KM_CORPUS`` archive containing project fixtures.
+* the ``WN_TEST_CORPUS`` corpus containing project fixtures.
 
-Run cost: one ``kicad-cli`` invocation per project (cached on disk
-between sessions under this stratum's ignored ``output/`` tree).
+Run cost: one ``kicad-cli`` invocation per project without a stored
+reference (cached on disk between sessions under this stratum's ignored
+``output/`` tree).
 """
 
 from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from _suite_paths import TEST_CORPUS_ROOT
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
+from kicad_monkey.testing.corpus import real_world_cases
 from kicad_monkey import (
     KiCadDesign,
     find_all_elements,
@@ -46,6 +49,8 @@ from kicad_monkey import (
     parse_sexp,
 )
 
+pytestmark = pytest.mark.release
+
 
 # ---------------------------------------------------------------------------
 # Corpus + CLI resolution
@@ -53,9 +58,7 @@ from kicad_monkey import (
 
 
 def _resolve_corpus() -> Path | None:
-    return (
-        TEST_CORPUS_ROOT if (TEST_CORPUS_ROOT / "kicad" / "projects").is_dir() else None
-    )
+    return TEST_CORPUS_ROOT if (TEST_CORPUS_ROOT / "kicad").is_dir() else None
 
 
 def _resolve_cli() -> Path | None:
@@ -65,7 +68,6 @@ def _resolve_cli() -> Path | None:
 
 _CORPUS = _resolve_corpus()
 _CLI = _resolve_cli()
-_PROJECTS_DIR = (_CORPUS / "kicad" / "projects") if _CORPUS is not None else None
 _REF_OUTPUT_DIR = Path(__file__).parent / "output" / "netlist_kicad_cli_oracle"
 _STAGE_SKIP_NAMES = {".git", ".history", "_stage", "output", "reference_output"}
 
@@ -77,6 +79,7 @@ def _find_top_schematic(pro: Path) -> Path | None:
 
 
 def _manifest_real_world_projects() -> list[Path]:
+    """Real-world projects outside ``kicad/real_world``, which run kicad-cli live."""
     try:
         from kicad_monkey.testing.corpus import (
             iter_kicad_corpus_cases,
@@ -90,6 +93,8 @@ def _manifest_real_world_projects() -> list[Path]:
             status="active",
             required=False,
         ):
+            if str(case.get("id", "")).startswith("real_world/"):
+                continue
             pro = resolve_kicad_manifest_path(case, "project_file")
             if (
                 pro is not None
@@ -102,18 +107,16 @@ def _manifest_real_world_projects() -> list[Path]:
         return []
 
 
-# Each parametrised case is the project file. Skip projects that lack a
-# stem-matching ``.kicad_sch`` (KiCad allows project-without-schematic
-# but our oracle has nothing to render).
-CASES: list[Path] = _manifest_real_world_projects() or (
-    sorted(
-        p
-        for p in _PROJECTS_DIR.rglob("*.kicad_pro")
-        if _find_top_schematic(p) is not None
-    )
-    if _PROJECTS_DIR
-    else []
-)
+# Each parametrised case is the project file and, for a real_world case, its
+# kicad-cli netlist reference. Skip projects that lack a stem-matching
+# ``.kicad_sch`` (KiCad allows project-without-schematic but our oracle has
+# nothing to render).
+REFERENCES: dict[Path, Path] = {
+    case.project: case.netlist
+    for case in real_world_cases()
+    if case.netlist is not None and _find_top_schematic(case.project) is not None
+}
+CASES: list[Path] = [*REFERENCES, *_manifest_real_world_projects()]
 
 
 # Drift entries — see L3_010 for triage rules. Keyed by project stem
@@ -122,9 +125,8 @@ CASES: list[Path] = _manifest_real_world_projects() or (
 KNOWN_GAPS: dict[str, str] = {
     "JumperlessV5r7": "one-pin unconnected net naming parity remains",
     "nRF9151_Feather": "one-pin unconnected net naming parity remains",
-    "11-10084__speedy_processing_module__B": (
-        "one-pin unconnected net naming parity remains"
-    ),
+    "11-10117__speedy_module_tester__A": "one-pin unconnected net naming parity remains",
+    "11-10084__speedy_processing_module__C": "one-pin unconnected net naming parity remains",
 }
 
 
@@ -136,7 +138,12 @@ KNOWN_COMPONENT_METADATA_GAPS: dict[str, str] = {
     "icepi-zero": "unit pin tie-order parity remains",
     "JumperlessV5r7": "multi-unit tstamp order parity remains",
     "nRF9151_Feather": "unit pin tie-order and one metadata field parity remain",
-    "11-10084__speedy_processing_module__B": "unit pin tie-order parity remains",
+    "11-10110__4ch_backplane__A": "multi-unit tstamp order parity remains (U17)",
+    "fum": "multi-unit tstamp order parity remains (U15)",
+    "11-10084__speedy_processing_module__C": (
+        "multi-unit tstamp order (U28 sheet) and unit pin tie-order parity remain"
+    ),
+    "11-10080__yoshi-mainboard__A": "multi-unit tstamp order parity remains (U1)",
 }
 
 
@@ -192,7 +199,7 @@ def _emit_golden(pro: Path, *, cli: Path, dest_dir: Path) -> Path:
             shutil.copy2(child, stage / child.name)
 
     staged_sch = stage / sch.name
-    proc = subprocess.run(
+    proc = run_kicad_cli(
         [
             str(cli),
             "sch",
@@ -213,6 +220,18 @@ def _emit_golden(pro: Path, *, cli: Path, dest_dir: Path) -> Path:
             f"kicad-cli netlist export failed for {pro.name}: {msg.strip()}"
         )
     return out_path
+
+
+def _golden_text(pro: Path) -> str:
+    """kicad-cli's netlist: the case's stored reference, or a live export."""
+    reference = REFERENCES.get(pro)
+    if reference is not None:
+        return reference.read_text(encoding="utf-8")
+    if _CLI is None:
+        pytest.skip("kicad-cli not resolvable; set $KICAD_CLI or stage one")
+    return _emit_golden(pro, cli=_CLI, dest_dir=_REF_OUTPUT_DIR).read_text(
+        encoding="utf-8"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -403,10 +422,7 @@ def _load_export(text: str):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(_CORPUS is None, reason="KM_CORPUS kicad/projects not present")
-@pytest.mark.skipif(
-    _CLI is None, reason="kicad-cli not resolvable; set $KICAD_CLI or stage one"
-)
+@pytest.mark.skipif(_CORPUS is None, reason="WN_TEST_CORPUS kicad root not present")
 @pytest.mark.parametrize("pro", CASES, ids=lambda p: p.stem)
 def test_netlist_matches_kicad_cli_oracle(pro: Path, request):
     stem = pro.stem
@@ -415,9 +431,7 @@ def test_netlist_matches_kicad_cli_oracle(pro: Path, request):
             pytest.mark.xfail(reason=KNOWN_GAPS[stem], strict=False)
         )
 
-    assert _CLI is not None
-    golden_path = _emit_golden(pro, cli=_CLI, dest_dir=_REF_OUTPUT_DIR)
-    golden_text = golden_path.read_text(encoding="utf-8")
+    golden_text = _golden_text(pro)
 
     design = KiCadDesign.from_project_file(pro)
     ours_text = design.to_kicad_netlist_sexpr(date="")
@@ -467,10 +481,7 @@ def test_netlist_matches_kicad_cli_oracle(pro: Path, request):
         )
 
 
-@pytest.mark.skipif(_CORPUS is None, reason="KM_CORPUS kicad/projects not present")
-@pytest.mark.skipif(
-    _CLI is None, reason="kicad-cli not resolvable; set $KICAD_CLI or stage one"
-)
+@pytest.mark.skipif(_CORPUS is None, reason="WN_TEST_CORPUS kicad root not present")
 @pytest.mark.parametrize("pro", CASES, ids=lambda p: p.stem)
 def test_component_metadata_matches_kicad_cli_oracle(pro: Path, request):
     stem = pro.stem
@@ -482,9 +493,7 @@ def test_component_metadata_matches_kicad_cli_oracle(pro: Path, request):
             )
         )
 
-    assert _CLI is not None
-    golden_path = _emit_golden(pro, cli=_CLI, dest_dir=_REF_OUTPUT_DIR)
-    golden_text = golden_path.read_text(encoding="utf-8")
+    golden_text = _golden_text(pro)
 
     design = KiCadDesign.from_project_file(pro)
     ours = _load_export(design.to_kicad_netlist_sexpr(date=""))

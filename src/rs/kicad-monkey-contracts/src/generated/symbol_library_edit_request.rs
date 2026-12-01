@@ -108,13 +108,6 @@ impl ::std::convert::TryFrom<::std::string::String> for SymbolBooleanField {
 ///  "type": "object",
 ///  "required": [
 ///    "field",
-///    "max_depth",
-///    "max_metadata_forms",
-///    "max_output_bytes",
-///    "max_pins",
-///    "max_source_bytes",
-///    "max_subsymbols",
-///    "max_symbols",
 ///    "symbol_name",
 ///    "type",
 ///    "value",
@@ -123,37 +116,6 @@ impl ::std::convert::TryFrom<::std::string::String> for SymbolBooleanField {
 ///  "properties": {
 ///    "field": {
 ///      "$ref": "#/$defs/SymbolBooleanField"
-///    },
-///    "max_depth": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_metadata_forms": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_output_bytes": {
-///      "type": "string"
-///    },
-///    "max_pins": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_source_bytes": {
-///      "type": "string"
-///    },
-///    "max_subsymbols": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_symbols": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
 ///    },
 ///    "symbol_name": {
 ///      "type": "string"
@@ -178,13 +140,6 @@ impl ::std::convert::TryFrom<::std::string::String> for SymbolBooleanField {
 #[serde(deny_unknown_fields)]
 pub struct SymbolLibraryEditRequestA0 {
     pub field: SymbolBooleanField,
-    pub max_depth: u32,
-    pub max_metadata_forms: u32,
-    pub max_output_bytes: ::std::string::String,
-    pub max_pins: u32,
-    pub max_source_bytes: ::std::string::String,
-    pub max_subsymbols: u32,
-    pub max_symbols: u32,
     pub symbol_name: ::std::string::String,
     #[serde(rename = "type")]
     pub type_: ::std::string::String,

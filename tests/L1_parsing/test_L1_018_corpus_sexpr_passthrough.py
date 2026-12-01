@@ -24,6 +24,8 @@ from kicad_monkey.testing.corpus import (
     iter_kicad_sexpr_files,
 )
 
+pytestmark = pytest.mark.release
+
 
 # Failures are aggregated and surfaced in one shot so the report points at
 # every offending file/phase, not just the first ``pytest -x`` casualty.

@@ -1,24 +1,27 @@
 use super::image_decode;
 use super::{
-    DEFAULT_KICAD_VERSION_TEXT, Paper, PlotBudget, SchematicPlotContext, SchematicPlotLimits,
-    SchematicPlotOperation, SchematicTitleBlock, color_hex, limit_error, model_error,
+    DEFAULT_KICAD_VERSION_TEXT, Paper, SchematicPlotContext, SchematicPlotOperation,
+    SchematicTitleBlock, color_hex, model_error,
 };
 use crate::plotter_ir::mm_to_nm;
 use crate::plotter_types::{
     PlotterFill, PlotterImage, PlotterOperation, PlotterPoly, PlotterRect, PlotterText,
     PlotterTextHAlign, PlotterTextVAlign,
 };
-use crate::sexpr::{Error, ErrorKind, ErrorPhase, Limits, Position, parse_with_limits};
+use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, parse};
 use crate::worksheet::{
-    WorksheetBitmap, WorksheetCorner, WorksheetItem, WorksheetLimits, WorksheetPoint,
-    WorksheetRepeat, WorksheetSetup, WorksheetText, WorksheetView,
+    WorksheetBitmap, WorksheetCorner, WorksheetItem, WorksheetPoint, WorksheetRepeat,
+    WorksheetSetup, WorksheetText, WorksheetView,
 };
 use std::collections::BTreeMap;
 
 const DRAWING_SHEET_COLOR: &str = "#840000FF";
 const BACKGROUND_COLOR: &str = "#F5F4EFFF";
 const DRAWING_SHEET_MIN_WIDTH_NM: i64 = 152_400;
-const MAX_EXPANSION_DEPTH: usize = 10;
+/// KiCad resolves nested text variables at most this many times: its
+/// default `m_ResolveTextRecursionDepth` (common/advanced_config.cpp:326,
+/// used by common/common.cpp:338-345).
+const MAX_EXPANSION_DEPTH: usize = 6;
 
 #[derive(Clone, Copy)]
 struct WorksheetPage {
@@ -32,44 +35,7 @@ struct WorksheetTextContext<'a> {
     title: Option<&'a SchematicTitleBlock>,
     plot: &'a SchematicPlotContext,
     page: WorksheetPage,
-    limits: SchematicPlotLimits,
 }
-
-const DEFAULT_WORKSHEET: &str = concat!(
-    "(kicad_wks (version 20210606) (generator pl_editor)\n",
-    "(setup (textsize 1.5 1.5)(linewidth 0.15)(textlinewidth 0.15)\n",
-    "(left_margin 10)(right_margin 10)(top_margin 10)(bottom_margin 10))\n",
-    "(rect (name \"\") (start 110 34) (end 2 2) (comment \"rect around the title block\"))\n",
-    "(rect (name \"\") (start 0 0 ltcorner) (end 0 0) (repeat 2) (incrx 2) (incry 2))\n",
-    "(line (name \"\") (start 50 2 ltcorner) (end 50 0 ltcorner) (repeat 30) (incrx 50))\n",
-    "(tbtext \"1\" (name \"\") (pos 25 1 ltcorner) (font (size 1.3 1.3)) (repeat 100) (incrx 50))\n",
-    "(line (name \"\") (start 50 2 lbcorner) (end 50 0 lbcorner) (repeat 30) (incrx 50))\n",
-    "(tbtext \"1\" (name \"\") (pos 25 1 lbcorner) (font (size 1.3 1.3)) (repeat 100) (incrx 50))\n",
-    "(line (name \"\") (start 0 50 ltcorner) (end 2 50 ltcorner) (repeat 30) (incry 50))\n",
-    "(tbtext \"A\" (name \"\") (pos 1 25 ltcorner) (font (size 1.3 1.3)) (justify center) (repeat 100) (incry 50))\n",
-    "(line (name \"\") (start 0 50 rtcorner) (end 2 50 rtcorner) (repeat 30) (incry 50))\n",
-    "(tbtext \"A\" (name \"\") (pos 1 25 rtcorner) (font (size 1.3 1.3)) (justify center) (repeat 100) (incry 50))\n",
-    "(tbtext \"Date: ${ISSUE_DATE}\" (name \"\") (pos 87 6.9))\n",
-    "(line (name \"\") (start 110 5.5) (end 2 5.5))\n",
-    "(tbtext \"${KICAD_VERSION}\" (name \"\") (pos 109 4.1) (comment \"Kicad version\"))\n",
-    "(line (name \"\") (start 110 8.5) (end 2 8.5))\n",
-    "(tbtext \"Rev: ${REVISION}\" (name \"\") (pos 24 6.9) (font bold))\n",
-    "(tbtext \"Size: ${PAPER}\" (name \"\") (pos 109 6.9) (comment \"Paper format name\"))\n",
-    "(tbtext \"Id: ${#}/${##}\" (name \"\") (pos 24 4.1) (comment \"Sheet id\"))\n",
-    "(line (name \"\") (start 110 12.5) (end 2 12.5))\n",
-    "(tbtext \"Title: ${TITLE}\" (name \"\") (pos 109 10.7) (font (size 2 2) bold italic))\n",
-    "(tbtext \"File: ${FILENAME}\" (name \"\") (pos 109 14.3))\n",
-    "(line (name \"\") (start 110 18.5) (end 2 18.5))\n",
-    "(tbtext \"Sheet: ${SHEETPATH}\" (name \"\") (pos 109 17))\n",
-    "(tbtext \"${COMPANY}\" (name \"\") (pos 109 20) (font bold) (comment \"Company name\"))\n",
-    "(tbtext \"${COMMENT1}\" (name \"\") (pos 109 23) (comment \"Comment 0\"))\n",
-    "(tbtext \"${COMMENT2}\" (name \"\") (pos 109 26) (comment \"Comment 1\"))\n",
-    "(tbtext \"${COMMENT3}\" (name \"\") (pos 109 29) (comment \"Comment 2\"))\n",
-    "(tbtext \"${COMMENT4}\" (name \"\") (pos 109 32) (comment \"Comment 3\"))\n",
-    "(line (name \"\") (start 90 8.5) (end 90 5.5))\n",
-    "(line (name \"\") (start 26 8.5) (end 26 2))\n",
-    ")\n",
-);
 
 pub(super) fn drawing_sheet_operations(
     paper: &Paper,
@@ -77,41 +43,14 @@ pub(super) fn drawing_sheet_operations(
     width_nm: i64,
     height_nm: i64,
     context: &SchematicPlotContext,
-    limits: SchematicPlotLimits,
-    budget: &mut PlotBudget,
 ) -> Result<Vec<SchematicPlotOperation>, Error> {
-    let worksheet = worksheet_text(context, limits)?;
-    // WorksheetView decodes items lazily. This aggregate preflight makes the
-    // public parse-node limit cover the entire explicit/default sidecar.
-    parse_with_limits(
-        worksheet,
-        Limits {
-            max_source_bytes: limits.max_worksheet_bytes,
-            max_depth: limits.max_depth,
-            max_nodes: limits.max_parse_nodes,
-            max_decoded_string_bytes: limits.max_worksheet_bytes,
-        },
-    )?;
-    let worksheet_limits = WorksheetLimits {
-        max_source_bytes: limits.max_worksheet_bytes,
-        max_output_bytes: limits.max_worksheet_bytes,
-        max_depth: limits.max_depth,
-        max_top_level_forms: limits.max_worksheet_items.saturating_add(16),
-        max_items: limits.max_worksheet_items,
-        max_nodes_per_item: limits.max_parse_nodes,
-        max_decoded_string_bytes: limits
-            .max_text_bytes
-            .max(limits.max_worksheet_bitmap_encoded_bytes),
-        max_point_sets_per_polygon: limits.max_worksheet_point_sets,
-        max_points_per_polygon: limits.max_worksheet_points,
-        max_justify_tokens: 16,
-        max_bitmap_data_parts: limits.max_worksheet_bitmap_data_parts,
-        max_bitmap_data_bytes: limits.max_worksheet_bitmap_encoded_bytes,
-    };
-    let view = WorksheetView::parse(worksheet, worksheet_limits)?;
+    let worksheet = worksheet_text(context)?;
+    // The drawing sheet must be one well-formed S-expression before its
+    // items are decoded lazily.
+    parse(worksheet)?;
+    let view = WorksheetView::parse(worksheet)?;
     let setup = view.setup()?;
     let mut operations = Vec::new();
-    budget.charge(0, 1, 0)?;
     operations.push(
         PlotterOperation::Rect(PlotterRect {
             x1: 0,
@@ -140,10 +79,8 @@ pub(super) fn drawing_sheet_operations(
             title: title_block,
             plot: context,
             page,
-            limits,
         },
         &mut operations,
-        budget,
     )?;
     Ok(operations)
 }
@@ -152,48 +89,10 @@ fn append_worksheet_items(
     view: &WorksheetView<'_>,
     context: WorksheetTextContext<'_>,
     operations: &mut Vec<SchematicPlotOperation>,
-    budget: &mut PlotBudget,
 ) -> Result<(), Error> {
-    let mut repeat_total = 0usize;
-    let mut image_budget = ImageBudget::default();
-    let mut worksheet_point_sets = 0usize;
-    let mut worksheet_points = 0usize;
-    let mut worksheet_data_parts = 0usize;
     for item in view.items() {
         let item = item?;
-        match &item {
-            WorksheetItem::Polygon(value) => {
-                worksheet_point_sets = checked(
-                    worksheet_point_sets,
-                    value.point_sets.len(),
-                    context.limits.max_worksheet_point_sets,
-                )?;
-                let points = value
-                    .point_sets
-                    .iter()
-                    .try_fold(0usize, |total, values| total.checked_add(values.len()))
-                    .ok_or_else(limit_error)?;
-                worksheet_points = checked(
-                    worksheet_points,
-                    points,
-                    context.limits.max_worksheet_points,
-                )?;
-            }
-            WorksheetItem::Bitmap(value) => {
-                worksheet_data_parts = checked(
-                    worksheet_data_parts,
-                    value.data_parts.len(),
-                    context.limits.max_worksheet_bitmap_data_parts,
-                )?;
-            }
-            _ => {}
-        }
-        let (option, repeat) = item_option_repeat(&item);
-        let count = repeat_count(repeat);
-        repeat_total = repeat_total.checked_add(count).ok_or_else(limit_error)?;
-        if repeat_total > context.limits.max_worksheet_repeats {
-            return Err(limit_error());
-        }
+        let (option, _) = item_option_repeat(&item);
         if (option == "page1only" && context.plot.sheet_index != 1)
             || (option == "notonpage1" && context.plot.sheet_index == 1)
         {
@@ -207,7 +106,6 @@ fn append_worksheet_items(
                 item.line_width.unwrap_or(context.page.setup.line_width),
                 item.repeat,
                 context.page,
-                budget,
             )?,
             WorksheetItem::Rect(item) => rect_operations(
                 operations,
@@ -216,33 +114,19 @@ fn append_worksheet_items(
                 item.line_width.unwrap_or(context.page.setup.line_width),
                 item.repeat,
                 context.page,
-                budget,
             )?,
-            WorksheetItem::Text(item) => text_operations(operations, &item, &context, budget)?,
-            WorksheetItem::Bitmap(item) => bitmap_operations(
-                operations,
-                &item,
-                context.page,
-                budget,
-                context.limits,
-                &mut image_budget,
-            )?,
+            WorksheetItem::Text(item) => text_operations(operations, &item, &context)?,
+            WorksheetItem::Bitmap(item) => bitmap_operations(operations, &item, context.page)?,
             WorksheetItem::Polygon(_) => {}
         }
     }
     Ok(())
 }
 
-fn worksheet_text(
-    context: &SchematicPlotContext,
-    limits: SchematicPlotLimits,
-) -> Result<&str, Error> {
+fn worksheet_text(context: &SchematicPlotContext) -> Result<&str, Error> {
     let Some(bytes) = context.worksheet_source.as_deref() else {
-        return Ok(DEFAULT_WORKSHEET);
+        return Ok(crate::worksheet::DEFAULT_WORKSHEET_SOURCE);
     };
-    if bytes.len() > limits.max_worksheet_bytes {
-        return Err(limit_error());
-    }
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     std::str::from_utf8(bytes).map_err(|_| {
         Error::at(
@@ -275,7 +159,6 @@ fn line_operations(
     width_mm: f64,
     repeat: WorksheetRepeat,
     page: WorksheetPage,
-    budget: &mut PlotBudget,
 ) -> Result<(), Error> {
     for index in 0..repeat_count(repeat) {
         let delta = (
@@ -290,7 +173,6 @@ fn line_operations(
         {
             continue;
         }
-        budget.charge(0, 1, 2)?;
         operations.push(
             PlotterOperation::PlotPoly(PlotterPoly {
                 points: vec![
@@ -317,7 +199,6 @@ fn rect_operations(
     width_mm: f64,
     repeat: WorksheetRepeat,
     page: WorksheetPage,
-    budget: &mut PlotBudget,
 ) -> Result<(), Error> {
     for index in 0..repeat_count(repeat) {
         let delta = (
@@ -332,7 +213,6 @@ fn rect_operations(
         {
             continue;
         }
-        budget.charge(0, 1, 0)?;
         operations.push(
             PlotterOperation::Rect(PlotterRect {
                 x1: mm_to_nm(a.0)?,
@@ -357,7 +237,6 @@ fn text_operations(
     operations: &mut Vec<SchematicPlotOperation>,
     item: &WorksheetText,
     context: &WorksheetTextContext<'_>,
-    budget: &mut PlotBudget,
 ) -> Result<(), Error> {
     let count = repeat_count(item.repeat);
     let increment =
@@ -411,26 +290,17 @@ fn text_operations(
         } else {
             item.text.clone()
         };
-        let mut body = expand_text(
-            &raw,
-            context.paper,
-            context.title,
-            context.plot,
-            context.limits.max_text_bytes,
-        )?;
+        let mut body = expand_text(&raw, context.paper, context.title, context.plot)?;
         if body.ends_with("\r\n") {
             body.truncate(body.len() - 2)
         } else if body.ends_with('\r') || body.ends_with('\n') {
             body.pop();
         }
-        budget.charge_text(body.len())?;
         let font_face = if item.font.face.is_empty() {
             "Arial"
         } else {
             item.font.face.as_str()
         };
-        budget.charge_metadata(font_face.len())?;
-        budget.charge(0, 1, 0)?;
         let color = item
             .font
             .color
@@ -461,21 +331,10 @@ fn text_operations(
     Ok(())
 }
 
-#[derive(Default)]
-struct ImageBudget {
-    encoded: usize,
-    decoded: usize,
-    pixels: usize,
-    work: usize,
-}
-
 fn bitmap_operations(
     operations: &mut Vec<SchematicPlotOperation>,
     item: &WorksheetBitmap,
     page: WorksheetPage,
-    budget: &mut PlotBudget,
-    limits: SchematicPlotLimits,
-    images: &mut ImageBudget,
 ) -> Result<(), Error> {
     if !item.scale.is_finite() || item.scale <= 0.0 {
         return Err(model_error(
@@ -483,50 +342,11 @@ fn bitmap_operations(
         ));
     }
     let encoded = item.data_parts.concat();
-    images.encoded = checked(
-        images.encoded,
-        encoded.len(),
-        limits.max_worksheet_bitmap_encoded_bytes,
-    )?;
-    let decoded = image_decode::decode_base64(
-        &encoded,
-        limits
-            .max_worksheet_bitmap_decoded_bytes
-            .saturating_sub(images.decoded),
-    )?;
-    images.decoded = checked(
-        images.decoded,
-        decoded.len(),
-        limits.max_worksheet_bitmap_decoded_bytes,
-    )?;
-    images.work = checked(
-        images.work,
-        encoded.len().saturating_add(decoded.len()),
-        limits.max_worksheet_bitmap_decode_work,
-    )?;
-    let metadata = image_decode::image_metadata(
-        &decoded,
-        limits
-            .max_worksheet_bitmap_decode_work
-            .saturating_sub(images.work),
-    )?;
+    let decoded = image_decode::decode_base64(&encoded)?;
+    let metadata = image_decode::image_metadata(&decoded)?;
     if metadata.format != image_decode::ImageFormat::Png {
         return Err(model_error("Worksheet bitmap is not PNG"));
     }
-    images.work = checked(
-        images.work,
-        metadata.work,
-        limits.max_worksheet_bitmap_decode_work,
-    )?;
-    if metadata.width as usize > limits.max_worksheet_bitmap_width_px
-        || metadata.height as usize > limits.max_worksheet_bitmap_height_px
-    {
-        return Err(limit_error());
-    }
-    let pixels = (metadata.width as usize)
-        .checked_mul(metadata.height as usize)
-        .ok_or_else(limit_error)?;
-    images.pixels = checked(images.pixels, pixels, limits.max_worksheet_bitmap_pixels)?;
     let width_nm = image_decode::extent_nm(metadata.width, item.scale, metadata.ppi_x)?;
     let height_nm = image_decode::extent_nm(metadata.height, item.scale, metadata.ppi_y)?;
     for index in 0..repeat_count(item.repeat) {
@@ -543,8 +363,6 @@ fn bitmap_operations(
         if index > 0 && !inside(point, page.width_mm, page.height_mm, page.setup) {
             continue;
         }
-        budget.charge_metadata(encoded.len())?;
-        budget.charge(0, 1, 0)?;
         operations.push(SchematicPlotOperation::PlotImage(PlotterImage {
             x: mm_to_nm(point.0)?,
             y: mm_to_nm(point.1)?,
@@ -639,7 +457,6 @@ fn expand_text(
     paper: &Paper,
     title: Option<&SchematicTitleBlock>,
     context: &SchematicPlotContext,
-    maximum: usize,
 ) -> Result<String, Error> {
     let mut builtins: BTreeMap<String, String> = BTreeMap::new();
     let title = title.cloned().unwrap_or_default();
@@ -659,14 +476,10 @@ fn expand_text(
             .to_owned(),
     );
     builtins.insert("SHEETPATH".to_owned(), context.sheet_path.clone());
-    builtins.insert(
-        "SHEETNAME".to_owned(),
-        if context.sheet_path == "/" {
-            String::new()
-        } else {
-            context.sheet_name.clone()
-        },
-    );
+    // The root sheet has a name too: KiCad 10.0.8 fills it from the project's
+    // top-level sheet entry, or "Root" (eeschema/eeschema_helpers.cpp:188-195;
+    // `ProjectView::root_sheet_name`). The caller supplies it.
+    builtins.insert("SHEETNAME".to_owned(), context.sheet_name.clone());
     builtins.insert(
         "KICAD_VERSION".to_owned(),
         DEFAULT_KICAD_VERSION_TEXT.to_owned(),
@@ -688,21 +501,20 @@ fn expand_text(
     }
     let mut out = value.to_owned();
     for _ in 0..MAX_EXPANSION_DEPTH {
-        let next = expand_modern_once(&out, &builtins, context, maximum)?;
+        let next = expand_modern_once(&out, &builtins, context);
         if next == out {
             break;
         }
         out = next;
     }
-    expand_legacy(&out, &builtins, maximum)
+    Ok(expand_legacy(&out, &builtins))
 }
 
 fn expand_modern_once(
     value: &str,
     builtins: &BTreeMap<String, String>,
     context: &SchematicPlotContext,
-    maximum: usize,
-) -> Result<String, Error> {
+) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(start) = rest.find("${") {
@@ -734,23 +546,13 @@ fn expand_modern_once(
             out.push_str("${");
             out.push_str(&tail[..=end]);
         }
-        if out.len() > maximum {
-            return Err(limit_error());
-        }
         rest = &tail[end + 1..];
     }
     out.push_str(rest);
-    if out.len() > maximum {
-        return Err(limit_error());
-    }
-    Ok(out)
+    out
 }
 
-fn expand_legacy(
-    value: &str,
-    builtins: &BTreeMap<String, String>,
-    maximum: usize,
-) -> Result<String, Error> {
+fn expand_legacy(value: &str, builtins: &BTreeMap<String, String>) -> String {
     let mut out = String::new();
     let chars = value.chars().collect::<Vec<_>>();
     let mut index = 0;
@@ -793,16 +595,29 @@ fn expand_legacy(
             out.push('%');
             index += 1;
         }
-        if out.len() > maximum {
-            return Err(limit_error());
-        }
     }
-    Ok(out)
+    out
 }
 
-fn checked(current: usize, additional: usize, maximum: usize) -> Result<usize, Error> {
-    current
-        .checked_add(additional)
-        .filter(|value| *value <= maximum)
-        .ok_or_else(limit_error)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SchematicPlotVariables;
+
+    /// Twin of Python's `test_nested_variables_resolve_six_times_like_kicad`:
+    /// KiCad's `m_ResolveTextRecursionDepth` defaults to 6
+    /// (common/advanced_config.cpp:326; common/common.cpp:338-345).
+    #[test]
+    fn nested_variables_resolve_six_times_like_kicad() {
+        let mut chain = (0..8)
+            .map(|index| (format!("V{index}"), format!("${{V{}}}", index + 1)))
+            .collect::<Vec<_>>();
+        chain.push(("V8".to_owned(), "end".to_owned()));
+        let context = SchematicPlotContext {
+            project_variables: SchematicPlotVariables::from_entries(chain),
+            ..SchematicPlotContext::default()
+        };
+        let expanded = expand_text("${V0}", &Paper::default(), None, &context).unwrap();
+        assert_eq!(expanded, "${V6}");
+    }
 }

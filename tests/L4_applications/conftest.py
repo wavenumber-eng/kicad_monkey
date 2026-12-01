@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 
 from kicad_monkey.testing.corpus import (
-    get_kicad_common_board_case_dir,
     get_kicad_common_footprints_dir,
+    get_kicad_corpus_root,
+    real_world_case,
+    real_world_cases,
 )
 from _suite_paths import KICAD_MODULE_ROOT, KICAD_PACKAGE_ROOT
 
@@ -15,7 +17,10 @@ PROJECT_ROOT = KICAD_PACKAGE_ROOT
 STRATUM_DIR = Path(__file__).parent
 TESTS_DIR = STRATUM_DIR.parent
 
-PROJECT_DIR = get_kicad_common_board_case_dir("speedy")
+# One real project for fixtures that need any real board; the project tests
+# themselves sweep every real_world case through REAL_WORLD_PROJECT_DIRS.
+PROJECT_DIR = real_world_case("speedy_processing_module_C").input_dir
+REAL_WORLD_PROJECT_DIRS = tuple(case.input_dir for case in real_world_cases())
 FOOTPRINTS_DIR = get_kicad_common_footprints_dir()
 
 
@@ -52,19 +57,19 @@ def find_kicad_cli() -> Path | None:
 
 @pytest.fixture
 def test_cases_dir() -> Path:
-    """Return the KiCad shared corpus root for application tests."""
-    return PROJECT_DIR.parent.parent.parent
+    """Return the KiCad corpus root for application tests."""
+    return get_kicad_corpus_root()
 
 
 @pytest.fixture
 def project_dir() -> Path:
-    """Return the shared project directory."""
+    """Return a real project's input directory."""
     return PROJECT_DIR
 
 
 @pytest.fixture
 def speedy_project_dir() -> Path:
-    """Return the shared speedy project directory."""
+    """Return the real_world Speedy processing module's input directory."""
     return PROJECT_DIR
 
 

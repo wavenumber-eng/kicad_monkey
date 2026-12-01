@@ -1,0 +1,66 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "inner_planes_and_keepout_pour",
+  "origin": "authored_synthetic_project",
+  "root_project": "inner_planes_and_keepout_pour.kicad_pro",
+  "purpose": "4-layer inner power plane pour with keepout cutout hole plus top copper pour.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "inner_plane",
+    "zone_pour",
+    "zone_keepout",
+    "thermal_relief"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "In1.Cu",
+    "In2.Cu",
+    "B.Cu",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/inner_planes_and_keepout_pour.kicad_pcb",
+      "sha256": "897b2298423697432f877a6729cb46eb77db7ce0b7c10d3b0e58d9ac9a094eb0"
+    },
+    {
+      "path": "input/inner_planes_and_keepout_pour.kicad_pro",
+      "sha256": "e018402361a6fbfb2bfc42317841c647911079309eeaab9747b8b841ecca40d4"
+    },
+    {
+      "path": "input/inner_planes_and_keepout_pour.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/inner_planes_and_keepout_pour-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/inner_planes_and_keepout_pour kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber inner_planes_and_keepout_pour.kicad_pcb",
+        "sha256": "3cd8be17d0c5b2ec116982b2464b5118c31af2e87453005d1db34d82a5153392"
+      },
+      {
+        "path": "reference_output/inner_planes_and_keepout_pour-In1_Cu.g1",
+        "kind": "pcb_gerber",
+        "layer": "In1.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/inner_planes_and_keepout_pour kicad-cli pcb export gerbers --layers In1.Cu --output pcb_gerber inner_planes_and_keepout_pour.kicad_pcb",
+        "sha256": "b9e3c73f71dc0bec9727b6480614cd5e4d8d25eb66399ceae01a693bda734fd9"
+      },
+      {
+        "path": "reference_output/inner_planes_and_keepout_pour-PTH.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/inner_planes_and_keepout_pour kicad-cli pcb export drill --excellon-separate-th --output pcb_drill inner_planes_and_keepout_pour.kicad_pcb",
+        "sha256": "35895ce9e771a8714b58f29affadc556c2e364c0b8251c91afa2024946753ca5"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

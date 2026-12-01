@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import List, Optional, TYPE_CHECKING
+from typing import Any, List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
+    from .kicad_pad import TeardropParameters
 
 from .kicad_sexpr import QuotedString, SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import (
     ToPolyMixin,
     find_element,
@@ -50,25 +52,38 @@ class Segment(ToPolyMixin):
     net: NetRef = field(default_factory=NetRef)
     uuid: Optional[str] = None
     locked: bool = False
+    _has_empty_net: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Segment':
-        start = find_element(sexp, 'start')
-        end = find_element(sexp, 'end')
-        raw_net = get_value(sexp, 'net', 0)
-        net = NetRef.from_raw_token(raw_net)
+        from .kicad_graphic_source import _graphic_locked
+
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        start = reader.take_last('start')
+        end = reader.take_last('end')
+        raw_net = reader.take_value('net')
+        has_empty_net = raw_net is not None and not isinstance(raw_net, int) and unquote_string(raw_net) == ''
+        net = NetRef.from_raw_token(0 if raw_net is None else raw_net)
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             start_x=float(start[1]) if start else 0.0,
             start_y=float(start[2]) if start else 0.0,
             end_x=float(end[1]) if end else 0.0,
             end_y=float(end[2]) if end else 0.0,
-            width=float(get_value(sexp, 'width', 0.0)),
-            layer=unquote_string(get_value(sexp, 'layer', '')),
+            width=float(reader.take_value('width', 0.0)),
+            layer=unquote_string(reader.take_value('layer', '')),
             net=net,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
-            locked=has_flag(sexp, 'locked'),
+            uuid=uuid,
+            locked=locked,
+            _has_empty_net=has_empty_net,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -81,10 +96,13 @@ class Segment(ToPolyMixin):
         net_elem = self.net.to_inline_net_sexp()
         if net_elem:
             result.append(net_elem)
+        elif self._has_empty_net:
+            result.append(['net', QuotedString('')])
         if self.locked:
-            result.append('locked')
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+            result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         return result
 
     def _to_poly(self, error: float = DEFAULT_ERROR_MM) -> PolygonSet:
@@ -151,27 +169,68 @@ def _format_opt_bool(value: Optional[bool]) -> str:
 
 @dataclass
 class FrontBackOptBool:
-    """Optional front/back bool pair, e.g. (tenting (front yes) (back no))."""
+    """Optional front/back bool pair, e.g. (tenting (front yes) (back no)) or (tenting none)."""
     front: Optional[bool] = None
     back: Optional[bool] = None
+    _bare_form: Optional[Tuple[str, ...]] = field(default=None, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
-    def from_sexp(cls, sexp: Optional[list]) -> Optional['FrontBackOptBool']:
+    def from_sexp(cls, sexp: Optional[list], *, preserve_none: bool = False) -> Optional['FrontBackOptBool']:
         if sexp is None:
             return None
-        front_elem = find_element(sexp, 'front')
-        back_elem = find_element(sexp, 'back')
+        reader = SexpReader(sexp)
+        front_elem = reader.take_last('front')
+        back_elem = reader.take_last('back')
         front = _parse_opt_bool_token(front_elem[1]) if front_elem and len(front_elem) > 1 else None
         back = _parse_opt_bool_token(back_elem[1]) if back_elem and len(back_elem) > 1 else None
-        # Only return an instance if at least one side has a value
-        if front is None and back is None:
+
+        bare_tokens: List[str] = []
+        if front_elem is None and back_elem is None:
+            if reader.take_bare_atom('none'):
+                bare_tokens.append('none')
+            if reader.take_bare_atom('front'):
+                front = True
+                bare_tokens.append('front')
+            if reader.take_bare_atom('back'):
+                back = True
+                bare_tokens.append('back')
+
+        unknown = reader.remaining()
+        # Preserve explicit `(tenting (front none) (back none))` / `(tenting none)` when
+        # requested (e.g. Via/Pad round-trip), while keeping setup tenting callers returning
+        # None for all-none defaults.
+        if front is None and back is None and not preserve_none and not unknown:
             return None
-        return cls(front=front, back=back)
+        return cls(
+            front=front,
+            back=back,
+            _bare_form=tuple(bare_tokens) if bare_tokens else None,
+            _unknown_sexp=unknown,
+        )
 
     def to_sexp(self, tag: str) -> list:
-        return [tag,
-                ['front', _format_opt_bool(self.front)],
-                ['back', _format_opt_bool(self.back)]]
+        if self._bare_form is not None:
+            if self._bare_form == ('none',) and self.front is None and self.back is None:
+                result: SexpList = [tag, 'none']
+                append_unclaimed(result, self._unknown_sexp)
+                return result
+            if self._bare_form != ('none',) and (
+                (self.front is True) == ('front' in self._bare_form)
+                and (self.back is True) == ('back' in self._bare_form)
+                and self.front is not False
+                and self.back is not False
+            ):
+                result = [tag, *self._bare_form]
+                append_unclaimed(result, self._unknown_sexp)
+                return result
+        result = [
+            tag,
+            ['front', _format_opt_bool(self.front)],
+            ['back', _format_opt_bool(self.back)],
+        ]
+        append_unclaimed(result, self._unknown_sexp)
+        return result
 
 
 @dataclass
@@ -199,77 +258,95 @@ class Via(ToPolyMixin):
     remove_unused_layers: Optional[bool] = None
     keep_end_layers: Optional[bool] = None
     start_end_only: Optional[bool] = None
+    locked: bool = False
+    teardrops: Optional["TeardropParameters"] = field(default=None, kw_only=True)
+    _capping_explicit_none: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _filling_explicit_none: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_net: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Via':
-        x, y, _ = get_at(sexp)
-        layers_elem = find_element(sexp, 'layers')
+        from .kicad_graphic_source import _graphic_locked
+        from .kicad_pad import TeardropParameters
+
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        at_elem = reader.take_last('at')
+        x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
+        y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
+        layers_elem = reader.take_last('layers')
         layers = [unquote_string(layer) for layer in layers_elem[1:]] if layers_elem else []
-        raw_net = get_value(sexp, 'net', 0)
-        net = NetRef.from_raw_token(raw_net)
+        raw_net = reader.take_value('net')
+        has_empty_net = raw_net is not None and not isinstance(raw_net, int) and unquote_string(raw_net) == ''
+        net = NetRef.from_raw_token(0 if raw_net is None else raw_net)
 
         # Check for via type (blind, buried, micro)
         via_type = None
-        if has_flag(sexp, 'blind'):
+        if reader.take_bare_atom('blind'):
             via_type = 'blind'
-        elif has_flag(sexp, 'buried'):
+        elif reader.take_bare_atom('buried'):
             via_type = 'buried'
-        elif has_flag(sexp, 'micro'):
+        elif reader.take_bare_atom('micro'):
             via_type = 'micro'
 
         free = False
-        free_elem = find_element(sexp, 'free')
+        free_elem = reader.take_last('free')
         if free_elem and len(free_elem) > 1:
             free = unquote_string(free_elem[1]).lower() == 'yes'
 
-        tenting = FrontBackOptBool.from_sexp(find_element(sexp, 'tenting'))
-        covering = FrontBackOptBool.from_sexp(find_element(sexp, 'covering'))
-        plugging = FrontBackOptBool.from_sexp(find_element(sexp, 'plugging'))
+        tenting_elem = reader.take_last('tenting')
+        tenting = FrontBackOptBool.from_sexp(tenting_elem, preserve_none=True) if tenting_elem is not None else None
+        covering_elem = reader.take_last('covering')
+        covering = FrontBackOptBool.from_sexp(covering_elem, preserve_none=True) if covering_elem is not None else None
+        plugging_elem = reader.take_last('plugging')
+        plugging = FrontBackOptBool.from_sexp(plugging_elem, preserve_none=True) if plugging_elem is not None else None
 
         capping = None
-        capping_elem = find_element(sexp, 'capping')
+        capping_explicit_none = False
+        capping_elem = reader.take_last('capping')
         if capping_elem and len(capping_elem) > 1:
             capping = _parse_opt_bool_token(capping_elem[1])
+            if capping is None and unquote_string(capping_elem[1]).lower() == 'none':
+                capping_explicit_none = True
 
         filling = None
-        filling_elem = find_element(sexp, 'filling')
+        filling_explicit_none = False
+        filling_elem = reader.take_last('filling')
         if filling_elem and len(filling_elem) > 1:
             filling = _parse_opt_bool_token(filling_elem[1])
+            if filling is None and unquote_string(filling_elem[1]).lower() == 'none':
+                filling_explicit_none = True
 
-        backdrill = None
-        parsed_backdrill = DrillProps.from_sexp(find_element(sexp, "backdrill"))
-        if parsed_backdrill:
-            backdrill = parsed_backdrill
+        backdrill = DrillProps.from_sexp(reader.take_last("backdrill")) or None
+        tertiary_drill = DrillProps.from_sexp(reader.take_last("tertiary_drill")) or None
+        front_post_machining = PostMachiningProps.from_sexp(reader.take_last("front_post_machining")) or None
+        back_post_machining = PostMachiningProps.from_sexp(reader.take_last("back_post_machining")) or None
 
-        tertiary_drill = None
-        parsed_tertiary_drill = DrillProps.from_sexp(find_element(sexp, "tertiary_drill"))
-        if parsed_tertiary_drill:
-            tertiary_drill = parsed_tertiary_drill
-
-        front_post_machining = None
-        parsed_front_post_machining = PostMachiningProps.from_sexp(
-            find_element(sexp, "front_post_machining")
+        zone_layer_connections_elem = reader.take_last("zone_layer_connections")
+        zone_layer_connections = (
+            ZoneLayerConnections.from_sexp(zone_layer_connections_elem)
+            if zone_layer_connections_elem is not None
+            else None
         )
-        if parsed_front_post_machining:
-            front_post_machining = parsed_front_post_machining
 
-        back_post_machining = None
-        parsed_back_post_machining = PostMachiningProps.from_sexp(
-            find_element(sexp, "back_post_machining")
-        )
-        if parsed_back_post_machining:
-            back_post_machining = parsed_back_post_machining
+        teardrops = TeardropParameters.from_sexp(reader.take_last("teardrops"))
 
-        zone_layer_connections = None
-        zone_layer_connections_elem = find_element(sexp, "zone_layer_connections")
-        if zone_layer_connections_elem is not None:
-            zone_layer_connections = ZoneLayerConnections.from_sexp(zone_layer_connections_elem)
+        remove_unused_layers = parse_maybe_absent_bool(sexp, "remove_unused_layers")
+        reader.take_flag("remove_unused_layers")
+        keep_end_layers = parse_maybe_absent_bool(sexp, "keep_end_layers")
+        reader.take_flag("keep_end_layers")
+        start_end_only = parse_maybe_absent_bool(sexp, "start_end_only")
+        reader.take_flag("start_end_only")
 
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
         return cls(
             at_x=x, at_y=y,
-            size=float(get_value(sexp, 'size', 0.0)),
-            drill=float(get_value(sexp, 'drill', 0.0)),
+            size=float(reader.take_value('size', 0.0)),
+            drill=float(reader.take_value('drill', 0.0)),
             layers=layers,
             free=free,
             tenting=tenting,
@@ -283,11 +360,18 @@ class Via(ToPolyMixin):
             front_post_machining=front_post_machining,
             back_post_machining=back_post_machining,
             zone_layer_connections=zone_layer_connections,
-            remove_unused_layers=parse_maybe_absent_bool(sexp, "remove_unused_layers"),
-            keep_end_layers=parse_maybe_absent_bool(sexp, "keep_end_layers"),
-            start_end_only=parse_maybe_absent_bool(sexp, "start_end_only"),
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            remove_unused_layers=remove_unused_layers,
+            keep_end_layers=keep_end_layers,
+            start_end_only=start_end_only,
+            uuid=uuid,
             via_type=via_type,
+            locked=locked,
+            teardrops=teardrops,
+            _capping_explicit_none=capping_explicit_none,
+            _filling_explicit_none=filling_explicit_none,
+            _has_empty_net=has_empty_net,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -299,17 +383,20 @@ class Via(ToPolyMixin):
         result.append(['size', self.size])
         result.append(['drill', self.drill])
         result.append(['layers'] + [QuotedString(layer) for layer in self.layers])
+        # KiCad writes the lock just before `free` (pcb_io_kicad_sexpr.cpp:2724-2728).
+        if self.locked:
+            result.append(['locked', 'yes'])
         if self.free:
             result.append(['free', 'yes'])
         if self.tenting is not None:
             result.append(self.tenting.to_sexp('tenting'))
-        if self.capping is not None:
+        if self.capping is not None or self._capping_explicit_none:
             result.append(['capping', _format_opt_bool(self.capping)])
         if self.covering is not None:
             result.append(self.covering.to_sexp('covering'))
         if self.plugging is not None:
             result.append(self.plugging.to_sexp('plugging'))
-        if self.filling is not None:
+        if self.filling is not None or self._filling_explicit_none:
             result.append(['filling', _format_opt_bool(self.filling)])
         if self.backdrill:
             result.append(self.backdrill.to_sexp("backdrill"))
@@ -328,11 +415,16 @@ class Via(ToPolyMixin):
                 result.append([name, "yes" if value else "no"])
         if self.zone_layer_connections is not None:
             result.append(self.zone_layer_connections.to_sexp())
+        if self.teardrops is not None:
+            result.append(self.teardrops.to_sexp())
         net_elem = self.net.to_inline_net_sexp()
         if net_elem:
             result.append(net_elem)
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        elif self._has_empty_net:
+            result.append(['net', QuotedString('')])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         return result
 
     def _to_poly(self, error: float = DEFAULT_ERROR_MM) -> PolygonSet:
@@ -395,15 +487,26 @@ class Arc(ToPolyMixin):
     layer: str
     net: NetRef = field(default_factory=NetRef)
     uuid: Optional[str] = None
+    locked: bool = field(default=False, kw_only=True)
+    _has_empty_net: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Arc':
-        start = find_element(sexp, 'start')
-        mid = find_element(sexp, 'mid')
-        end = find_element(sexp, 'end')
-        raw_net = get_value(sexp, 'net', 0)
-        net = NetRef.from_raw_token(raw_net)
+        from .kicad_graphic_source import _graphic_locked
+
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        start = reader.take_last('start')
+        mid = reader.take_last('mid')
+        end = reader.take_last('end')
+        raw_net = reader.take_value('net')
+        has_empty_net = raw_net is not None and not isinstance(raw_net, int) and unquote_string(raw_net) == ''
+        net = NetRef.from_raw_token(0 if raw_net is None else raw_net)
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             start_x=float(start[1]) if start else 0.0,
@@ -412,15 +515,19 @@ class Arc(ToPolyMixin):
             mid_y=float(mid[2]) if mid else 0.0,
             end_x=float(end[1]) if end else 0.0,
             end_y=float(end[2]) if end else 0.0,
-            width=float(get_value(sexp, 'width', 0.0)),
-            layer=unquote_string(get_value(sexp, 'layer', '')),
+            width=float(reader.take_value('width', 0.0)),
+            layer=unquote_string(reader.take_value('layer', '')),
             net=net,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=uuid,
+            locked=locked,
+            _has_empty_net=has_empty_net,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
     def to_sexp(self) -> list:
-        result = ['arc',
+        result: SexpList = ['arc',
                   ['start', self.start_x, self.start_y],
                   ['mid', self.mid_x, self.mid_y],
                   ['end', self.end_x, self.end_y],
@@ -429,8 +536,13 @@ class Arc(ToPolyMixin):
         net_elem = self.net.to_inline_net_sexp()
         if net_elem:
             result.append(net_elem)
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        elif self._has_empty_net:
+            result.append(['net', QuotedString('')])
+        if self.locked:
+            result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
         return result
 
     def _to_poly(self, error: float = DEFAULT_ERROR_MM) -> PolygonSet:

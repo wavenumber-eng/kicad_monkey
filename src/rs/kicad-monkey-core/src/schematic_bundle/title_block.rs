@@ -1,4 +1,4 @@
-use super::{SchematicBundleLimits, direct_scalar_strings, schematic_limit};
+use super::direct_scalar_strings;
 use crate::sexpr_projection::FormSpan;
 use crate::{KiCadTitleBlock, SourceBundleError, SourceBundleErrorKind};
 use std::collections::BTreeMap;
@@ -7,21 +7,14 @@ pub(super) fn parse_title_block(
     text: &str,
     spans: &[FormSpan],
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<Option<KiCadTitleBlock>, SourceBundleError> {
     let Some(root) = unique_root(spans, source_path)? else {
         return Ok(None);
     };
     let children = spans.iter().filter(is_title_block_child);
-    if children.clone().count() > limits.max_title_block_children_per_source {
-        return Err(schematic_limit(
-            source_path,
-            "title-block child count exceeds its limit",
-        ));
-    }
     let mut builder = TitleBlockBuilder::default();
     for child in children {
-        builder.consume(text, child, source_path, limits)?;
+        builder.consume(text, child, source_path)?;
     }
     Ok(Some(builder.finish(root)))
 }
@@ -63,16 +56,13 @@ impl TitleBlockBuilder {
         text: &str,
         child: &FormSpan,
         source_path: &str,
-        limits: SchematicBundleLimits,
     ) -> Result<(), SourceBundleError> {
         match child.head.as_deref() {
-            Some("title") => set_first_scalar(&mut self.title, text, child, source_path, limits),
-            Some("date") => set_first_scalar(&mut self.date, text, child, source_path, limits),
-            Some("rev") => set_first_scalar(&mut self.revision, text, child, source_path, limits),
-            Some("company") => {
-                set_first_scalar(&mut self.company, text, child, source_path, limits)
-            }
-            Some("comment") => self.consume_comment(text, child, source_path, limits),
+            Some("title") => set_first_scalar(&mut self.title, text, child, source_path),
+            Some("date") => set_first_scalar(&mut self.date, text, child, source_path),
+            Some("rev") => set_first_scalar(&mut self.revision, text, child, source_path),
+            Some("company") => set_first_scalar(&mut self.company, text, child, source_path),
+            Some("comment") => self.consume_comment(text, child, source_path),
             _ => Ok(()),
         }
     }
@@ -82,9 +72,8 @@ impl TitleBlockBuilder {
         text: &str,
         child: &FormSpan,
         source_path: &str,
-        limits: SchematicBundleLimits,
     ) -> Result<(), SourceBundleError> {
-        let values = direct_scalar_strings(text, child, 2, source_path, limits)?;
+        let values = direct_scalar_strings(text, child, 2, source_path)?;
         if values.len() < 2 {
             return Ok(());
         }
@@ -95,14 +84,6 @@ impl TitleBlockBuilder {
                 "title-block comment number is not an integer",
             )
         })?;
-        if !self.comments.contains_key(&number)
-            && self.comments.len() >= limits.max_title_block_comments_per_source
-        {
-            return Err(schematic_limit(
-                source_path,
-                "title-block comment count exceeds its limit",
-            ));
-        }
         self.comments.insert(number, values[1].clone());
         Ok(())
     }
@@ -124,10 +105,9 @@ fn set_first_scalar(
     text: &str,
     child: &FormSpan,
     source_path: &str,
-    limits: SchematicBundleLimits,
 ) -> Result<(), SourceBundleError> {
     if target.is_none() {
-        *target = direct_scalar_strings(text, child, 1, source_path, limits)?
+        *target = direct_scalar_strings(text, child, 1, source_path)?
             .into_iter()
             .next();
     }

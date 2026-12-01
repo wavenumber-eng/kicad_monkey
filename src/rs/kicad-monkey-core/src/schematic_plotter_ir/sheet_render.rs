@@ -19,7 +19,6 @@ const SHEET_NAME_COLOR: &str = "#006464FF";
 const SHEET_FILE_COLOR: &str = "#725600FF";
 const SHEET_FIELD_COLOR: &str = "#840084FF";
 const BUS_COLOR: &str = "#000084FF";
-const DNP_COLOR: &str = "#DC090DD9";
 
 struct SheetGeometry {
     at_x_nm: i64,
@@ -30,86 +29,65 @@ struct SheetGeometry {
     end_y_nm: i64,
 }
 
-#[derive(Default)]
-struct RetainedBudget {
-    text: usize,
-    metadata: usize,
-    operations: usize,
-    points: usize,
-}
-
-#[derive(Clone, Copy)]
-struct SheetCeilings {
-    text: usize,
-    metadata: usize,
-    operations: usize,
-    points: usize,
-}
-
 struct SheetIdentity<'a> {
     uuid: &'a str,
     name: &'a str,
     file: &'a str,
 }
 
-impl RetainedBudget {
-    fn text(&mut self, bytes: usize, maximum: usize) -> Result<(), Error> {
-        self.text = checked_count(self.text, bytes, maximum)?;
-        Ok(())
-    }
-
-    fn metadata(&mut self, bytes: usize, maximum: usize) -> Result<(), Error> {
-        self.metadata = checked_count(self.metadata, bytes, maximum)?;
-        Ok(())
-    }
-
-    fn operation(
-        &mut self,
-        operation: &SchematicPlotOperation,
-        maximum_operations: usize,
-        maximum_points: usize,
-    ) -> Result<(), Error> {
-        self.operations = checked_count(self.operations, 1, maximum_operations)?;
-        self.points = checked_count(self.points, operation_points(operation), maximum_points)?;
-        Ok(())
-    }
+struct SheetPinSourceBlock {
+    pin_index: usize,
+    start: usize,
+    end: usize,
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "terminal sheets share the document parse, drawing, metric, and retained budgets"
+    reason = "terminal sheets share the document parse, drawing settings and metrics"
 )]
 pub(super) fn append_sheet_records(
     source: &str,
     spans: &[FormSpan],
     drawing: SchematicDrawingSettings,
     metrics: Option<&PlotterTextCacheSession<'_>>,
-    limits: SchematicPlotLimits,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
 ) -> Result<(), Error> {
-    let mut property_count = 0usize;
-    let mut pin_count = 0usize;
-    for span in spans {
-        let form = parse_span(source, span, limits)?;
-        let mut properties = Vec::new();
-        for property in children(&form, "property") {
-            property_count = checked_count(property_count, 1, limits.max_sheet_properties)?;
-            properties.push(property);
+    for (sheet_index, span) in spans.iter().enumerate() {
+        if budget
+            .owned
+            .as_ref()
+            .is_some_and(|capture| capture.input.removed_sheets.contains(&sheet_index))
+        {
+            continue;
         }
-        let mut pins = Vec::new();
-        for pin in children(&form, "pin") {
-            pin_count = checked_count(pin_count, 1, limits.max_sheet_pins)?;
-            pins.push(pin);
-        }
-        budget.charge_input_points(
-            2usize
-                .checked_add(properties.len())
-                .and_then(|value| value.checked_add(pins.len()))
-                .ok_or_else(limit_error)?,
-        )?;
-        let record = render_sheet(&form, &properties, &pins, drawing, metrics, budget)?;
-        records.push(SchematicPlotRecord::Sheet(record));
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, span)?;
+            let mut properties = Vec::new();
+            for property in children(&form, "property") {
+                properties.push(property);
+            }
+            let mut pins = Vec::new();
+            for pin in children(&form, "pin") {
+                pins.push(pin);
+            }
+            let (record, blocks) =
+                render_sheet(&form, &properties, &pins, drawing, metrics, budget)?;
+            for block in blocks {
+                budget.capture_source(
+                    records.len(),
+                    Some((block.start, block.end)),
+                    super::owned::NativePlotSource::SheetPin {
+                        sheet_index,
+                        pin_index: block.pin_index,
+                    },
+                );
+            }
+            records.push(SchematicPlotRecord::Sheet(record));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, span));
     }
     Ok(())
 }
@@ -121,29 +99,18 @@ fn render_sheet(
     drawing: SchematicDrawingSettings,
     metrics: Option<&PlotterTextCacheSession<'_>>,
     budget: &mut PlotBudget,
-) -> Result<SchematicSheetRecord, Error> {
+) -> Result<(SchematicSheetRecord, Vec<SheetPinSourceBlock>), Error> {
     let geometry = sheet_geometry(form)?;
     let uuid = child_string(form, "uuid").unwrap_or_default();
     let sheet_name = sheet_property_value(properties, &["Sheetname", "Sheet name"]);
     let sheet_file = sheet_property_value(properties, &["Sheetfile", "Sheet file"]);
-    let dnp = yes_child(form, "dnp", false);
-    let ceilings = SheetCeilings {
-        text: budget.remaining_text_bytes(),
-        metadata: budget.remaining_metadata_bytes(),
-        operations: budget.remaining_operations(),
-        points: budget.remaining_points(),
-    };
-    let mut retained = RetainedBudget::default();
-    retained.metadata(
-        uuid.len()
-            .checked_add(sheet_name.len().checked_mul(2).ok_or_else(limit_error)?)
-            .and_then(|value| value.checked_add(sheet_file.len()))
-            .ok_or_else(limit_error)?,
-        ceilings.metadata,
-    )?;
+    let dnp = yes_child(form, "dnp", false)
+        || budget
+            .owned
+            .as_ref()
+            .is_some_and(|capture| capture.input.page_dnp);
 
-    let (mut operations, background_present) =
-        sheet_body_operations(form, &geometry, &mut retained, ceilings)?;
+    let (mut operations, background_present) = sheet_body_operations(form, &geometry)?;
     let sheet_body_operations = operations.len();
 
     let identity = SheetIdentity {
@@ -151,18 +118,25 @@ fn render_sheet(
         name: &sheet_name,
         file: &sheet_file,
     };
-    for pin in pins {
-        append_pin(
-            pin,
-            &identity,
-            drawing,
-            &mut operations,
-            &mut retained,
-            ceilings,
-        )?;
+    let mut blocks = Vec::new();
+    for (pin_index, pin) in pins.iter().enumerate() {
+        let start = operations.len();
+        append_pin(pin, &identity, drawing, &mut operations)?;
+        if budget.owned.is_some()
+            && matches!(
+                operations.get(start),
+                Some(SchematicPlotOperation::StartSheetPinBlock(_))
+            )
+        {
+            blocks.push(SheetPinSourceBlock {
+                pin_index,
+                start,
+                end: operations.len() - 1,
+            });
+        }
     }
     for property in properties {
-        append_property(property, &mut operations, &mut retained, ceilings)?;
+        append_property(property, &mut operations)?;
     }
 
     if dnp {
@@ -183,31 +157,29 @@ fn render_sheet(
             dim_operations(&mut operations);
         }
         for marker in dnp_marker_operations_for_bboxes(body_bbox, full_bbox)? {
-            push_operation(&mut operations, marker, &mut retained, ceilings)?;
+            push_operation(&mut operations, marker);
         }
     }
 
-    budget.charge_text(retained.text)?;
-    budget.charge_metadata(retained.metadata)?;
-    budget.charge(1, retained.operations, retained.points)?;
-    Ok(SchematicSheetRecord {
-        uuid,
-        sheet_name,
-        sheet_file,
-        at_x_nm: geometry.at_x_nm,
-        at_y_nm: geometry.at_y_nm,
-        size_x_nm: geometry.size_x_nm,
-        size_y_nm: geometry.size_y_nm,
-        dnp,
-        operations,
-    })
+    Ok((
+        SchematicSheetRecord {
+            uuid,
+            sheet_name,
+            sheet_file,
+            at_x_nm: geometry.at_x_nm,
+            at_y_nm: geometry.at_y_nm,
+            size_x_nm: geometry.size_x_nm,
+            size_y_nm: geometry.size_y_nm,
+            dnp,
+            operations,
+        },
+        blocks,
+    ))
 }
 
 fn sheet_body_operations(
     form: &Sexp,
     geometry: &SheetGeometry,
-    retained: &mut RetainedBudget,
-    ceilings: SheetCeilings,
 ) -> Result<(Vec<SchematicPlotOperation>, bool), Error> {
     let outline_stroke = resolve_stroke(form, DEFAULT_WIRE_WIDTH_MM, SHEET_COLOR)?;
     let outline = SchematicPlotOperation::Plotter(PlotterOperation::Rect(PlotterRect {
@@ -243,14 +215,14 @@ fn sheet_body_operations(
             fill_color: Some(color),
             line_style: None,
         }));
-        push_operation(&mut operations, background, retained, ceilings)?;
+        push_operation(&mut operations, background);
         true
     } else {
         false
     };
-    push_operation(&mut operations, outline.clone(), retained, ceilings)?;
+    push_operation(&mut operations, outline.clone());
     if !background_present {
-        push_operation(&mut operations, outline, retained, ceilings)?;
+        push_operation(&mut operations, outline);
     }
     Ok((operations, background_present))
 }
@@ -260,13 +232,11 @@ fn append_pin(
     identity: &SheetIdentity<'_>,
     drawing: SchematicDrawingSettings,
     operations: &mut Vec<SchematicPlotOperation>,
-    retained: &mut RetainedBudget,
-    ceilings: SheetCeilings,
 ) -> Result<(), Error> {
     let name = value_at(pin, 1).unwrap_or_default();
     let shape = normalized_shape(value_at(pin, 2).as_deref());
     let source_uuid = child_string(pin, "uuid").unwrap_or_default();
-    let group_id = sheet_pin_group_id(identity.uuid, &name, &source_uuid, ceilings.metadata)?;
+    let group_id = sheet_pin_group_id(identity.uuid, &name, &source_uuid)?;
     let has_group = !group_id.is_empty();
     let at = parse_at(pin)?;
     let role_color = if looks_like_bus_label(&name) {
@@ -277,7 +247,6 @@ fn append_pin(
     let mut style = text_style(pin, role_color, Some(drawing.default_line_width_nm))?;
     style.v_align = PlotterTextVAlign::Center;
     let display = name.replace("{slash}", "/");
-    retained.text(display.len(), ceilings.text)?;
     let distance = checked_add(
         ki_round_i64(drawing.text_offset_ratio * style.size_y_nm as f64)?,
         style.size_x_nm,
@@ -315,11 +284,6 @@ fn append_pin(
             )
         })
         .transpose()?;
-    let required = 1usize
-        .checked_add(usize::from(decoration.is_some()))
-        .and_then(|value| value.checked_add(usize::from(has_group) * 2))
-        .ok_or_else(limit_error)?;
-    checked_count(retained.operations, required, ceilings.operations)?;
     if has_group {
         let block = SchematicSheetPinBlock {
             label: group_id.clone(),
@@ -339,21 +303,14 @@ fn append_pin(
         push_operation(
             operations,
             SchematicPlotOperation::StartSheetPinBlock(block),
-            retained,
-            ceilings,
-        )?;
+        );
     }
-    push_operation(operations, text_op, retained, ceilings)?;
+    push_operation(operations, text_op);
     if let Some(decoration) = decoration {
-        push_operation(operations, decoration, retained, ceilings)?;
+        push_operation(operations, decoration);
     }
     if has_group {
-        push_operation(
-            operations,
-            SchematicPlotOperation::EndBlock,
-            retained,
-            ceilings,
-        )?;
+        push_operation(operations, SchematicPlotOperation::EndBlock);
     }
     Ok(())
 }
@@ -361,8 +318,6 @@ fn append_pin(
 fn append_property(
     property: &Sexp,
     operations: &mut Vec<SchematicPlotOperation>,
-    retained: &mut RetainedBudget,
-    ceilings: SheetCeilings,
 ) -> Result<(), Error> {
     if named_flag(property, "hide")
         || child(property, "effects").is_some_and(|effects| named_flag(effects, "hide"))
@@ -387,7 +342,6 @@ fn append_property(
             .saturating_add(delimiter.len())
             .saturating_add(value.len())
     });
-    retained.text(output_len, ceilings.text)?;
     let body = if let Some((name, delimiter)) = prefix {
         let mut body = String::with_capacity(output_len);
         body.push_str(name);
@@ -411,9 +365,8 @@ fn append_property(
     push_operation(
         operations,
         schematic_text(at.x, at.y, body, at.angle, style, false),
-        retained,
-        ceilings,
-    )
+    );
+    Ok(())
 }
 
 fn sheet_geometry(form: &Sexp) -> Result<SheetGeometry, Error> {
@@ -510,24 +463,12 @@ fn sheet_pin_group_id(
     sheet_uuid: &str,
     pin_name: &str,
     source_uuid: &str,
-    maximum_metadata: usize,
 ) -> Result<String, Error> {
     if !source_uuid.is_empty() {
-        if source_uuid.len() > maximum_metadata {
-            return Err(limit_error());
-        }
         return Ok(source_uuid.to_owned());
     }
     if sheet_uuid.is_empty() || pin_name.is_empty() {
         return Ok(String::new());
-    }
-    let maximum = sheet_uuid
-        .len()
-        .checked_add("__sheet_pin__".len())
-        .and_then(|value| value.checked_add(pin_name.len()))
-        .ok_or_else(limit_error)?;
-    if maximum > maximum_metadata {
-        return Err(limit_error());
     }
     let mut token = String::with_capacity(pin_name.len());
     let mut replacing = false;
@@ -545,63 +486,8 @@ fn sheet_pin_group_id(
     Ok(format!("{sheet_uuid}__sheet_pin__{token}"))
 }
 
-fn push_operation(
-    operations: &mut Vec<SchematicPlotOperation>,
-    operation: SchematicPlotOperation,
-    retained: &mut RetainedBudget,
-    ceilings: SheetCeilings,
-) -> Result<(), Error> {
-    retained.operation(&operation, ceilings.operations, ceilings.points)?;
-    retained.metadata(operation_metadata(&operation)?, ceilings.metadata)?;
+fn push_operation(operations: &mut Vec<SchematicPlotOperation>, operation: SchematicPlotOperation) {
     operations.push(operation);
-    Ok(())
-}
-
-fn operation_points(operation: &SchematicPlotOperation) -> usize {
-    match operation {
-        SchematicPlotOperation::Plotter(PlotterOperation::Rect(_))
-        | SchematicPlotOperation::StyledThickSegment(_) => 2,
-        SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(value)) => value.points.len(),
-        SchematicPlotOperation::Text(_) => 1,
-        _ => 0,
-    }
-}
-
-fn operation_metadata(operation: &SchematicPlotOperation) -> Result<usize, Error> {
-    let values: Vec<usize> = match operation {
-        SchematicPlotOperation::Plotter(PlotterOperation::Rect(value)) => vec![
-            value.stroke_color.as_deref().map_or(0, str::len),
-            value.fill_color.as_deref().map_or(0, str::len),
-        ],
-        SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(value)) => vec![
-            value.stroke_color.as_deref().map_or(0, str::len),
-            value.fill_color.as_deref().map_or(0, str::len),
-        ],
-        SchematicPlotOperation::Text(value) => vec![
-            value.text.color.len(),
-            value.text.font_face.len(),
-            value.hyperlink_href.as_deref().map_or(0, str::len),
-        ],
-        SchematicPlotOperation::StyledThickSegment(_) => vec![DNP_COLOR.len()],
-        SchematicPlotOperation::StartSheetPinBlock(value) => vec![
-            value.label.len(),
-            value.data_uuid.len(),
-            "sheet_pin".len(),
-            value.object_id.len(),
-            value.extra_attrs.primitive.len(),
-            value.extra_attrs.object_type.len(),
-            value.extra_attrs.sheet_uuid.len(),
-            value.extra_attrs.sheet_name.len(),
-            value.extra_attrs.sheet_file.len(),
-            value.extra_attrs.pin.len(),
-            value.extra_attrs.pin_name.len(),
-            value.extra_attrs.shape.len(),
-        ],
-        _ => Vec::new(),
-    };
-    values.into_iter().try_fold(0usize, |total, value| {
-        total.checked_add(value).ok_or_else(limit_error)
-    })
 }
 
 fn named_flag(form: &Sexp, name: &str) -> bool {
@@ -628,13 +514,6 @@ fn children<'a>(form: &'a Sexp, head: &str) -> impl Iterator<Item = &'a Sexp> {
     list(form).into_iter().flatten().filter(move |value| {
         list(value).and_then(|values| values.first()).and_then(text) == Some(head)
     })
-}
-
-fn checked_count(current: usize, additional: usize, maximum: usize) -> Result<usize, Error> {
-    current
-        .checked_add(additional)
-        .filter(|value| *value <= maximum)
-        .ok_or_else(limit_error)
 }
 
 fn checked_add(left: i64, right: i64) -> Result<i64, Error> {

@@ -1,4 +1,4 @@
-use kicad_monkey_core::{ProjectDocument, ProjectLimits};
+use kicad_monkey_core::ProjectDocument;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -49,13 +49,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn project_evidence(path: &PathBuf) -> Result<FileEvidence, Box<dyn std::error::Error>> {
     let source = std::fs::read(path)?;
-    let document = ProjectDocument::from_reader(source.as_slice(), ProjectLimits::default())?;
+    let document = ProjectDocument::from_reader(source.as_slice())?;
     let view = document.view();
     let mut exact = Vec::new();
     document.write_to(&mut exact)?;
     let canonical = document.canonical_text()?;
-    let second =
-        ProjectDocument::parse(canonical.clone(), ProjectLimits::default())?.canonical_text()?;
+    let second = ProjectDocument::parse(canonical.clone())?.canonical_text()?;
     Ok(FileEvidence {
         path: path.display().to_string(),
         source_bytes: source.len(),

@@ -8,18 +8,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import List, Optional, TYPE_CHECKING
+from typing import Any, List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kicad_footprint import KiCadFootprint
     from .kicad_geometry import BoundingBox, SvgRenderContext, TextParams
 from .kicad_defaults import KICAD_DEFAULT_TEXT_SIZE_MM
 from .kicad_sexpr import QuotedString
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     find_element,
-    get_value,
-    get_at,
     has_flag,
     unquote_string,
 )
@@ -40,37 +39,66 @@ class Property:
     uuid: Optional[str] = None
     effects: Effects = field(default_factory=Effects)
     render_cache: Optional[RenderCache] = None
+    render_cache_error: Optional[str] = None
+    knockout: bool = False
     graphical: bool = True
+    _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Property':
         name = unquote_string(sexp[1])
         value = unquote_string(sexp[2])
-        x, y, angle = get_at(sexp)
-        layer_elem = find_element(sexp, 'layer')
+        reader = SexpReader(sexp, start_index=3)
+        at_elem = reader.take_last('at')
+        at_unlocked = False
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = 0.0
+            for extra in at_elem[3:]:
+                if extra == 'unlocked':
+                    at_unlocked = True
+                else:
+                    angle = float(extra)
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
+        layer_elem = reader.take_last('layer')
         layer = (
             unquote_string(layer_elem[1])
             if layer_elem and len(layer_elem) > 1
             else FRONT_SILKSCREEN_LAYER
         )
-        effects = Effects.from_sexp(sexp)
-        hide = (
-            has_flag(sexp, 'hide')
-            or get_value(sexp, 'hide') == 'yes'
-            or bool(effects.hide)
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['property', effects_elem]) if effects_elem is not None else Effects()
+        hide_present, hide_val, _ = reader.take_flag('hide')
+        hide_on_self = bool(hide_present and hide_val)
+        hide_explicit_no = bool(hide_present and hide_val is False)
+        hide = hide_on_self or bool(effects.hide)
+        unlocked_present, unlocked_val, _ = reader.take_flag('unlocked')
+        unlocked = bool(unlocked_val) if unlocked_present else at_unlocked
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        rc_elem = reader.take_last('render_cache')
+        render_cache, render_cache_error = (
+            RenderCache.read_optional(['property', rc_elem]) if rc_elem is not None else (None, None)
         )
-        unlocked = has_flag(sexp, 'unlocked') or get_value(sexp, 'unlocked') == 'yes'
-        uuid = unquote_string(get_value(sexp, 'uuid'))
-        render_cache = RenderCache.from_sexp(sexp)
-        graphical = find_element(sexp, 'at') is not None and layer_elem is not None
+        graphical = at_elem is not None and layer_elem is not None
 
         return cls(
             name=name, value=value,
             at_x=x, at_y=y, at_angle=angle,
             layer=layer, hide=hide, unlocked=unlocked,
             uuid=uuid, effects=effects, render_cache=render_cache,
+            render_cache_error=render_cache_error,
+            knockout=has_flag(layer_elem, 'knockout') if layer_elem else False,
             graphical=graphical,
+            _hide_on_self=hide_on_self,
+            _hide_explicit_no=hide_explicit_no,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -210,6 +238,7 @@ class Property:
     def to_sexp(self) -> list:
         result = ['property', QuotedString(self.name), QuotedString(self.value)]
         if not self.graphical:
+            append_unclaimed(result, self._unknown_sexp)
             return result
 
         # KiCad's reader requires the angle slot even when zero (drift inventory #1).
@@ -218,17 +247,37 @@ class Property:
         if self.unlocked:
             result.append(['unlocked', 'yes'])
 
-        result.append(['layer', QuotedString(self.layer)])
+        layer_elem = ['layer', QuotedString(self.layer)]
+        if self.knockout:
+            layer_elem.append('knockout')
+        result.append(layer_elem)
 
-        if self.hide:
+        emit_self_hide = self.hide and (self._hide_on_self or not self.effects.hide)
+        if emit_self_hide:
             result.append(['hide', 'yes'])
+        elif not self.hide and self._hide_explicit_no:
+            result.append(['hide', 'no'])
 
-        if self.uuid:
-            result.append(['uuid', QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
 
-        result.append(self.effects.to_sexp())
+        if not self.hide and self.effects.hide:
+            result.append(Effects(
+                font=self.effects.font,
+                justify=self.effects.justify,
+                hide=False,
+                href=self.effects.href,
+                _hide_style=self.effects._hide_style,
+                _hide_explicit_no=self.effects._hide_explicit_no,
+                _unknown_sexp=self.effects._unknown_sexp,
+            ).to_sexp())
+        else:
+            result.append(self.effects.to_sexp())
 
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        elif self.render_cache_error and self._raw_sexp is not None:
+            result.append(find_element(self._raw_sexp, 'render_cache'))
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

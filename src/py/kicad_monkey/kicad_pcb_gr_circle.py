@@ -9,19 +9,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from .kicad_base import (
     EDGE_CUTS_LAYER,
     ToPolyMixin,
-    Stroke,
-    StrokeType,
     FillType,
     QuotedString,
-    find_element,
-    get_value,
     unquote_string,
 )
+from .kicad_primitives import Stroke
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
 from .kicad_pcb_polygon_ops import (
     PolygonSet,
     circle_to_polygon,
@@ -53,48 +51,44 @@ class GrCircle(ToPolyMixin):
     fill: FillType = FillType.NO
     locked: bool = False
     uuid: Optional[str] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'GrCircle':
         """Parse from s-expression."""
-        center = find_element(sexp, 'center')
-        end = find_element(sexp, 'end')
+        from .kicad_graphic_source import _graphic_locked
 
-        # Parse stroke
-        stroke_elem = find_element(sexp, 'stroke')
-        if stroke_elem:
-            width = float(get_value(stroke_elem, 'width', 0.0))
-            type_str = get_value(stroke_elem, 'type', 'default')
-            stroke_type = StrokeType(type_str) if type_str else StrokeType.DEFAULT
-            stroke = Stroke(width=width, type=stroke_type)
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        center = reader.take_last('center')
+        end = reader.take_last('end')
+
+        stroke_elem = reader.take_last('stroke')
+        if stroke_elem is not None:
+            stroke = Stroke.from_sexp(['gr_circle', stroke_elem])
         else:
-            width = float(get_value(sexp, 'width', 0.0))
+            width = float(reader.take_value('width', 0.0))
             stroke = Stroke(width=width)
 
-        # Parse fill
-        fill_val = get_value(sexp, 'fill', 'no')
+        fill_val = reader.take_value('fill', 'no')
         try:
             fill = FillType(fill_val) if isinstance(fill_val, str) else FillType.NO
         except ValueError:
             fill = FillType.NO
-
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem) and (
-            len(locked_elem) <= 1
-            or unquote_string(locked_elem[1]).lower() in ('yes', 'true', '1')
-        )
 
         return cls(
             center_x=float(center[1]) if center else 0.0,
             center_y=float(center[2]) if center else 0.0,
             end_x=float(end[1]) if end else 0.0,
             end_y=float(end[2]) if end else 0.0,
-            layer=unquote_string(get_value(sexp, 'layer', EDGE_CUTS_LAYER)),
+            layer=unquote_string(reader.take_value('layer', EDGE_CUTS_LAYER)),
             stroke=stroke,
             fill=fill,
             locked=locked,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=preserve_uuid(reader.take_value('uuid')),
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -105,14 +99,13 @@ class GrCircle(ToPolyMixin):
         result: list = ['gr_circle',
                         ['center', self.center_x, self.center_y],
                         ['end', self.end_x, self.end_y],
-                        ['stroke',
-                         ['width', self.stroke.width],
-                         ['type', self.stroke.type.value]],
+                        self.stroke.to_sexp(),
                         ['fill', self.fill.value]]
         if self.locked:
             result.append(['locked', 'yes'])
         result.append(['layer', QuotedString(self.layer)])
-        if self.uuid:
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
         return result
 

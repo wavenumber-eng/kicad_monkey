@@ -35,27 +35,11 @@ pub mod error {
 ///  "description": "Metadata envelope for a byte-buffer structural scan operation.",
 ///  "type": "object",
 ///  "required": [
-///    "max_depth",
-///    "max_selected_forms",
-///    "max_source_bytes",
 ///    "selector",
 ///    "type",
 ///    "version"
 ///  ],
 ///  "properties": {
-///    "max_depth": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_selected_forms": {
-///      "type": "integer",
-///      "maximum": 4294967295.0,
-///      "minimum": 0.0
-///    },
-///    "max_source_bytes": {
-///      "type": "string"
-///    },
 ///    "selector": {
 ///      "$ref": "#/$defs/Selector"
 ///    },
@@ -75,9 +59,6 @@ pub mod error {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct SExpressionScanRequestA0 {
-    pub max_depth: u32,
-    pub max_selected_forms: u32,
-    pub max_source_bytes: ::std::string::String,
     pub selector: Selector,
     #[serde(rename = "type")]
     pub type_: ::std::string::String,

@@ -1,4 +1,3 @@
-use super::types::SchematicDesignNetLimits;
 use crate::{
     SchematicBundleIndex, SchematicLabelDriver, SchematicPoint, SourceBundleError,
     SourceBundleErrorKind,
@@ -17,10 +16,7 @@ struct ParentSheetPinTargets {
 }
 
 impl SheetPinTargetIndex {
-    pub(super) fn build(
-        index: &SchematicBundleIndex,
-        limits: SchematicDesignNetLimits,
-    ) -> Result<Self, SourceBundleError> {
+    pub(super) fn build(index: &SchematicBundleIndex) -> Result<Self, SourceBundleError> {
         let mut result = Self::default();
         let mut target_count = 0_usize;
         let mut target_string_bytes = 0_usize;
@@ -58,12 +54,6 @@ impl SheetPinTargetIndex {
                         "sheet-pin target count overflows",
                     )
                 })?;
-                if target_count > limits.max_sheet_pin_targets {
-                    return Err(limit_error(
-                        Some(&parent.source_path),
-                        "sheet-pin target count exceeds its limit",
-                    ));
-                }
                 let targets = result.by_parent.entry(parent_index).or_default();
                 if pin.uuid.is_empty() {
                     let by_name = targets.by_point.entry(pin.at).or_default();
@@ -74,7 +64,7 @@ impl SheetPinTargetIndex {
                         target_string_bytes,
                         pin.name.len(),
                         child.human_address.len(),
-                        limits.max_target_index_bytes,
+                        usize::MAX,
                         &parent.source_path,
                     )?;
                     by_name.insert(pin.name.clone(), child.human_address.clone());
@@ -86,7 +76,7 @@ impl SheetPinTargetIndex {
                         target_string_bytes,
                         pin.uuid.len(),
                         child.human_address.len(),
-                        limits.max_target_index_bytes,
+                        usize::MAX,
                         &parent.source_path,
                     )?;
                     targets

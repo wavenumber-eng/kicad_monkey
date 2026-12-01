@@ -33,6 +33,8 @@ from conftest import (
     get_sample_footprint_ids,
 )
 
+pytestmark = pytest.mark.release
+
 
 # ============================================================================
 # Parsing Tests

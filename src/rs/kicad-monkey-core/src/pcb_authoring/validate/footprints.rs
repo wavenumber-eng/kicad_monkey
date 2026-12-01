@@ -8,7 +8,7 @@ impl Validation {
         board_layers: Option<&BTreeMap<String, String>>,
         occurrence: Option<&AuthoredFootprintOccurrence>,
     ) -> Result<(), Error> {
-        self.footprint_header(footprint)?;
+        self.footprint_header(footprint, occurrence.is_some())?;
         let mut property_names = BTreeSet::new();
         let variables = BoardTextVariables::from_entries(
             footprint
@@ -55,12 +55,25 @@ impl Validation {
             }
             self.text_box(text_box, board_layers, Some(&variables), occurrence)?;
         }
+        for barcode in &footprint.barcodes {
+            self.barcode(barcode, board_layers, true)?;
+        }
         for graphic in &footprint.graphics {
             self.graphic(graphic, board_nets, board_layers, true)?;
         }
         for pad in &footprint.pads {
             self.pad(pad, board_nets, board_layers)?;
         }
+        for area in &footprint.rule_areas {
+            self.rule_area(area, board_layers)?;
+        }
+        for class in &footprint.component_classes {
+            self.text(class)?;
+            if class.is_empty() {
+                return Err(invalid("footprint component class names must be nonempty"));
+            }
+        }
+        require_unique_strings(&footprint.component_classes, "footprint component classes")?;
         for model in &footprint.models {
             self.model(model)?;
         }
@@ -70,12 +83,12 @@ impl Validation {
     pub(super) fn occurrence(
         &mut self,
         occurrence: &AuthoredFootprintOccurrence,
-        board_nets: &BTreeMap<i64, String>,
-        board_layers: &BTreeMap<String, String>,
+        board_nets: Option<&BTreeMap<i64, String>>,
+        board_layers: Option<&BTreeMap<String, String>>,
     ) -> Result<(), Error> {
         self.object()?;
         self.text(&occurrence.layer)?;
-        require_footprint_root_layer(&occurrence.layer, Some(board_layers))?;
+        require_footprint_root_layer(&occurrence.layer, board_layers)?;
         self.point(occurrence.at)?;
         finite(occurrence.angle_degrees, "footprint occurrence angle")?;
         for (label, value) in [
@@ -109,20 +122,27 @@ impl Validation {
                 "rotated embedded-footprint text boxes are rejected because KiCad 10 corrupts both polygon and start/end geometry across saves",
             ));
         }
-        self.identity(&occurrence.uuid)?;
+        self.identity(&occurrence.uuid, "footprint")?;
         self.footprint(
             &occurrence.footprint,
-            Some(board_nets),
-            Some(board_layers),
+            board_nets,
+            board_layers,
             Some(occurrence),
         )?;
         validate_occurrence_derived_coordinates(occurrence)
     }
 
-    fn footprint_header(&mut self, footprint: &AuthoredFootprint) -> Result<(), Error> {
+    /// A board's footprint may have no name (pcbnew saves `(footprint ""`
+    /// for one placed without a library link, JumperlessV5r7's seven); a
+    /// standalone footprint file is named.
+    fn footprint_header(
+        &mut self,
+        footprint: &AuthoredFootprint,
+        placed: bool,
+    ) -> Result<(), Error> {
         self.object()?;
         self.text(&footprint.name)?;
-        if footprint.name.is_empty() {
+        if footprint.name.is_empty() && !placed {
             return Err(invalid("footprint name must be nonempty"));
         }
         for value in [&footprint.description, &footprint.tags]
@@ -160,6 +180,39 @@ impl Validation {
             "footprint solder-paste margin ratio",
         )?;
         optional_nonnegative(footprint.clearance_mm, "footprint clearance")?;
+        self.pad_groups(&footprint.net_tie_pad_groups, "net-tie", true)?;
+        self.pad_groups(&footprint.jumper_pad_groups, "jumper", false)
+    }
+
+    /// A pad group reads back as written: it names at least one pad, and no
+    /// name is empty. A net-tie group is one comma-separated string that the
+    /// reader splits and trims, so its names hold no comma and no outer
+    /// whitespace.
+    fn pad_groups(
+        &mut self,
+        groups: &[Vec<String>],
+        kind: &str,
+        comma_separated: bool,
+    ) -> Result<(), Error> {
+        for group in groups {
+            self.object()?;
+            if group.is_empty() {
+                return Err(invalid(format!("{kind} pad group names no pad")));
+            }
+            for name in group {
+                self.text(name)?;
+                if name.is_empty() {
+                    return Err(invalid(format!(
+                        "{kind} pad group names an empty pad number"
+                    )));
+                }
+                if comma_separated && (name.contains(',') || name.trim() != name) {
+                    return Err(invalid(format!(
+                        "{kind} pad group pad number {name:?} does not survive KiCad's comma-separated group string"
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 }

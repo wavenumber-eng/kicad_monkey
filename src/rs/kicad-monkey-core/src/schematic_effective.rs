@@ -1,6 +1,6 @@
 use crate::{
-    SchematicDefinition, SchematicOccurrence, SchematicPlacedSymbol, SchematicSymbolInstance,
-    SourceBundleError, SourceBundleErrorKind,
+    SchematicDefinition, SchematicLegacySymbolInstance, SchematicOccurrence, SchematicPlacedSymbol,
+    SchematicSymbolInstance, SourceBundleError, SourceBundleErrorKind,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -19,8 +19,73 @@ pub struct SchematicEffectiveSymbol {
     pub on_board: bool,
     pub in_pos_files: bool,
     pub fields: BTreeMap<String, String>,
+    /// Authored declaration order; effective values remain owned by `fields`.
+    pub field_order: Vec<String>,
     pub instance_project: Option<String>,
     pub instance_path: Option<String>,
+}
+
+impl SchematicDefinition {
+    /// Resolve one placed record for a standalone base-design occurrence.
+    /// Selection is local to this parsed definition: no files are discovered or
+    /// opened. Omitted paths use the native root addresses (/{root UUID}, /).
+    /// Modern project/path selection and legacy fallbacks share the bundle
+    /// resolver. A bad/ambiguous record errors locally; its neighbors remain
+    /// queryable. Named variant overrides are deliberately not applied here.
+    pub fn effective_symbol_base(
+        &self,
+        symbol_ordinal: usize,
+        project_name: &str,
+        occurrence_address: Option<&str>,
+        legacy_address: Option<&str>,
+    ) -> Result<Option<SchematicEffectiveSymbol>, SourceBundleError> {
+        let Some(symbol) = self.symbols.get(symbol_ordinal) else {
+            return Ok(None);
+        };
+        let root_address = format!(
+            "/{}",
+            self.uuid.as_deref().unwrap_or("root").trim_matches('/')
+        );
+        let occurrence = SchematicOccurrence {
+            index: 1,
+            source_path: self.source_path.clone(),
+            parent_index: None,
+            parent_sheet_index: None,
+            sheet_uuid: None,
+            sheet_name: "root".into(),
+            sheet_file: String::new(),
+            occurrence_address: occurrence_address.unwrap_or(&root_address).into(),
+            legacy_address: legacy_address.unwrap_or("/").into(),
+            human_address: "/".into(),
+            effective_in_bom: true,
+            effective_on_board: true,
+            effective_dnp: false,
+            effective_exclude_from_sim: false,
+        };
+        resolve_effective_symbol(
+            &occurrence,
+            project_name,
+            None,
+            symbol_ordinal,
+            symbol,
+            |path| self.legacy_symbol_instance(path),
+        )
+        .map(Some)
+    }
+}
+
+impl SchematicEffectiveSymbol {
+    /// Effective names in authored order, followed by additional effective fields.
+    /// Exact duplicate names keep their first position and existing last-value semantics.
+    pub fn field_names_in_source_order(&self) -> Vec<&str> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.field_order
+            .iter()
+            .chain(self.fields.keys())
+            .filter(|name| self.fields.contains_key(*name) && seen.insert(name.as_str()))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 pub(crate) fn resolve_effective_symbols(
@@ -42,44 +107,50 @@ pub(crate) fn resolve_effective_symbols(
                 variant_name,
                 index,
                 symbol,
-                definitions,
-                legacy_index,
+                |path| {
+                    legacy_index
+                        .get(path)
+                        .and_then(|(definition_index, instance_index)| {
+                            definitions.get(*definition_index).and_then(|definition| {
+                                definition.legacy_symbol_instances.get(*instance_index)
+                            })
+                        })
+                },
             )
         })
         .collect()
 }
 
-fn resolve_effective_symbol(
+fn resolve_effective_symbol<'a>(
     occurrence: &SchematicOccurrence,
     project_name: &str,
     variant_name: Option<&str>,
     symbol_index: usize,
     symbol: &SchematicPlacedSymbol,
-    definitions: &[SchematicDefinition],
-    legacy_index: &HashMap<String, (usize, usize)>,
+    legacy_lookup: impl FnOnce(&str) -> Option<&'a SchematicLegacySymbolInstance>,
 ) -> Result<SchematicEffectiveSymbol, SourceBundleError> {
     let modern = resolve_modern_instance(symbol, project_name, occurrence)?;
     let legacy_path = legacy_symbol_path(&occurrence.legacy_address, &symbol.uuid);
     let legacy = modern
         .is_none()
-        .then(|| {
-            legacy_index
-                .get(legacy_path.trim_end_matches('/'))
-                .and_then(|(definition_index, instance_index)| {
-                    definitions.get(*definition_index).and_then(|definition| {
-                        definition.legacy_symbol_instances.get(*instance_index)
-                    })
-                })
-        })
+        .then(|| legacy_lookup(legacy_path.trim_end_matches('/')))
         .flatten();
     let mut fields = symbol
         .properties
         .iter()
         .map(|property| (property.key.clone(), property.value.clone()))
         .collect::<BTreeMap<_, _>>();
+    let mut field_order = symbol
+        .properties
+        .iter()
+        .map(|property| property.key.clone())
+        .collect::<Vec<_>>();
     let variant = variant_name.and_then(|name| modern.and_then(|instance| instance.variant(name)));
     if let Some(variant) = variant {
         for field in &variant.fields {
+            if !field_order.contains(&field.name) {
+                field_order.push(field.name.clone());
+            }
             fields.insert(field.name.clone(), field.value.clone());
         }
     }
@@ -125,6 +196,7 @@ fn resolve_effective_symbol(
         on_board: occurrence.effective_on_board && on_board,
         in_pos_files,
         fields,
+        field_order,
         instance_project: modern.map(|instance| instance.project.to_string()),
         instance_path: modern.map(|instance| instance.path.clone()),
     })

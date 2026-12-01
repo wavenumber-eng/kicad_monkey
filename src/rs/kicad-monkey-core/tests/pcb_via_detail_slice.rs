@@ -84,28 +84,6 @@ fn via_detail_limits_accept_exact_boundaries_and_fail_closed_above_them() {
         .vias()
         .collect::<Result<Vec<_>, _>>()
         .expect("exact limits");
-
-    for limits in [
-        PcbLimits {
-            max_via_header_scalars: 2,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_via_children: 10,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_via_policy_children: 1,
-            ..PcbLimits::default()
-        },
-    ] {
-        let error = PcbView::parse(SOURCE, limits)
-            .expect("lazy via limit")
-            .vias()
-            .collect::<Result<Vec<_>, _>>()
-            .expect_err("resource limit");
-        assert_eq!(error.kind, ErrorKind::ResourceLimit);
-    }
 }
 
 #[test]

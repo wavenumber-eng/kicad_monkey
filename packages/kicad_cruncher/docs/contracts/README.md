@@ -23,7 +23,7 @@ Current contracts:
 - `source_relink.a0.schema.json` defines the optional `project-lib`
   `source_relink.json` dry-run/apply report.
 - `toon_manifest.a0.schema.json` defines the portable digest-indexed artifact
-  manifest emitted by the native `toon` command.
+  manifest emitted by the Python and native `toon` command.
 - `toon_timings.a0.schema.json` defines the optional machine-readable phase and
   model-work profile emitted by native `toon --timings`. Both Toon contracts
   carry assembly enablement and base/named/all variant provenance; scoped SVG

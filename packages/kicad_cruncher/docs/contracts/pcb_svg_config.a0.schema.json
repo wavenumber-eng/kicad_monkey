@@ -23,7 +23,8 @@
             "$ref": "#/$defs/PcbSvgConfigPin1"
         },
         "components": {
-            "$ref": "#/$defs/PcbSvgConfigComponents"
+            "$ref": "#/$defs/PcbSvgConfigComponents",
+            "description": "Per-component overrides. A key that is a designator on the board is an exact, case-sensitive key for that part. Any other key is a selector, matched case-insensitively, as in assembly_designators.selector_overrides: a prefix (a key ending in *, or one of letters only, as \"TP\" or \"TP*\") or a range <P><n>-<P2><m> (P any run of non-digits, P2 empty or P, either order, as \"U5-U15\" or \"U$1-U$9\"); a key that is neither matches nothing. Every matching entry applies field by field, selector keys in file order with a later key over an earlier one, then the exact key; style mappings merge key by key. A newly written config holds the generated entries of kcr's assembly part rules."
         },
         "layer_outputs": {
             "$ref": "#/$defs/PcbSvgConfigLayerOutputs"
@@ -60,7 +61,8 @@
                     ]
                 },
                 "canvas": {
-                    "$ref": "#/$defs/PcbSvgConfigGlobalCanvas"
+                    "$ref": "#/$defs/PcbSvgConfigGlobalCanvas",
+                    "description": "The one canvas of every view and layer output of a board: bounds \"board_outline\" fits the Edge.Cuts outline at the global board_outline.line_width_mm, drawn or not (all geometry when the board has no outline); \"all_geometry\" fits all source geometry. Either grows by margin_mm. Toon keeps its own side frame."
                 },
                 "include_metadata": {
                     "type": "boolean"
@@ -120,9 +122,14 @@
                         },
                         {
                             "type": "string",
+                            "const": "pad_shape"
+                        },
+                        {
+                            "type": "string",
                             "const": "none"
                         }
-                    ]
+                    ],
+                    "description": "The projection of standalone ASSEMBLY_HLR_TOP/BOTTOM and ASSEMBLY_DESIGNATORS_* layer outputs only, for a component that sets none; configured views use their assembly_hlr_mode."
                 },
                 "dnp_projection": {
                     "anyOf": [
@@ -145,6 +152,10 @@
                         {
                             "type": "string",
                             "const": "pad_bounds"
+                        },
+                        {
+                            "type": "string",
+                            "const": "pad_shape"
                         },
                         {
                             "type": "string",
@@ -455,9 +466,14 @@
                         },
                         {
                             "type": "string",
+                            "const": "pad_shape"
+                        },
+                        {
+                            "type": "string",
                             "const": "none"
                         }
-                    ]
+                    ],
+                    "description": "How the view's ASSEMBLY_HLR_* layers draw a component that sets no projection, \"detail\" when unset; its designators fit the same geometry."
                 },
                 "styles": {
                     "$ref": "#/$defs/StyleTable"
@@ -533,6 +549,15 @@
                 },
                 "assembly_hlr": {
                     "$ref": "#/$defs/StyleTableAssemblyHlr"
+                },
+                "silkscreen_component_graphics": {
+                    "$ref": "#/$defs/StyleTableSilkscreen"
+                },
+                "silkscreen_designators": {
+                    "$ref": "#/$defs/StyleTableSilkscreen"
+                },
+                "silkscreen_board_graphics": {
+                    "$ref": "#/$defs/StyleTableSilkscreen"
                 }
             },
             "unevaluatedProperties": {
@@ -578,15 +603,23 @@
                         },
                         {
                             "type": "string",
+                            "const": "pad_shape"
+                        },
+                        {
+                            "type": "string",
                             "const": "none"
                         }
-                    ]
+                    ],
+                    "description": "How the assembly HLR draws the component, over the view's assembly_hlr_mode. \"pad_bounds\" is the box around every pad land on the side, non-plated holes included; \"pad_shape\" outlines each copper pad on the side in its own shape and each non-plated hole; \"none\" draws nothing. The fixed-mode tokens (ASSEMBLY_HLR_*_OUTLINE and _DETAIL, ASSEMBLY_BOUNDS_*) keep their own mode over it."
                 },
                 "assembly_hlr": {
                     "$ref": "#/$defs/ComponentOverrideAssemblyHlr"
                 },
                 "assembly_designators": {
                     "$ref": "#/$defs/ComponentOverrideAssemblyDesignators"
+                },
+                "illustration": {
+                    "$ref": "#/$defs/ComponentIllustration"
                 },
                 "pin1_enabled": {
                     "type": "boolean"
@@ -687,7 +720,8 @@
                     "type": "boolean"
                 },
                 "color": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "The film colour, or \"auto\": the board's saved solder-mask colour for the view's side."
                 },
                 "opacity": {
                     "type": "number",
@@ -869,11 +903,27 @@
         "StyleTableAssemblyDesignators": {
             "type": "object",
             "properties": {
-                "enabled": {
-                    "type": "boolean"
-                },
                 "color": {
                     "type": "string"
+                },
+                "opacity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                },
+                "stroke_color": {
+                    "type": "string"
+                },
+                "stroke_width_mm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "stroke_width_pct": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "enabled": {
+                    "type": "boolean"
                 },
                 "font_family": {
                     "type": "string"
@@ -890,31 +940,14 @@
                 },
                 "box_fill_ratio": {
                     "type": "number",
-                    "exclusiveMinimum": 0,
-                    "maximum": 1
-                },
-                "min_font_size_mm": {
-                    "type": "number",
-                    "minimum": 0
+                    "description": "The share of the part's label area the designator may fill, clamped to 0.05..1 (a value outside warns), as Altium Cruncher."
                 },
                 "max_font_size_mm": {
                     "type": "number",
                     "minimum": 0
                 },
-                "rotation_aspect_threshold": {
-                    "type": "number",
-                    "exclusiveMinimum": 0
-                },
-                "rotation_direction": {
-                    "$ref": "#/$defs/RotationDirection"
-                },
                 "selector_overrides": {
                     "$ref": "#/$defs/StyleTableAssemblyDesignatorsSelectorOverrides"
-                },
-                "opacity": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 1
                 }
             },
             "unevaluatedProperties": {}
@@ -940,6 +973,19 @@
             },
             "unevaluatedProperties": {}
         },
+        "StyleTableSilkscreen": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "color": {
+                    "type": "string",
+                    "description": "The silkscreen colour, or \"contrast\": black on a white mask, else near-white, against the view's resolved film colour."
+                }
+            },
+            "unevaluatedProperties": {}
+        },
         "StyleTableExtension": {
             "type": "object",
             "properties": {},
@@ -952,48 +998,41 @@
         },
         "ComponentOverrideAssemblyDesignators": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "color": {
+                    "type": "string"
+                },
+                "opacity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                },
+                "stroke_color": {
+                    "type": "string"
+                },
+                "stroke_width_mm": {
+                    "type": "number",
+                    "minimum": 0
+                },
+                "stroke_width_pct": {
+                    "type": "number",
+                    "minimum": 0
+                }
+            },
             "unevaluatedProperties": {}
         },
-        "RotationDirection": {
-            "anyOf": [
-                {
-                    "type": "string",
-                    "const": "cw"
-                },
-                {
-                    "type": "string",
-                    "const": "clockwise"
-                },
-                {
-                    "type": "string",
-                    "const": "right"
-                },
-                {
-                    "$ref": "#/$defs/Positive90"
-                },
-                {
-                    "$ref": "#/$defs/Ninety"
-                },
-                {
-                    "type": "string",
-                    "const": "ccw"
-                },
-                {
-                    "type": "string",
-                    "const": "counterclockwise"
-                },
-                {
-                    "$ref": "#/$defs/CounterClockwiseHyphenated"
-                },
-                {
-                    "type": "string",
-                    "const": "left"
-                },
-                {
-                    "$ref": "#/$defs/Negative90"
+        "ComponentIllustration": {
+            "type": "object",
+            "properties": {
+                "opacity": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
                 }
-            ]
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            }
         },
         "StyleTableAssemblyDesignatorsSelectorOverrides": {
             "type": "object",
@@ -1001,22 +1040,6 @@
             "unevaluatedProperties": {
                 "$ref": "#/$defs/StyleTableAssemblyDesignatorsSelectorOverridesExtension"
             }
-        },
-        "Positive90": {
-            "type": "string",
-            "const": "+90"
-        },
-        "Ninety": {
-            "type": "string",
-            "const": "90"
-        },
-        "CounterClockwiseHyphenated": {
-            "type": "string",
-            "const": "counter-clockwise"
-        },
-        "Negative90": {
-            "type": "string",
-            "const": "-90"
         },
         "StyleTableAssemblyDesignatorsSelectorOverridesExtension": {
             "type": "object",

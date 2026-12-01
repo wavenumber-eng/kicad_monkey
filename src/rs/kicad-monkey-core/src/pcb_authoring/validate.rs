@@ -13,7 +13,11 @@ use crate::board_plotter_ir::BoardTextVariables;
 use crate::sexpr::ErrorKind;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn board(value: &AuthoredPcb, limits: PcbAuthoringLimits) -> Result<(), Error> {
+/// Validate a whole board; the result is what the writer reports about it.
+pub(super) fn board(
+    value: &AuthoredPcb,
+    limits: PcbAuthoringLimits,
+) -> Result<Vec<PcbAuthoringWarning>, Error> {
     supported_version(value.version)?;
     let mut state = Validation::new(limits);
     state.text(&value.generator)?;
@@ -34,7 +38,7 @@ pub(super) fn board(value: &AuthoredPcb, limits: PcbAuthoringLimits) -> Result<(
     state.board_properties(&value.properties)?;
     state.board_artwork(value, &nets, &layers)?;
     for occurrence in &value.footprints {
-        state.occurrence(occurrence, &nets, &layers)?;
+        state.occurrence(occurrence, Some(&nets), Some(&layers))?;
     }
     for via in &value.vias {
         state.via(via, &nets, &layers)?;
@@ -49,19 +53,21 @@ pub(super) fn board(value: &AuthoredPcb, limits: PcbAuthoringLimits) -> Result<(
         state.zone(zone, &nets, &layers)?;
     }
     for area in &value.rule_areas {
-        state.rule_area(area, &layers)?;
+        state.rule_area(area, Some(&layers))?;
     }
     state.groups(value)?;
     state.resources(&value.embedded_files)?;
     validate_board_resource_namespace(value)?;
     validate_board_model_resource_associations(value)?;
-    state.finish()
+    state.finish()?;
+    Ok(state.warnings)
 }
 
+/// Validate a standalone footprint; the result is what the writer reports.
 pub(super) fn footprint(
     value: &AuthoredStandaloneFootprint,
     limits: PcbAuthoringLimits,
-) -> Result<(), Error> {
+) -> Result<Vec<PcbAuthoringWarning>, Error> {
     supported_version(value.version)?;
     let mut state = Validation::new(limits);
     for text in [&value.generator, &value.generator_version, &value.layer] {
@@ -80,6 +86,63 @@ pub(super) fn footprint(
     require_footprint_root_layer(&value.layer, None)?;
     state.footprint(&value.footprint, None, None, None)?;
     validate_standalone_model_resource_associations(&value.footprint)?;
+    state.finish()?;
+    Ok(state.warnings)
+}
+
+pub(super) fn occurrence_fragment(
+    value: &AuthoredFootprintOccurrence,
+    limits: PcbAuthoringLimits,
+) -> Result<(), Error> {
+    let mut state = Validation::new(limits);
+    state.occurrence(value, None, None)?;
+    state.finish()
+}
+
+pub(super) fn zone_fragment(
+    value: &AuthoredZone,
+    layers: &[AuthoredLayer],
+    nets: &[AuthoredNet],
+    limits: PcbAuthoringLimits,
+) -> Result<(), Error> {
+    let mut state = Validation::new(limits);
+    let layers = state.layers(layers)?;
+    let nets = state.nets(nets)?;
+    state.zone(value, &nets, &layers)?;
+    state.finish()
+}
+
+pub(super) fn board_text_fragment(
+    value: &AuthoredBoardText,
+    layers: &[AuthoredLayer],
+    limits: PcbAuthoringLimits,
+) -> Result<(), Error> {
+    let mut state = Validation::new(limits);
+    let layers = state.layers(layers)?;
+    state.board_text(value, &layers)?;
+    state.finish()
+}
+
+pub(super) fn knockout_input(
+    value: &AuthoredBoardText,
+    cache: &TextRenderCache,
+    limits: PcbAuthoringLimits,
+) -> Result<(), Error> {
+    let mut state = Validation::new(limits);
+    state.text(&value.text)?;
+    state.point(value.at)?;
+    finite(value.angle_degrees, "board text angle")?;
+    state.effects(&value.effects)?;
+    state.identity(&value.uuid, "board text")?;
+    let expected = if value.text.contains("${") {
+        if cache.text.contains("${") {
+            return Err(invalid("knockout cache display text remains unresolved"));
+        }
+        cache.text.as_str()
+    } else {
+        value.text.as_str()
+    };
+    state.render_cache(Some(cache), expected, value.angle_degrees, &value.effects)?;
     state.finish()
 }
 
@@ -103,17 +166,12 @@ fn validate_board_resource_namespace(value: &AuthoredPcb) -> Result<(), Error> {
     for resource in resources {
         let payload = (!matches!(resource.data, AuthoredResourceData::DeclarationOnly))
             .then_some(&resource.data);
-        let Some((file_type, authoritative_payload)) = namespace.get_mut(resource.name.as_str())
-        else {
+        let Some((_, authoritative_payload)) = namespace.get_mut(resource.name.as_str()) else {
             namespace.insert(&resource.name, (&resource.file_type, payload));
             continue;
         };
-        if *file_type != resource.file_type {
-            return Err(invalid(format!(
-                "resource {:?} has conflicting types in the effective board-wide namespace",
-                resource.name
-            )));
-        }
+        // Each footprint keeps its own embedded files (KiCad resolves a
+        // footprint's files first): one name may carry another category there.
         if let Some(payload) = payload {
             match authoritative_payload {
                 Some(previous) if *previous != payload => {
@@ -142,10 +200,15 @@ fn embedded_model_resource_name(model: &AuthoredModel) -> Result<Option<&str>, E
     Ok(Some(name))
 }
 
+/// The names a `kicad-embed://` model path can resolve to. KiCad looks an
+/// embedded file up by name only, whatever its type (KiCad 10.0.8
+/// `common/filename_resolver.cpp:271-299` takes the name after the URI prefix
+/// and `common/embedded_files.cpp:572-579` finds it with `m_files.find`; on
+/// load `pcbnew/board.cpp:1257-1275` matches footprint files to the board's by
+/// name), and KiCad itself saves a board's copy of a model typed `other`.
 fn model_resource_names(resources: &[AuthoredEmbeddedFile]) -> BTreeSet<&str> {
     resources
         .iter()
-        .filter(|resource| resource.file_type == "model")
         .map(|resource| resource.name.as_str())
         .collect()
 }
@@ -160,7 +223,7 @@ fn validate_standalone_model_resource_associations(
         };
         if !local.contains(name) {
             return Err(invalid(format!(
-                "embedded model path {:?} requires a matching local model resource declaration",
+                "embedded model path {:?} requires a local embedded file of that name",
                 model.path
             )));
         }
@@ -178,7 +241,7 @@ fn validate_board_model_resource_associations(value: &AuthoredPcb) -> Result<(),
             };
             if !local.contains(name) && !board.contains(name) {
                 return Err(invalid(format!(
-                    "embedded model path {:?} requires a matching local or board model resource declaration",
+                    "embedded model path {:?} requires a local or board embedded file of that name",
                     model.path
                 )));
             }
@@ -193,7 +256,9 @@ struct Validation {
     points: usize,
     string_bytes: usize,
     resource_input_bytes: usize,
-    identities: BTreeSet<String>,
+    /// How often each identity occurs, keyed by its lowercase spelling.
+    identities: BTreeMap<String, usize>,
+    warnings: Vec<PcbAuthoringWarning>,
 }
 
 impl Validation {
@@ -217,6 +282,12 @@ impl Validation {
         }
         for text_box in &value.text_boxes {
             self.text_box(text_box, Some(layers), None, None)?;
+        }
+        for barcode in &value.barcodes {
+            self.barcode(barcode, Some(layers), false)?;
+        }
+        for dimension in &value.dimensions {
+            self.dimension(dimension, layers)?;
         }
         Ok(())
     }
@@ -243,7 +314,8 @@ impl Validation {
             points: 0,
             string_bytes: 0,
             resource_input_bytes: 0,
-            identities: BTreeSet::new(),
+            identities: BTreeMap::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -285,17 +357,41 @@ impl Validation {
         Ok(())
     }
 
-    fn identity(&mut self, value: &str) -> Result<(), Error> {
+    /// Count one source identity. A repeated UUID is written as given and
+    /// reported: KiCad 10.0.8 loads a board's UUIDs as written, repeats
+    /// included (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp:
+    /// 8822-8842, `CurStrToKIID` mints a new one only when appending), and
+    /// saves them back as they are.
+    fn identity(&mut self, value: &str, kind: &str) -> Result<(), Error> {
         self.text(value)?;
         if !is_uuid(value) {
             return Err(invalid(format!("invalid KiCad UUID {value:?}")));
         }
         // UUID hex casing does not change identity; retain the authored spelling
         // in the source value and normalize only this comparison key.
-        if !self.identities.insert(value.to_ascii_lowercase()) {
-            return Err(invalid(format!("duplicate KiCad UUID {value:?}")));
+        let count = self
+            .identities
+            .entry(value.to_ascii_lowercase())
+            .or_default();
+        *count += 1;
+        if *count > 1 {
+            self.warnings.push(PcbAuthoringWarning {
+                code: PcbAuthoringWarningCode::UuidRepeated,
+                object_kind: kind.to_owned(),
+                uuid: Some(value.to_owned()),
+                message: format!(
+                    "the {kind}'s KiCad UUID {value:?} is repeated in the document; it was written as given, as KiCad loads and saves it"
+                ),
+            });
         }
         Ok(())
+    }
+
+    /// Whether an identity occurs more than once in the document so far.
+    fn repeated_identity(&self, value: &str) -> bool {
+        self.identities
+            .get(&value.to_ascii_lowercase())
+            .is_some_and(|count| *count > 1)
     }
 
     fn model(&mut self, model: &AuthoredModel) -> Result<(), Error> {
@@ -312,6 +408,9 @@ impl Validation {
         {
             finite(value, "model transform")?;
         }
+        if let Some(opacity) = model.opacity {
+            finite(opacity, "model opacity")?;
+        }
         Ok(())
     }
 
@@ -327,7 +426,7 @@ impl Validation {
             supported_token(
                 &resource.file_type,
                 "embedded resource type",
-                &["model", "font", "other"],
+                &["model", "font", "worksheet", "datasheet", "other"],
             )?;
             if !names.insert(&resource.name) {
                 return Err(invalid(format!(
@@ -649,14 +748,7 @@ fn footprint_cache_angle(angle_degrees: f64, unlocked: bool) -> f64 {
     if unlocked {
         return angle_degrees;
     }
-    let mut angle = angle_degrees.rem_euclid(360.0);
-    while angle > 90.0 {
-        angle -= 180.0;
-    }
-    while angle <= -90.0 {
-        angle += 180.0;
-    }
-    angle
+    crate::keep_upright_draw_angle(angle_degrees)
 }
 
 fn is_uuid(value: &str) -> bool {

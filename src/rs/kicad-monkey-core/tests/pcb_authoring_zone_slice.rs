@@ -7,7 +7,8 @@ use kicad_monkey_core::{
     AuthoredNetRef, AuthoredPcb, AuthoredPlacementConstraint, AuthoredPlacementSource,
     AuthoredPoint, AuthoredRestriction, AuthoredRoutingArc, AuthoredRuleArea, AuthoredSegment,
     AuthoredZone, AuthoredZoneFill, AuthoredZoneFilledPolygon, AuthoredZoneHatch,
-    AuthoredZonePadConnection, AuthoredZonePolygon, ErrorKind, PcbAuthoringLimits,
+    AuthoredZoneHatchBorder, AuthoredZoneHatchedFill, AuthoredZonePadConnection,
+    AuthoredZonePolygon, ErrorKind, PcbAuthoringLimits,
 };
 
 fn point(x_mm: f64, y_mm: f64) -> AuthoredPoint {
@@ -21,6 +22,7 @@ fn uuid(value: u64) -> String {
 fn polygon(points: &[(f64, f64)]) -> AuthoredZonePolygon {
     AuthoredZonePolygon {
         points: points.iter().map(|&(x, y)| point(x, y)).collect(),
+        arc_mids: Vec::new(),
     }
 }
 
@@ -89,13 +91,14 @@ fn authored_rule_areas_preserve_restrictions_placement_and_outline_order() {
     for (area, expected) in actual.iter().zip(&input.rule_areas) {
         assert_rule_area(area, expected);
     }
+    // A repeated UUID is written as given and reported, as KiCad loads it.
     let mut duplicate = input.clone();
     duplicate.rule_areas[1].uuid = duplicate.rule_areas[0].uuid.clone();
-    assert!(
-        duplicate
-            .canonical_text(PcbAuthoringLimits::default())
-            .is_err()
-    );
+    let written = duplicate
+        .canonical_text_with_warnings(PcbAuthoringLimits::default())
+        .expect("a repeated rule-area UUID is written");
+    assert_eq!(written.warnings.len(), 1);
+    assert_eq!(written.warnings[0].object_kind, "rule area");
     input.rule_areas[0].layers = vec!["Unknown".to_owned()];
     assert!(input.canonical_text(PcbAuthoringLimits::default()).is_err());
 }
@@ -103,6 +106,7 @@ fn authored_rule_areas_preserve_restrictions_placement_and_outline_order() {
 #[test]
 #[allow(
     clippy::cognitive_complexity,
+    clippy::too_many_lines,
     reason = "one semantic proof intentionally checks every authored zone/cache field"
 )]
 fn authored_zone_intent_and_fill_cache_chains_round_trip_exactly() {
@@ -158,6 +162,42 @@ fn authored_zone_intent_and_fill_cache_chains_round_trip_exactly() {
             (29.0, 1.0),
         ]
     );
+    // The same authoring proof also covers disabled saved state without
+    // discarding the recipe, and a non-symmetric hatch orientation.
+    for enabled in [false, true] {
+        let mut hatched = board();
+        let fill = hatched.zones[0].fill.as_mut().unwrap();
+        fill.enabled = enabled;
+        fill.hatch = Some(AuthoredZoneHatchedFill {
+            smoothing_level: 3,
+            smoothing_value: 0.3,
+            border: AuthoredZoneHatchBorder::MinThickness,
+            min_hole_area: 0.25,
+            ..AuthoredZoneHatchedFill::new(0.2, 0.3, 30.0)
+        });
+        let document = hatched.to_document(PcbAuthoringLimits::default()).unwrap();
+        let actual = document.view().unwrap().zones().next().unwrap().unwrap();
+        assert_eq!(actual.fill_enabled, enabled);
+        assert_eq!(actual.fill_mode.as_deref(), Some("hatch"));
+        assert_eq!(
+            (
+                actual.hatch_thickness,
+                actual.hatch_gap,
+                actual.hatch_orientation
+            ),
+            (Some(0.2), Some(0.3), Some(30.0))
+        );
+        assert_eq!(
+            (
+                actual.hatch_smoothing_level,
+                actual.hatch_smoothing_value,
+                actual.hatch_border_algorithm.as_deref(),
+                actual.hatch_min_hole_area
+            ),
+            (Some(3), Some(0.3), Some("min_thickness"), Some(0.25))
+        );
+        assert!(actual.unmodeled_fill_settings.is_empty());
+    }
     let segments = view
         .segments()
         .collect::<Result<Vec<_>, _>>()
@@ -445,5 +485,83 @@ fn assert_keepout(area: &kicad_monkey_core::PcbZone) {
             && keepout.has_pads
             && keepout.has_copperpour
             && keepout.has_footprints
+    );
+}
+
+#[test]
+fn actual_zone_fragment_uses_explicit_catalogues_and_existing_source_guards() {
+    let input = board();
+    let before = input.clone();
+    let fragment = input.zones[0]
+        .canonical_text(&input.layers, &input.nets, PcbAuthoringLimits::default())
+        .unwrap();
+    let text = format!("(kicad_pcb {fragment})");
+    let view =
+        kicad_monkey_core::PcbView::parse(&text, kicad_monkey_core::PcbLimits::default()).unwrap();
+    let parsed = view.zones().next().unwrap().unwrap();
+    assert_eq!(parsed.polygons.len(), input.zones[0].outlines.len());
+    assert_eq!(
+        parsed.filled_polygons.len(),
+        input.zones[0].filled_polygons.len()
+    );
+    assert_eq!(
+        parsed.filled_polygons[1].island,
+        input.zones[0].filled_polygons[1].island
+    );
+    let mut invalid_uuid = input.zones[0].clone();
+    invalid_uuid.uuid = "invalid".into();
+    assert!(
+        invalid_uuid
+            .canonical_text(&input.layers, &input.nets, PcbAuthoringLimits::default())
+            .is_err()
+    );
+    let mut nonfinite = input.zones[0].clone();
+    nonfinite.outlines[0].points[0].x_mm = f64::NAN;
+    assert!(
+        nonfinite
+            .canonical_text(&input.layers, &input.nets, PcbAuthoringLimits::default())
+            .is_err()
+    );
+    assert!(
+        input.zones[0]
+            .canonical_text(
+                &input.layers,
+                &input.nets,
+                PcbAuthoringLimits {
+                    max_points: 0,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        input.zones[0]
+            .canonical_text(
+                &input.layers,
+                &input.nets,
+                PcbAuthoringLimits {
+                    max_output_bytes: 1,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+    );
+    assert_eq!(input, before);
+    assert!(
+        input.zones[0]
+            .canonical_text(&[], &input.nets, PcbAuthoringLimits::default())
+            .is_err()
+    );
+    assert!(
+        input.zones[0]
+            .canonical_text(&input.layers, &[], PcbAuthoringLimits::default())
+            .is_err()
+    );
+    let mut changed = input.zones[0].clone();
+    changed.filled_polygons[0].layer = "B.Cu".into();
+    assert!(
+        changed
+            .canonical_text(&input.layers, &input.nets, PcbAuthoringLimits::default())
+            .is_err()
     );
 }

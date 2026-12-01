@@ -3,7 +3,7 @@
 use crate::plotter_types::{PlotterOperation, PlotterText, PlotterTextHAlign, PlotterTextVAlign};
 use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, Sexp};
 use crate::text_metadata::parse_text_effects;
-use crate::{KiCadColor, KiCadTextEffects, SymbolPlotLimits};
+use crate::{KiCadColor, KiCadTextEffects};
 use std::collections::BTreeMap;
 
 const DEFAULT_PIN_NAME_OFFSET_MM: f64 = 0.508;
@@ -67,6 +67,10 @@ pub(crate) struct SymbolTextSettings {
     pin_names_offset: f64,
     pin_names_hide: bool,
     pin_numbers_hide: bool,
+    /// Extra distance from the pin for pin numbers and for pin names drawn
+    /// beside the pin: `SCH_PIN::PlotPinTexts`'s `pinTextOffset`. Zero for
+    /// library-symbol plots; see [`Self::with_pin_text_offset_nm`].
+    pin_text_offset_nm: i64,
 }
 
 impl SymbolTextSettings {
@@ -82,48 +86,44 @@ impl SymbolTextSettings {
                 .unwrap_or(DEFAULT_PIN_NAME_OFFSET_MM),
             pin_names_hide: pin_names.is_some_and(hidden),
             pin_numbers_hide: child(form, "pin_numbers").is_some_and(hidden),
+            pin_text_offset_nm: 0,
         })
+    }
+
+    /// KiCad 10.0.8 plots pin numbers, and pin names drawn beside the pin,
+    /// `pinTextOffset` further from the pin than the 10.99 builds did
+    /// (eeschema/sch_pin.cpp:910-914, KiCad 9773c27e0f, issue 24796).
+    /// Schematic pages pass it; library-symbol plots keep zero.
+    pub(crate) const fn with_pin_text_offset_nm(mut self, offset_nm: i64) -> Self {
+        self.pin_text_offset_nm = offset_nm;
+        self
     }
 }
 
 pub(crate) struct SymbolTextBudget {
-    max_carriers: usize,
-    max_bytes: usize,
     carriers: usize,
     bytes: usize,
 }
 
 impl SymbolTextBudget {
-    pub(crate) fn new(limits: SymbolPlotLimits) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            max_carriers: limits.max_text_carriers,
-            max_bytes: limits.max_text_bytes,
             carriers: 0,
             bytes: 0,
         }
     }
 
     fn remaining_bytes(&self) -> Result<usize, Error> {
-        self.max_bytes
-            .checked_sub(self.bytes)
-            .ok_or_else(text_limit)
+        Ok(usize::MAX)
     }
 
     fn charge_carrier(&mut self) -> Result<(), Error> {
-        self.carriers = self
-            .carriers
-            .checked_add(1)
-            .filter(|count| *count <= self.max_carriers)
-            .ok_or_else(text_limit)?;
+        self.carriers = self.carriers.checked_add(1).ok_or_else(text_limit)?;
         Ok(())
     }
 
     fn retain_bytes(&mut self, text: &str) -> Result<(), Error> {
-        self.bytes = self
-            .bytes
-            .checked_add(text.len())
-            .filter(|bytes| *bytes <= self.max_bytes)
-            .ok_or_else(text_limit)?;
+        self.bytes = self.bytes.checked_add(text.len()).ok_or_else(text_limit)?;
         Ok(())
     }
 }
@@ -173,6 +173,22 @@ pub(crate) fn pin_text_operations(
     budget: &mut SymbolTextBudget,
     position: Position,
 ) -> Result<Vec<PlotterOperation>, Error> {
+    placed_pin_text_operations(form, settings, default_line_width_nm, budget, position, Ok)
+}
+
+/// Pin name and number text for a pin whose library coordinates `place` maps
+/// onto the page. Like `SCH_PIN::Plot` (eeschema/sch_pin.cpp:1400-1425), the
+/// pin is placed first and `PlotPinTexts` lays its text out on the page from
+/// the placed pin's draw orientation, so the text is always upright or reads
+/// upwards and sits on KiCad's side of the pin whatever the rotation or mirror.
+pub(crate) fn placed_pin_text_operations(
+    form: &Sexp,
+    settings: SymbolTextSettings,
+    default_line_width_nm: Option<i64>,
+    budget: &mut SymbolTextBudget,
+    position: Position,
+    place: impl Fn([i64; 2]) -> Result<[i64; 2], Error>,
+) -> Result<Vec<PlotterOperation>, Error> {
     let name_form = child(form, "name");
     for _ in 0..child_count(form, "name") {
         budget.charge_carrier()?;
@@ -183,7 +199,7 @@ pub(crate) fn pin_text_operations(
     if hidden(form) {
         return Ok(Vec::new());
     }
-    let geometry = pin_geometry(form, position)?;
+    let geometry = pin_geometry(form, position, place)?;
     let name = name_form
         .and_then(|value| value_at(value, 1))
         .unwrap_or_default();
@@ -211,7 +227,7 @@ pub(crate) fn pin_text_operations(
             name,
             name_effects.unwrap_or_default(),
             geometry,
-            settings.pin_names_offset,
+            settings,
             budget,
             position,
         )?;
@@ -240,28 +256,40 @@ struct PinNumberInput<'a> {
     position: Position,
 }
 
-fn pin_geometry(form: &Sexp, position: Position) -> Result<PinGeometry, Error> {
+fn pin_geometry(
+    form: &Sexp,
+    position: Position,
+    place: impl Fn([i64; 2]) -> Result<[i64; 2], Error>,
+) -> Result<PinGeometry, Error> {
     let at = child(form, "at");
     let x = numeric_or_missing(at, 1, 0.0, position)?;
     let y = numeric_or_missing(at, 2, 0.0, position)?;
     let angle = angle_or_default(at, 3, position)?;
     let length = numeric_or_missing(child(form, "length"), 1, 2.54, position)?;
-    let pos_x = mm_to_nm(x, position)?;
-    let pos_y = mm_to_nm(-y, position)?;
+    let local_x = mm_to_nm(x, position)?;
+    let local_y = mm_to_nm(-y, position)?;
     let length_nm = mm_to_nm(length, position)?;
-    let (root_x, root_y) = pin_root(
+    let (local_root_x, local_root_y) = pin_root(
         PinRootInput {
             x,
             y,
             angle,
             length,
-            pos_x,
-            pos_y,
+            pos_x: local_x,
+            pos_y: local_y,
             length_nm,
         },
         position,
     )?;
-    let (direction_x, direction_y) = pin_direction(angle);
+    let (local_direction_x, local_direction_y) = pin_direction(angle);
+    let [pos_x, pos_y] = place([local_x, local_y])?;
+    let [root_x, root_y] = place([local_root_x, local_root_y])?;
+    let [tip_x, tip_y] = place([
+        coordinate_add(local_x, local_direction_x, position)?,
+        coordinate_add(local_y, local_direction_y, position)?,
+    ])?;
+    let direction_x = coordinate_add(tip_x, -pos_x, position)?;
+    let direction_y = coordinate_add(tip_y, -pos_y, position)?;
     let horizontal = direction_x.abs() >= direction_y.abs();
     Ok(PinGeometry {
         root_x,
@@ -303,7 +331,7 @@ fn append_pin_number(
     {
         style.pen_width_nm = default_line_width_nm;
     }
-    let clearance = coordinate_add(PIN_TEXT_MARGIN_NM, style.pen_width_nm, position)?;
+    let clearance = pin_text_clearance(style.pen_width_nm, settings, position)?;
     let midpoint_x = midpoint(geometry.root_x, geometry.pos_x, position)?;
     let midpoint_y = midpoint(geometry.root_y, geometry.pos_y, position)?;
     let (x, y, v_align) = if settings.pin_names_offset > 0.0 || !draws_name {
@@ -360,14 +388,17 @@ fn append_pin_name(
     name: &str,
     effects: KiCadTextEffects,
     geometry: PinGeometry,
-    offset_mm: f64,
+    settings: SymbolTextSettings,
     budget: &mut SymbolTextBudget,
     position: Position,
 ) -> Result<(), Error> {
     let style = resolved_style(&effects, false, false, PIN_NAME_COLOR, position)?;
-    let clearance = coordinate_add(PIN_TEXT_MARGIN_NM, style.pen_width_nm, position)?;
+    // Only a name drawn beside the pin uses the clearance; a name inside the
+    // body sits at the library's pin-name offset.
+    let clearance = pin_text_clearance(style.pen_width_nm, settings, position)?;
     let midpoint_x = midpoint(geometry.root_x, geometry.pos_x, position)?;
     let midpoint_y = midpoint(geometry.root_y, geometry.pos_y, position)?;
+    let offset_mm = settings.pin_names_offset;
     let (x, y, h_align, v_align) = if offset_mm > 0.0 {
         let offset = mm_to_nm(offset_mm, position)?;
         if geometry.horizontal {
@@ -634,6 +665,17 @@ fn coordinate_add(left: i64, right: i64, position: Position) -> Result<i64, Erro
     derived_coordinate(left as i128 + right as i128, position)
 }
 
+/// `SCH_PIN::PlotPinTexts`'s `name_offset`/`num_offset`: the pin-text offset,
+/// `PIN_TEXT_MARGIN` and the text pen width.
+fn pin_text_clearance(
+    pen_width_nm: i64,
+    settings: SymbolTextSettings,
+    position: Position,
+) -> Result<i64, Error> {
+    let margin = coordinate_add(PIN_TEXT_MARGIN_NM, settings.pin_text_offset_nm, position)?;
+    coordinate_add(margin, pen_width_nm, position)
+}
+
 fn midpoint(left: i64, right: i64, position: Position) -> Result<i64, Error> {
     derived_coordinate((left as i128 + right as i128).div_euclid(2), position)
 }
@@ -675,11 +717,10 @@ fn hidden(form: &Sexp) -> bool {
         || child(form, "hide").and_then(|value| value_at(value, 1)) == Some("yes")
 }
 
-fn push_bounded(output: &mut String, value: &str, max_bytes: usize) -> Result<(), Error> {
+fn push_bounded(output: &mut String, value: &str, _max_bytes: usize) -> Result<(), Error> {
     output
         .len()
         .checked_add(value.len())
-        .filter(|bytes| *bytes <= max_bytes)
         .ok_or_else(text_limit)?;
     output.push_str(value);
     Ok(())

@@ -24,7 +24,7 @@ def test_build_ir_coverage_report_counts_ir_and_recorder_outputs(tmp_path):
                         "name": "demo.1",
                         "status": "active",
                         "origin": "real_world_recorder",
-                        "recorder_file": "projects/demo/reference_output/recorder_dumps/demo.1.json",
+                        "recorder_file": "projects/demo/reference_output/recorder_dumps/demo.demo.svg.json",
                         "output_root": "projects/demo/output",
                     }
                 ]
@@ -79,7 +79,7 @@ def test_build_ir_coverage_report_counts_ir_and_recorder_outputs(tmp_path):
 
     recorder_dir = root / "projects" / "demo" / "reference_output" / "recorder_dumps"
     recorder_dir.mkdir(parents=True)
-    (recorder_dir / "demo.1.json").write_text(
+    (recorder_dir / "demo.demo.svg.json").write_text(
         json.dumps(
             {
                 "schema": "kicad.plotter_recorder.v1",

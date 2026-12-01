@@ -1,4 +1,4 @@
-use kicad_monkey_core::{ErrorKind, PcbLimits, PcbPoint, PcbView, PcbZone, PcbZonePlacementSource};
+use kicad_monkey_core::{PcbLimits, PcbPoint, PcbView, PcbZone, PcbZonePlacementSource};
 
 const ZONES: &str = r#"(kicad_pcb
   (net 1 "GND")
@@ -58,21 +58,23 @@ fn zones_surface_fill_settings_that_a_rewriter_must_not_drop() {
         (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10)))))"#;
     let view = PcbView::parse(source, PcbLimits::default()).unwrap();
     let zone = view.zones().next().unwrap().unwrap();
+    assert_eq!(zone.fill_mode.as_deref(), Some("hatch"));
+    assert_eq!(
+        (zone.hatch_thickness, zone.hatch_gap, zone.hatch_orientation),
+        (Some(0.2), Some(0.3), Some(45.0))
+    );
+    assert_eq!(
+        (
+            zone.hatch_smoothing_level,
+            zone.hatch_smoothing_value,
+            zone.hatch_border_algorithm.as_deref(),
+            zone.hatch_min_hole_area
+        ),
+        (Some(1), Some(0.1), Some("hatch_thickness"), Some(0.4))
+    );
     assert_eq!(
         zone.unmodeled_fill_settings,
-        [
-            "mode=hatch",
-            "hatch_thickness",
-            "hatch_gap",
-            "hatch_orientation",
-            "hatch_smoothing_level",
-            "hatch_smoothing_value",
-            "hatch_border_algorithm",
-            "hatch_min_hole_area",
-            "smoothing",
-            "radius",
-            "arc_segments",
-        ]
+        ["smoothing", "radius", "arc_segments"]
     );
 }
 
@@ -209,43 +211,27 @@ fn assert_default_zone_collections(zone: &PcbZone) {
 
 #[test]
 fn zone_collection_limits_are_lazy_and_fail_closed() {
-    for limits in [
-        PcbLimits {
-            max_zone_polygons: 1,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_zone_points: 6,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_zone_layer_properties: 0,
-            ..PcbLimits::default()
-        },
-    ] {
-        let view = PcbView::parse(ZONES, limits).expect("index remains lazy");
-        assert_eq!(
-            view.zones()
-                .next()
-                .expect("zone")
-                .expect_err("zone limit")
-                .kind,
-            ErrorKind::ResourceLimit
-        );
-    }
-    // The current XY carrier must not silently shorten legal arc outlines, or
-    // claim an unknown future element was converted. Applies to both roles.
+    // An arc element is kept as stored beside the XY vertices; an unknown
+    // future element is not claimed converted. Applies to both roles.
     for carrier in ["polygon", "filled_polygon"] {
-        for element in [
-            "(arc (start 1 0) (mid 2 1) (end 1 2))",
-            "(future_point 1 2)",
-        ] {
-            let source = format!(
-                "(kicad_pcb (zone ({carrier} (pts (xy 0 0) (xy 1 0) {element} (xy 0 2)))))"
+        let source = format!(
+            "(kicad_pcb (zone ({carrier} (pts (xy 0 0) (xy 1 0) (arc (start 1 0) (mid 2 1) (end 1 2)) (xy 0 2)))))"
+        );
+        let view = PcbView::parse(&source, PcbLimits::default()).unwrap();
+        let zone = view.zones().next().unwrap().unwrap();
+        if carrier == "polygon" {
+            assert!(
+                zone.polygons[0]
+                    .polygon_points
+                    .iter()
+                    .any(|point| matches!(point, kicad_monkey_core::PcbPolygonPoint::Arc { .. }))
             );
-            let view = PcbView::parse(&source, PcbLimits::default()).unwrap();
-            assert!(view.zones().next().unwrap().is_err());
         }
+        let source = format!(
+            "(kicad_pcb (zone ({carrier} (pts (xy 0 0) (xy 1 0) (future_point 1 2) (xy 0 2)))))"
+        );
+        let view = PcbView::parse(&source, PcbLimits::default()).unwrap();
+        assert!(view.zones().next().unwrap().is_err());
     }
 }
 

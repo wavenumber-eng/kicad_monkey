@@ -5,13 +5,15 @@ namespace KiCadCruncher;
 
 alias SyntheticLayer = "BOARD_SUBSTRATE" | "BOARD_OUTLINE" | "BOARD_CUTOUTS" | "DRILLS" | "SLOTS" | "SOLDERMASK_FILM_TOP" | "SOLDERMASK_FILM_BOTTOM" | "ILLUSTRATION_TOP" | "ILLUSTRATION_BOTTOM" | "ASSEMBLY_HLR_TOP" | "ASSEMBLY_HLR_BOTTOM" | "ASSEMBLY_DESIGNATORS_TOP" | "ASSEMBLY_DESIGNATORS_BOTTOM" | "PIN1_TOP" | "PIN1_BOTTOM" | "ASSEMBLY_HLR_TOP_OUTLINE" | "ASSEMBLY_HLR_BOTTOM_OUTLINE" | "ASSEMBLY_HLR_TOP_DETAIL" | "ASSEMBLY_HLR_BOTTOM_DETAIL" | "ASSEMBLY_BOUNDS_TOP_MODEL" | "ASSEMBLY_BOUNDS_BOTTOM_MODEL" | "ASSEMBLY_BOUNDS_TOP_PADS" | "ASSEMBLY_BOUNDS_BOTTOM_PADS";
 
-alias ProjectionMode = "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "none";
+alias ProjectionMode = "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "pad_shape" | "none";
 
 model ComponentOverride {
   "side"?: "top" | "bottom";
+  @doc("How the assembly HLR draws the component, over the view's assembly_hlr_mode. \"pad_bounds\" is the box around every pad land on the side, non-plated holes included; \"pad_shape\" outlines each copper pad on the side in its own shape and each non-plated hole; \"none\" draws nothing. The fixed-mode tokens (ASSEMBLY_HLR_*_OUTLINE and _DETAIL, ASSEMBLY_BOUNDS_*) keep their own mode over it.")
   "projection"?: ProjectionMode;
   "assembly_hlr"?: ComponentOverrideAssemblyHlr;
   "assembly_designators"?: ComponentOverrideAssemblyDesignators;
+  "illustration"?: ComponentIllustration;
   "pin1_enabled"?: boolean;
   "pin1_pad"?: string;
   "cathode_pad"?: string;
@@ -20,12 +22,25 @@ model ComponentOverride {
   "show_designator"?: boolean;
 }
 
+model ComponentIllustration {
+  @minValue(0) @maxValue(1) "opacity"?: float64;
+}
+
 model ComponentOverrideAssemblyHlr {
   ...Record<unknown>;
 }
 
 model ComponentOverrideAssemblyDesignators {
   ...Record<unknown>;
+  ...LabelPaintOptions;
+}
+
+model LabelPaintOptions {
+  "color"?: string;
+  @minValue(0) @maxValue(1) "opacity"?: float64;
+  "stroke_color"?: string;
+  @minValue(0) "stroke_width_mm"?: float64;
+  @minValue(0) "stroke_width_pct"?: float64;
 }
 
 model StyleTable {
@@ -40,6 +55,9 @@ model StyleTable {
   "pin1_marker"?: StyleTablePin1Marker;
   "assembly_designators"?: StyleTableAssemblyDesignators;
   "assembly_hlr"?: StyleTableAssemblyHlr;
+  "silkscreen_component_graphics"?: StyleTableSilkscreen;
+  "silkscreen_designators"?: StyleTableSilkscreen;
+  "silkscreen_board_graphics"?: StyleTableSilkscreen;
 }
 
 model StyleTableIllustration {
@@ -66,10 +84,18 @@ model StyleTableBoardSubstrate {
 model StyleTableSoldermaskFilm {
   ...Record<unknown>;
   "enabled"?: boolean;
+  @doc("The film colour, or \"auto\": the board's saved solder-mask colour for the view's side.")
   "color"?: string;
   @minValue(0)
   @maxValue(1)
   "opacity"?: float64;
+}
+
+model StyleTableSilkscreen {
+  ...Record<unknown>;
+  "enabled"?: boolean;
+  @doc("The silkscreen colour, or \"contrast\": black on a white mask, else near-white, against the view's resolved film colour.")
+  "color"?: string;
 }
 
 model StyleTableExtension {
@@ -142,24 +168,15 @@ model StyleTablePin1Marker {
 
 model StyleTableAssemblyDesignators {
   ...Record<unknown>;
+  ...LabelPaintOptions;
   "enabled"?: boolean;
-  "color"?: string;
   "font_family"?: string;
   "font_weight"?: string | float64;
-  @minValueExclusive(0)
-  @maxValue(1)
+  @doc("The share of the part's label area the designator may fill, clamped to 0.05..1 (a value outside warns), as Altium Cruncher.")
   "box_fill_ratio"?: float64;
   @minValue(0)
-  "min_font_size_mm"?: float64;
-  @minValue(0)
   "max_font_size_mm"?: float64;
-  @minValueExclusive(0)
-  "rotation_aspect_threshold"?: float64;
-  "rotation_direction"?: RotationDirection;
   "selector_overrides"?: StyleTableAssemblyDesignatorsSelectorOverrides;
-  @minValue(0)
-  @maxValue(1)
-  "opacity"?: float64;
 }
 
 model StyleTableAssemblyDesignatorsSelectorOverrides {
@@ -211,6 +228,7 @@ model PcbSvgConfig {
   "dnp"?: PcbSvgConfigDnp;
   "diodes"?: PcbSvgConfigDiodes;
   "pin1"?: PcbSvgConfigPin1;
+  @doc("Per-component overrides. A key that is a designator on the board is an exact, case-sensitive key for that part. Any other key is a selector, matched case-insensitively, as in assembly_designators.selector_overrides: a prefix (a key ending in *, or one of letters only, as \"TP\" or \"TP*\") or a range <P><n>-<P2><m> (P any run of non-digits, P2 empty or P, either order, as \"U5-U15\" or \"U$1-U$9\"); a key that is neither matches nothing. Every matching entry applies field by field, selector keys in file order with a later key over an earlier one, then the exact key; style mappings merge key by key. A newly written config holds the generated entries of kcr's assembly part rules.")
   "components"?: PcbSvgConfigComponents;
   "layer_outputs": PcbSvgConfigLayerOutputs;
   "views": (PcbSvgConfigViewsItem)[];
@@ -219,6 +237,7 @@ model PcbSvgConfig {
 model PcbSvgConfigGlobal {
   ...Record<unknown>;
   "pcbdoc"?: string | null;
+  @doc("The one canvas of every view and layer output of a board: bounds \"board_outline\" fits the Edge.Cuts outline at the global board_outline.line_width_mm, drawn or not (all geometry when the board has no outline); \"all_geometry\" fits all source geometry. Either grows by margin_mm. Toon keeps its own side frame.")
   "canvas"?: PcbSvgConfigGlobalCanvas;
   "include_metadata"?: boolean;
   "show_empty_layers"?: boolean;
@@ -239,6 +258,7 @@ model PcbSvgConfigGlobalCanvas {
 }
 
 model PcbSvgConfigAssembly {
+  @doc("The projection of standalone ASSEMBLY_HLR_TOP/BOTTOM and ASSEMBLY_DESIGNATORS_* layer outputs only, for a component that sets none; configured views use their assembly_hlr_mode.")
   "default_projection"?: ProjectionMode;
   "dnp_projection"?: ProjectionMode;
   "designator_color"?: string;
@@ -298,25 +318,10 @@ model PcbSvgConfigViewsItem {
   "output_svg"?: string;
   "layers": (string)[];
   "mirror"?: boolean;
-  "assembly_hlr_mode"?: "outline" | "detail" | "bounding_box" | "model_bounds" | "pad_bounds" | "none";
+  @doc("How the view's ASSEMBLY_HLR_* layers draw a component that sets no projection, \"detail\" when unset; its designators fit the same geometry.")
+  "assembly_hlr_mode"?: "outline" | "detail" | "bounding_box" | "model_bounds" | "pad_bounds" | "pad_shape" | "none";
   "styles"?: StyleTable;
   "pin1"?: Pin1;
   "description"?: string;
 }
 
-union RotationDirection {
-  cw: "cw",
-  clockwise: "clockwise",
-  right: "right",
-  positive90: Positive90,
-  ninety: Ninety,
-  ccw: "ccw",
-  counterclockwise: "counterclockwise",
-  counterClockwiseHyphenated: CounterClockwiseHyphenated,
-  left: "left",
-  negative90: Negative90,
-}
-@extension("const", "+90") scalar Positive90 extends string;
-@extension("const", "90") scalar Ninety extends string;
-@extension("const", "-90") scalar Negative90 extends string;
-@extension("const", "counter-clockwise") scalar CounterClockwiseHyphenated extends string;

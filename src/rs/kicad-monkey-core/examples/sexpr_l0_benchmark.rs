@@ -1,5 +1,5 @@
 use kicad_monkey_core::{
-    Lexer, ProjectionLimits, Selector, build, lex, parse, scan_form_spans, scan_reader_form_spans,
+    Lexer, Selector, build, lex, parse, scan_form_spans, scan_reader_form_spans,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -123,9 +123,8 @@ fn measure_sparse_projection() -> SparseMeasurement {
         ]])),
         ..Selector::default()
     };
-    let limits = ProjectionLimits::default();
     let memory = scan_form_spans(&source, &selector).expect("sparse memory warmup");
-    let stream = scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector, limits)
+    let stream = scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector)
         .expect("sparse stream warmup");
     assert_eq!(memory, stream);
     assert_eq!(memory.len(), selected_forms);
@@ -134,7 +133,7 @@ fn measure_sparse_projection() -> SparseMeasurement {
     });
     let sparse_stream_raw_seconds = measure(|| {
         black_box(
-            scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector, limits)
+            scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector)
                 .expect("sparse stream scan"),
         );
     });

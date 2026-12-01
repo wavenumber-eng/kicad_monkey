@@ -123,10 +123,7 @@ fn root(pad: &PcbPad) -> PcbResolvedPadCopperLayer<'_> {
             x: pad.size_x,
             y: pad.size_y,
         },
-        offset: pad
-            .drill
-            .as_ref()
-            .map_or(PcbPoint { x: 0.0, y: 0.0 }, |drill| drill.offset),
+        offset: pad.offset,
         rect_delta: PcbPoint {
             x: pad.rect_delta_x.unwrap_or(0.0),
             y: pad.rect_delta_y.unwrap_or(0.0),

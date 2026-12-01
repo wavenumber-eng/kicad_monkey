@@ -17,13 +17,21 @@ fn dimension_records(source: &str) -> Vec<kicad_monkey_core::BoardDimensionRecor
 }
 
 #[test]
+fn malformed_dimension_witness_row_refuses_instead_of_being_ignored() {
+    let source = "(kicad_pcb(dimension(pts(xy 0 0)(xy 9)(xy 5 0))))";
+    let view = PcbView::parse(source, PcbLimits::default()).unwrap();
+    assert!(view.dimensions().next().unwrap().is_err());
+    assert!(board_plot_document(source, BoardPlotLimits::default()).is_err());
+}
+
+#[test]
 #[allow(
     clippy::cognitive_complexity,
     reason = "one source carrier asserts every independently parsed dimension format/style field"
 )]
 fn dimension_parser_preserves_format_style_text_and_python_defaults() {
     let source = r#"(kicad_pcb
-      (dimension (pts (xy 0 0) (xy 9) (xy 5 0))
+      (dimension (pts (xy 0 0) (xy 5 0))
         (format (prefix "[") (suffix "]") (units 0) (units_format 2)
           (precision 8) (override_value "OVERRIDE") (suppress_zeroes YES))
         (style (thickness 0.3) (arrow_length 1.1) (text_position_mode 2)
@@ -38,7 +46,11 @@ fn dimension_parser_preserves_format_style_text_and_python_defaults() {
         .expect("typed dimension");
     assert_eq!(dimension.kind, "aligned");
     assert_eq!(dimension.layer, "Cmts.User");
-    assert_eq!(dimension.points.len(), 2, "incomplete xy is ignored");
+    assert_eq!(
+        dimension.points.len(),
+        2,
+        "actual source has two valid witness rows"
+    );
     assert_eq!(dimension.format.prefix, "[");
     assert_eq!(dimension.format.suffix, "]");
     assert_eq!(dimension.format.units, 0);
@@ -63,15 +75,12 @@ fn dimension_parser_preserves_format_style_text_and_python_defaults() {
     assert_eq!(text.layer.as_deref(), Some("F.SilkS"));
     assert_eq!(text.uuid.as_deref(), Some("text-id"));
 
-    let defaults = PcbView::parse(
-        "(kicad_pcb (dimension (style) (pts)))",
-        PcbLimits::default(),
-    )
-    .expect("default board")
-    .dimensions()
-    .next()
-    .expect("default dimension")
-    .expect("typed default dimension");
+    let defaults = PcbView::parse("(kicad_pcb (dimension (style)))", PcbLimits::default())
+        .expect("default board")
+        .dimensions()
+        .next()
+        .expect("default dimension")
+        .expect("typed default dimension");
     assert!(
         !defaults.style.keep_text_aligned,
         "present empty style differs from absent style"
@@ -167,11 +176,15 @@ fn dimension_record_operation_input_and_text_limits_are_fail_closed() {
 fn malformed_and_extreme_dimensions_do_not_emit_partial_geometry() {
     let incomplete = r#"(kicad_pcb
       (dimension (type aligned) (pts (xy 0) (xy 1))))"#;
-    let records = dimension_records(incomplete);
+    let view = PcbView::parse(incomplete, PcbLimits::default()).unwrap();
+    assert!(view.dimensions().next().unwrap().is_err());
+    assert!(board_plot_document(incomplete, BoardPlotLimits::default()).is_err());
+    let coincident = "(kicad_pcb(dimension(type aligned)(pts(xy 0 0)(xy 0 0))))";
+    let records = dimension_records(coincident);
     assert_eq!(records.len(), 1);
     assert!(records[0].operations.is_empty());
     board_plot_document(
-        incomplete,
+        coincident,
         BoardPlotLimits {
             max_operations: 0,
             ..BoardPlotLimits::default()
@@ -278,20 +291,6 @@ fn faced_dimension_text_cache_and_markup_limits_are_inclusive() {
         let error = board_plot_document(cached, limits).expect_err("cache limit");
         assert_eq!(error.kind, ErrorKind::ResourceLimit);
     }
-
-    let markup = r#"(kicad_pcb
-      (dimension (type center) (pts (xy 0 0) (xy 1 0))
-        (format (override_value "A_{B}^{C}~{D}_{E}^{F}") (units_format 0) (precision 0))
-        (gr_text "old" (effects (font (size 1 1))))))"#;
-    let error = board_plot_document(
-        markup,
-        BoardPlotLimits {
-            max_parse_nodes: 8,
-            ..BoardPlotLimits::default()
-        },
-    )
-    .expect_err("dimension markup observes the parse-node ceiling");
-    assert_eq!(error.kind, ErrorKind::ResourceLimit);
 }
 
 #[test]

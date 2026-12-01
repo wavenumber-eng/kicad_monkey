@@ -3,7 +3,6 @@ use crate::{SchematicLabelDriver, SchematicPinDriver, SchematicWireSubgraph};
 pub(super) struct MergedDriverShape {
     pub(super) pins: usize,
     pub(super) labels: usize,
-    pub(super) bytes: usize,
 }
 
 pub(super) fn merged_driver_shape<'a>(
@@ -48,13 +47,9 @@ pub(super) fn merged_driver_shape<'a>(
             .map(str::len)
             .try_fold(string_bytes, usize::checked_add)?;
     }
-    let bytes = pins
+    let _bytes = pins
         .checked_mul(std::mem::size_of::<SchematicPinDriver>())?
         .checked_add(labels.checked_mul(std::mem::size_of::<SchematicLabelDriver>())?)?
         .checked_add(string_bytes)?;
-    Some(MergedDriverShape {
-        pins,
-        labels,
-        bytes,
-    })
+    Some(MergedDriverShape { pins, labels })
 }

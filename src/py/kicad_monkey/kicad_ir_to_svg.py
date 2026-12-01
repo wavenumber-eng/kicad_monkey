@@ -487,15 +487,17 @@ def _primitive_width_for_svg(p: dict) -> int | None:
     """
     Interpret PLOTTER primitive width for SVG output.
 
-    KiCad emits filled symbol primitives as a fill-only pass with
-    ``width_nm=0`` and then a later no-fill outline pass. For unfilled
-    primitives, zero still means "use the current/default plotter pen".
+    The IR carries the width KiCad's plotter is called with. KiCad resolves
+    the default pen before that call, so ``width_nm=0`` is a real zero: a
+    fill-only pass, or an outline KiCad does not stroke (a negative source
+    width). KiCad's SVG plotter writes ``stroke:none`` for it
+    (common/plotters/SVG_plotter.cpp:268-271). Only an absent width uses
+    the current pen.
     """
-    width_nm = int(p.get("width_nm", 0) or 0)
-    fill = str(p.get("fill", KiCadFillType.NO_FILL.value) or "")
-    if width_nm == 0 and fill != KiCadFillType.NO_FILL.value:
-        return 0
-    return width_nm or None
+    width_nm = p.get("width_nm")
+    if width_nm is None:
+        return None
+    return int(width_nm)
 
 
 def _stroke_color(p: dict) -> str | None:

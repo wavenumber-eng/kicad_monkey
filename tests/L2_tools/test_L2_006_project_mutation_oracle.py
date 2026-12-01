@@ -12,12 +12,11 @@ Skipped if no kicad-cli is resolvable.
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import KiCadProject
 from kicad_monkey.testing.corpus import get_kicad_upstream_qa_dir
 
@@ -60,7 +59,7 @@ def test_added_variant_accepted_by_kicad_cli(
         "-o", str(out_csv),
         str(sch),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = run_kicad_cli(cmd, capture_output=True, text=True, timeout=120)
     output = (proc.stdout or "") + (proc.stderr or "")
     assert proc.returncode == 0, (
         "kicad-cli rejected mutated project:\n"
@@ -99,7 +98,7 @@ def test_renamed_variant_then_export_succeeds(
         "-o", str(out_csv),
         str(sch),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = run_kicad_cli(cmd, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, (
         f"kicad-cli rejected renamed-variant project: {proc.stderr[:400]}"
     )

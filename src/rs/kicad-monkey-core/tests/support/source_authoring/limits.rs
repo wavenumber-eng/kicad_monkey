@@ -458,17 +458,21 @@ pub(super) fn assert_case_insensitive_identity(board: &AuthoredPcb) {
             .expect("unique uppercase identity retains its authored spelling")
             .contains(uppercase_uuid)
     );
+    // Case variants are the same occurrence identity, which a group names.
     mixed_case.footprints[1].uuid = uppercase_uuid.to_ascii_lowercase();
-    let error = mixed_case
-        .canonical_text(PcbAuthoringLimits::default())
-        .expect_err("case variants are the same occurrence identity");
-    assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
-    assert!(error.message.contains("duplicate KiCad UUID"));
+    assert_group_names_repeated_identity(&mixed_case, uppercase_uuid);
+    // Member and occurrence identities share the same UUID domain.
     mixed_case.footprints[1].uuid = board.footprints[1].uuid.clone();
     mixed_case.footprints[1].footprint.pads[0].uuid = uppercase_uuid.to_ascii_lowercase();
-    let error = mixed_case
-        .canonical_text(PcbAuthoringLimits::default())
-        .expect_err("member and occurrence identities share the same UUID domain");
-    assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
-    assert!(error.message.contains("duplicate KiCad UUID"));
+    assert_group_names_repeated_identity(&mixed_case, uppercase_uuid);
+}
+
+fn assert_group_names_repeated_identity(board: &AuthoredPcb, member: &str) {
+    let written = board
+        .canonical_text_with_warnings(PcbAuthoringLimits::default())
+        .expect("a group naming a repeated identity is written");
+    assert!(written.warnings.iter().any(|warning| {
+        warning.code == PcbAuthoringWarningCode::GroupMembershipAmbiguous
+            && warning.uuid.as_deref() == Some(member)
+    }));
 }

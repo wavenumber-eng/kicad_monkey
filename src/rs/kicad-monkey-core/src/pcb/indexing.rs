@@ -308,6 +308,7 @@ pub(super) fn index_footprint(
     index.counts.footprint_graphics = index.footprint_graphics.len();
     index.counts.footprint_texts = index.footprint_texts.len();
     index.counts.footprint_text_boxes = index.footprint_text_boxes.len();
+    index.counts.footprint_zones = index.footprint_zones.len();
     index.counts.footprints += 1;
     Ok(())
 }
@@ -321,6 +322,7 @@ struct FootprintChildCounts {
     pads: usize,
     models: usize,
     embedded_files: usize,
+    zones: usize,
 }
 
 fn index_footprint_child(
@@ -376,6 +378,15 @@ fn index_footprint_child(
             indexed,
             selection.contains(PcbFamily::FootprintTextBoxes),
             limits.max_footprint_text_boxes,
+        ),
+        // KiCad stores a footprint's zones in board coordinates; they count
+        // against the zone ceiling.
+        Some("zone") => retain_nested(
+            &mut counts.zones,
+            &mut index.footprint_zones,
+            indexed,
+            selection.contains(PcbFamily::FootprintZones),
+            limits.max_zones,
         ),
         Some("embedded_files") => index_footprint_embedded_files(
             source,

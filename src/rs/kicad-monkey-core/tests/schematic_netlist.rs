@@ -2,8 +2,8 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    SchematicBundleIndex, SchematicBundleLimits, SchematicLocalNetLimits, SchematicSubpartSettings,
-    SourceBundle, SourceBundleErrorKind, SourceBundleLimits, build_schematic_occurrence_nets,
+    KiCadDiagnosticCode, SchematicBundleIndex, SchematicSubpartSettings, SourceBundle,
+    SourceBundleErrorKind, build_schematic_occurrence_nets,
     build_schematic_occurrence_nets_with_settings,
 };
 
@@ -27,8 +27,7 @@ C" (at 5 0 0) (uuid local))
             (at 10 0 0) (uuid a-symbol)
             (property "Reference" "A1") (property "Value" "Pair")))"#,
     );
-    let nets = build_schematic_occurrence_nets(&index, 1, 7, Default::default())
-        .expect("local net materialization");
+    let nets = build_schematic_occurrence_nets(&index, 1, 7).expect("local net materialization");
     let signal = nets
         .iter()
         .find(|net| net.name == "/A{slash}BC")
@@ -68,7 +67,6 @@ fn auto_names_use_duplicate_pin_names_units_and_source_pin_identity() {
             (property "Reference" "U1") (property "Value" "Multi")
             (pin "1" (uuid pin-one))))"#,
     );
-    let limits = SchematicLocalNetLimits::default();
     let nets = build_schematic_occurrence_nets_with_settings(
         &index,
         1,
@@ -77,7 +75,6 @@ fn auto_names_use_duplicate_pin_names_units_and_source_pin_identity() {
             first_id: u32::from(b'A'),
             separator: u32::from(b'-'),
         },
-        limits,
     )
     .expect("unit-aware local nets");
     let by_name = nets
@@ -97,7 +94,7 @@ fn auto_names_use_duplicate_pin_names_units_and_source_pin_identity() {
 }
 
 #[test]
-fn project_subpart_settings_drive_default_native_compilation_and_fail_closed() {
+fn project_subpart_settings_drive_default_native_compilation_and_bad_ones_are_a_row() {
     let root = br#"(kicad_sch
       (uuid root)
       (lib_symbols
@@ -118,7 +115,7 @@ fn project_subpart_settings_drive_default_native_compilation_and_fail_closed() {
             separator: u32::from(b'-'),
         }
     );
-    let nets = build_schematic_occurrence_nets(&index, 1, 1, Default::default())
+    let nets = build_schematic_occurrence_nets(&index, 1, 1)
         .expect("project-configured default compilation");
     assert_eq!(nets[0].name, "unconnected-(U1-1-IO-Pad1)");
 
@@ -128,8 +125,17 @@ fn project_subpart_settings_drive_default_native_compilation_and_fail_closed() {
         br#"{"schematic":[]}"#.as_slice(),
         br#"{"schematic":null}"#.as_slice(),
     ] {
-        let error = index_with_project(malformed, root).expect_err("invalid project setting");
-        assert_eq!(error.kind, SourceBundleErrorKind::Project);
+        // KiCad opens the schematic with default settings; so does the index,
+        // with one row naming the project file.
+        let index = index_with_project(malformed, root).expect("schematic still loads");
+        let rows = index.diagnostics();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].code, KiCadDiagnosticCode::ProjectUnreadable);
+        assert_eq!(rows[0].source_path, "design/demo.kicad_pro");
+        assert_eq!(
+            index.subpart_settings(),
+            SchematicSubpartSettings::default()
+        );
     }
 }
 
@@ -153,7 +159,7 @@ fn isolated_and_named_multi_pin_auto_names_follow_kicad_quality_rules() {
             (at 20 0 0) (uuid passive)
             (property "Reference" "R1") (property "Value" "Passive")))"#,
     );
-    let names = build_schematic_occurrence_nets(&index, 1, 1, Default::default())
+    let names = build_schematic_occurrence_nets(&index, 1, 1)
         .expect("auto names")
         .into_iter()
         .map(|net| net.name)
@@ -162,90 +168,10 @@ fn isolated_and_named_multi_pin_auto_names_follow_kicad_quality_rules() {
     assert!(names.contains("Net-(U1-IO)"));
     assert!(names.contains("unconnected-(R1-Pad1)"));
 
-    let error = build_schematic_occurrence_nets(&index, 1, u64::MAX, Default::default())
+    let error = build_schematic_occurrence_nets(&index, 1, u64::MAX)
         .expect_err("a later local net code must not wrap");
     assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
     assert!(error.message.contains("net code"));
-}
-
-#[test]
-fn local_net_limits_accept_exact_output_and_fail_independently() {
-    let index = index(
-        br#"(kicad_sch
-          (uuid root)
-          (lib_symbols
-            (symbol "Demo:One"
-              (symbol "Demo:One_1_1"
-                (pin passive line (at 0 0 0) (name "P") (number "1")))))
-          (global_label "SIG" (shape input) (at 0 0 0) (uuid label))
-          (symbol (lib_id "Demo:One") (lib_name "Demo:One")
-            (at 0 0 0) (uuid placed)
-            (property "Reference" "U1") (property "Value" "One")
-            (pin "1" (uuid pin-one))))"#,
-    );
-    let baseline = build_schematic_occurrence_nets(&index, 1, 1, Default::default())
-        .expect("baseline local net");
-    assert_eq!(baseline.len(), 1);
-    assert_eq!(baseline[0].terminals.len(), 1);
-    let name_bytes = baseline[0].name.len();
-    let retained_bytes = name_bytes
-        + baseline[0]
-            .terminals
-            .iter()
-            .map(|terminal| {
-                terminal.designator.len()
-                    + terminal.pin.len()
-                    + terminal.pin_name.len()
-                    + terminal.pin_type.len()
-                    + terminal.sheet_path.len()
-                    + terminal.source_pin_id.len()
-                    + terminal.svg_id.len()
-            })
-            .sum::<usize>();
-    let exact = SchematicLocalNetLimits {
-        max_nets: 1,
-        max_terminals: 1,
-        max_name_bytes: name_bytes,
-        max_retained_string_bytes: retained_bytes,
-        ..SchematicLocalNetLimits::default()
-    };
-    build_schematic_occurrence_nets(&index, 1, 1, exact)
-        .expect("simultaneous exact local net limits");
-    for (limits, message) in [
-        (
-            SchematicLocalNetLimits {
-                max_nets: 0,
-                ..exact
-            },
-            "net count",
-        ),
-        (
-            SchematicLocalNetLimits {
-                max_terminals: 0,
-                ..exact
-            },
-            "terminal count",
-        ),
-        (
-            SchematicLocalNetLimits {
-                max_name_bytes: name_bytes - 1,
-                ..exact
-            },
-            "name bytes",
-        ),
-        (
-            SchematicLocalNetLimits {
-                max_retained_string_bytes: retained_bytes - 1,
-                ..exact
-            },
-            "retained string bytes",
-        ),
-    ] {
-        let error = build_schematic_occurrence_nets(&index, 1, 1, limits)
-            .expect_err("independent local net limit");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-        assert!(error.message.contains(message), "{}", error.message);
-    }
 }
 
 #[test]
@@ -274,35 +200,15 @@ fn duplicate_sheet_pin_names_receive_stable_kicad_suffixes() {
             version: "a0".to_owned(),
         },
         vec![project, root, child],
-        SourceBundleLimits::default(),
     )
     .expect("sheet-pin source bundle");
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("sheet-pin index");
-    let exact = SchematicLocalNetLimits {
-        max_nets: 2,
-        max_terminals: 0,
-        max_name_bytes: 6,
-        max_retained_string_bytes: 10,
-        ..SchematicLocalNetLimits::default()
-    };
-    let names = build_schematic_occurrence_nets(&index, 1, 1, exact)
+    let index = SchematicBundleIndex::build(&bundle).expect("sheet-pin index");
+    let names = build_schematic_occurrence_nets(&index, 1, 1)
         .expect("sheet-pin nets")
         .into_iter()
         .map(|net| net.name)
         .collect::<Vec<_>>();
     assert_eq!(names, ["/OUT", "/OUT_1"]);
-    let error = build_schematic_occurrence_nets(
-        &index,
-        1,
-        1,
-        SchematicLocalNetLimits {
-            max_retained_string_bytes: 9,
-            ..exact
-        },
-    )
-    .expect_err("one byte below the retained suffixed names must fail");
-    assert!(error.message.contains("retained string bytes"));
 }
 
 #[test]
@@ -321,11 +227,11 @@ fn losing_auto_name_candidates_are_transient_and_code_ranges_preflight() {
             (at 0 0 0) (uuid placed)
             (property "Reference" "U1") (property "Value" "Pair")))"#,
     );
-    let baseline = build_schematic_occurrence_nets(&index, 1, 1, Default::default())
-        .expect("baseline candidate selection");
+    let baseline =
+        build_schematic_occurrence_nets(&index, 1, 1).expect("baseline candidate selection");
     assert_eq!(baseline.len(), 2);
     assert!(baseline.iter().any(|net| net.name == "Net-(U1-A)"));
-    let retained_bytes = baseline
+    let _retained_bytes = baseline
         .iter()
         .map(|net| {
             net.name.len()
@@ -344,48 +250,15 @@ fn losing_auto_name_candidates_are_transient_and_code_ranges_preflight() {
                     .sum::<usize>()
         })
         .sum::<usize>();
-    build_schematic_occurrence_nets(
-        &index,
-        1,
-        1,
-        SchematicLocalNetLimits {
-            max_name_bytes: 64,
-            max_retained_string_bytes: retained_bytes,
-            ..SchematicLocalNetLimits::default()
-        },
-    )
-    .expect("losing candidate bytes are not retained output");
+    build_schematic_occurrence_nets(&index, 1, 1)
+        .expect("losing candidate bytes are not retained output");
 
-    let overflow = build_schematic_occurrence_nets(
-        &index,
-        1,
-        u64::MAX,
-        SchematicLocalNetLimits {
-            max_name_bytes: 0,
-            ..SchematicLocalNetLimits::default()
-        },
-    )
-    .expect_err("code range must fail before name materialization");
+    let overflow = build_schematic_occurrence_nets(&index, 1, u64::MAX)
+        .expect_err("code range must fail before name materialization");
     assert!(
         overflow.message.contains("net code"),
         "{}",
         overflow.message
-    );
-    let count_first = build_schematic_occurrence_nets(
-        &index,
-        1,
-        u64::MAX,
-        SchematicLocalNetLimits {
-            max_nets: 1,
-            max_name_bytes: 0,
-            ..SchematicLocalNetLimits::default()
-        },
-    )
-    .expect_err("shape limits must precede code and name validation");
-    assert!(
-        count_first.message.contains("net count"),
-        "{}",
-        count_first.message
     );
 }
 
@@ -413,10 +286,9 @@ fn index_with_project(
             version: "a0".to_owned(),
         },
         vec![project, root],
-        SourceBundleLimits::default(),
     )
     .expect("source bundle");
-    SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
+    SchematicBundleIndex::build(&bundle)
 }
 
 fn descriptor(path: &str, kind: SourceKind, slot: u32, bytes: &[u8]) -> SourceBundleSource {

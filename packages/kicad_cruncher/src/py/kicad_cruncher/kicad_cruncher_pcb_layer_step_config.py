@@ -115,7 +115,7 @@ _PCB_LAYER_STEP_HEADER_LINES = (
     "This file is JSONC, not strict JSON. Comments and trailing commas are accepted.",
     "Generated configs use the pcb-layer-step.jsonc file name.",
     "Auto-discovery no longer probes old .json names.",
-    "Feature bodies are extruded by Geometer from 2D regions.",
+    "Feature bodies are extruded directly via pure-Python Micro-STEP (ISO 10303-21 AP242).",
     "thickness_mm controls nominal layer thickness.",
     "thickness_bias_mm is symmetric and prevents z-fighting.",
     "",
@@ -124,7 +124,7 @@ _PCB_LAYER_STEP_HEADER_LINES = (
     "outputs: one or more output definitions; each output overrides only what it needs.",
     "",
     "COORDINATES",
-    "Geometer receives XY geometry relative to the KiCad aux axis origin",
+    "Micro-STEP emits XY geometry relative to the KiCad aux axis origin",
     "from setup/aux_axis_origin.",
     "Boards without an aux axis origin use absolute KiCad PCB coordinates in millimeters.",
     "",
@@ -185,7 +185,7 @@ _PCB_LAYER_STEP_COMMENTS: JsoncCommentMap = {
         "cutouts",
     ): "Include separate bodies around interior board cutouts.",
     ("defaults", "board_outline", "width_mm"): "Outline stroke body width in millimeters.",
-    ("defaults", "board_outline", "fuse"): "Request Geometer planar fusion for outline bodies.",
+    ("defaults", "board_outline", "fuse"): "Request 2D planar fusion for outline bodies.",
     ("outputs",): "Output definitions. Each item inherits defaults and overrides selected fields.",
     ("outputs", "name"): "Output id for filename tokens and logs.",
     (
@@ -278,13 +278,13 @@ _PCB_LAYER_STEP_COMMENTS: JsoncCommentMap = {
         ("annulus", "pad"),
     ),
     ("outputs", "drills", "overlay_thickness_mm"): "Z thickness for separate drill overlay bodies.",
-    ("outputs", "fuse_copper"): "Request Geometer planar fusion for copper bodies.",
+    ("outputs", "fuse_copper"): "Request 2D planar fusion for copper bodies.",
 }
 
 _PCB_LAYER_STEP_KEY_COMMENTS: dict[str, str] = {
     "enabled": "Enable this feature body.",
     "color": "STEP color for this body or rule.",
-    "step_body_name": "Stable Geometer STEP body id/name.",
+    "step_body_name": "Stable STEP body id/name.",
     "thickness_bias_mm": (
         "Symmetric Z bias that prevents overlapping colored bodies from z-fighting."
     ),

@@ -4,31 +4,9 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_contracts::validate_source_bundle_manifest_contract;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
-
-/// Configurable ceilings for one owned source bundle.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SourceBundleLimits {
-    pub max_sources: usize,
-    pub max_source_bytes: usize,
-    pub max_total_bytes: usize,
-    pub max_path_bytes: usize,
-}
-
-impl Default for SourceBundleLimits {
-    fn default() -> Self {
-        Self {
-            max_sources: 1_000_000,
-            max_source_bytes: 512 * 1024 * 1024,
-            max_total_bytes: 4_usize.saturating_mul(1024 * 1024 * 1024),
-            max_path_bytes: 32 * 1024,
-        }
-    }
-}
 
 /// One exact caller-supplied byte buffer after manifest validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,7 +47,6 @@ pub struct SourceBundle {
     project_path: Option<String>,
     sources: BTreeMap<String, SourceFile>,
     total_bytes: usize,
-    max_path_bytes: usize,
 }
 
 impl SourceBundle {
@@ -77,31 +54,23 @@ impl SourceBundle {
     pub fn from_manifest(
         manifest: SourceBundleManifestA0,
         mut buffers: Vec<Vec<u8>>,
-        limits: SourceBundleLimits,
     ) -> Result<Self, SourceBundleError> {
         validate_source_bundle_manifest_contract(&manifest).map_err(|error| {
             SourceBundleError::new(SourceBundleErrorKind::Contract, None, error.to_string())
         })?;
-        validate_bundle_cardinality(manifest.sources.len(), buffers.len(), limits)?;
+        validate_bundle_cardinality(manifest.sources.len(), buffers.len())?;
 
-        let root_schematic_path =
-            normalize_bundle_path(&manifest.root_schematic_path, limits.max_path_bytes)?;
+        let root_schematic_path = normalize_bundle_path(&manifest.root_schematic_path)?;
         let project_path = manifest
             .project_path
             .as_deref()
-            .map(|path| normalize_bundle_path(path, limits.max_path_bytes))
+            .map(normalize_bundle_path)
             .transpose()?;
-        let (sources, total_bytes) = assemble_sources(manifest.sources, &mut buffers, limits)?;
+        let (sources, total_bytes) = assemble_sources(manifest.sources, &mut buffers)?;
 
         require_source_kind(&sources, &root_schematic_path, SourceKind::Schematic)?;
         if let Some(path) = project_path.as_deref() {
             require_source_kind(&sources, path, SourceKind::Project)?;
-        }
-        for source in sources
-            .values()
-            .filter(|source| source.kind == SourceKind::Project)
-        {
-            validate_project_json(source)?;
         }
 
         Ok(Self {
@@ -109,7 +78,6 @@ impl SourceBundle {
             project_path,
             sources,
             total_bytes,
-            max_path_bytes: limits.max_path_bytes,
         })
     }
 
@@ -130,7 +98,7 @@ impl SourceBundle {
     }
 
     pub fn source(&self, path: &str) -> Result<Option<&SourceFile>, SourceBundleError> {
-        let path = normalize_bundle_path(path, self.max_path_bytes)?;
+        let path = normalize_bundle_path(path)?;
         Ok(self.sources.get(&path))
     }
 
@@ -167,9 +135,8 @@ impl SourceBundle {
         &self,
         parent_path: &str,
         reference: &str,
-        max_path_bytes: usize,
     ) -> Result<&SourceFile, SourceBundleError> {
-        let resolved = resolve_relative_path(parent_path, reference, max_path_bytes)?;
+        let resolved = resolve_relative_path(parent_path, reference)?;
         let source = self.sources.get(&resolved).ok_or_else(|| {
             SourceBundleError::new(
                 SourceBundleErrorKind::MissingSource,
@@ -207,11 +174,12 @@ fn hash_identity_field(hasher: &mut Sha256, value: &[u8]) {
 fn validate_bundle_cardinality(
     descriptor_count: usize,
     buffer_count: usize,
-    limits: SourceBundleLimits,
 ) -> Result<(), SourceBundleError> {
-    if descriptor_count == 0 || descriptor_count > limits.max_sources {
-        return Err(limit_error(
-            "source count is outside the configured bundle limit",
+    if descriptor_count == 0 {
+        return Err(SourceBundleError::new(
+            SourceBundleErrorKind::Contract,
+            None,
+            "a source bundle needs at least its root schematic",
         ));
     }
     if buffer_count != descriptor_count {
@@ -227,15 +195,15 @@ fn validate_bundle_cardinality(
 fn assemble_sources(
     descriptors: Vec<SourceBundleSource>,
     buffers: &mut [Vec<u8>],
-    limits: SourceBundleLimits,
 ) -> Result<(BTreeMap<String, SourceFile>, usize), SourceBundleError> {
     let mut used_slots = vec![false; buffers.len()];
     let mut sources = BTreeMap::new();
     let mut total_bytes = 0_usize;
     for descriptor in descriptors {
-        let (path, source, byte_count) =
-            consume_descriptor(descriptor, buffers, &mut used_slots, limits)?;
-        total_bytes = checked_bundle_total(total_bytes, byte_count, limits.max_total_bytes)?;
+        let (path, source, byte_count) = consume_descriptor(descriptor, buffers, &mut used_slots)?;
+        // Each byte count is the length of a distinct buffer held in memory,
+        // so the sum stays within the address space.
+        total_bytes += byte_count;
         if sources.insert(path.clone(), source).is_some() {
             return Err(SourceBundleError::new(
                 SourceBundleErrorKind::Path,
@@ -252,9 +220,8 @@ fn consume_descriptor(
     descriptor: SourceBundleSource,
     buffers: &mut [Vec<u8>],
     used_slots: &mut [bool],
-    limits: SourceBundleLimits,
 ) -> Result<(String, SourceFile, usize), SourceBundleError> {
-    let path = normalize_bundle_path(&descriptor.path, limits.max_path_bytes)?;
+    let path = normalize_bundle_path(&descriptor.path)?;
     validate_kind_suffix(&descriptor, &path)?;
     let slot = descriptor.slot.0 as usize;
     if slot >= buffers.len() || used_slots[slot] {
@@ -279,9 +246,6 @@ fn consume_descriptor(
             "source_bytes does not match its byte slot",
         ));
     }
-    if actual_bytes > limits.max_source_bytes {
-        return Err(limit_error_for(&path, "source exceeds max_source_bytes"));
-    }
     used_slots[slot] = true;
     let source = SourceFile {
         path: path.clone(),
@@ -289,21 +253,6 @@ fn consume_descriptor(
         bytes: std::mem::take(&mut buffers[slot]),
     };
     Ok((path, source, actual_bytes))
-}
-
-fn checked_bundle_total(
-    current: usize,
-    additional: usize,
-    maximum: usize,
-) -> Result<usize, SourceBundleError> {
-    let total = current
-        .checked_add(additional)
-        .ok_or_else(|| limit_error("source bundle byte total overflowed the platform size"))?;
-    if total > maximum {
-        Err(limit_error("source bundle exceeds max_total_bytes"))
-    } else {
-        Ok(total)
-    }
 }
 
 fn require_all_slots(used_slots: &[bool]) -> Result<(), SourceBundleError> {
@@ -322,16 +271,21 @@ fn validate_kind_suffix(
     descriptor: &SourceBundleSource,
     path: &str,
 ) -> Result<(), SourceBundleError> {
+    // KiCad finds a project and its library tables by name. It reads a sheet,
+    // library or drawing sheet file under whatever name refers to it: a sheet
+    // loads its `Sheetfile` as written
+    // (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:264-283), and a
+    // file it cannot read there is an empty page, not a refused project.
     let valid = match descriptor.kind {
         SourceKind::Project => path_ends_with_ascii_case(path, ".kicad_pro"),
-        SourceKind::Schematic => path_ends_with_ascii_case(path, ".kicad_sch"),
-        SourceKind::SymbolLibrary => path_ends_with_ascii_case(path, ".kicad_sym"),
         SourceKind::SymbolTable => {
             path_ends_with_ascii_case(path, "sym-lib-table")
                 || path_ends_with_ascii_case(path, "fp-lib-table")
         }
-        SourceKind::Worksheet => path_ends_with_ascii_case(path, ".kicad_wks"),
-        SourceKind::Other => true,
+        SourceKind::Schematic
+        | SourceKind::SymbolLibrary
+        | SourceKind::Worksheet
+        | SourceKind::Other => true,
     };
     if valid {
         Ok(())
@@ -347,32 +301,6 @@ fn validate_kind_suffix(
 fn path_ends_with_ascii_case(path: &str, suffix: &str) -> bool {
     path.get(path.len().saturating_sub(suffix.len())..)
         .is_some_and(|value| value.eq_ignore_ascii_case(suffix))
-}
-
-fn validate_project_json(source: &SourceFile) -> Result<(), SourceBundleError> {
-    let text = source.text()?;
-    if text.trim_start().as_bytes().first() != Some(&b'{') {
-        return Err(SourceBundleError::new(
-            SourceBundleErrorKind::Project,
-            Some(source.path()),
-            "KiCad project JSON root must be an object",
-        ));
-    }
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    IgnoredAny::deserialize(&mut deserializer).map_err(|error| {
-        SourceBundleError::new(
-            SourceBundleErrorKind::Project,
-            Some(source.path()),
-            format!("invalid KiCad project JSON: {error}"),
-        )
-    })?;
-    deserializer.end().map_err(|error| {
-        SourceBundleError::new(
-            SourceBundleErrorKind::Project,
-            Some(source.path()),
-            format!("invalid trailing KiCad project JSON: {error}"),
-        )
-    })
 }
 
 fn require_source_kind(
@@ -401,9 +329,8 @@ fn require_source_kind(
 pub(crate) fn resolve_relative_path(
     parent_path: &str,
     reference: &str,
-    max_path_bytes: usize,
 ) -> Result<String, SourceBundleError> {
-    let parent = normalize_bundle_path(parent_path, max_path_bytes)?;
+    let parent = normalize_bundle_path(parent_path)?;
     let directory = parent
         .rsplit_once('/')
         .map_or("", |(directory, _)| directory);
@@ -412,17 +339,11 @@ pub(crate) fn resolve_relative_path(
     } else {
         format!("{directory}/{reference}")
     };
-    normalize_bundle_path(&joined, max_path_bytes)
+    normalize_bundle_path(&joined)
 }
 
-pub(crate) fn normalize_bundle_path(
-    value: &str,
-    max_path_bytes: usize,
-) -> Result<String, SourceBundleError> {
+pub(crate) fn normalize_bundle_path(value: &str) -> Result<String, SourceBundleError> {
     if value.is_empty() {
-        return Err(invalid_path_text(value));
-    }
-    if value.len() > max_path_bytes {
         return Err(invalid_path_text(value));
     }
     if value.contains('\0') {
@@ -477,7 +398,7 @@ fn invalid_path_text(value: &str) -> SourceBundleError {
     SourceBundleError::new(
         SourceBundleErrorKind::Path,
         Some(value),
-        "source path is empty, contains NUL, or exceeds max_path_bytes",
+        "source path is empty or contains NUL",
     )
 }
 
@@ -537,11 +458,3 @@ impl fmt::Display for SourceBundleError {
 }
 
 impl std::error::Error for SourceBundleError {}
-
-fn limit_error(message: impl Into<String>) -> SourceBundleError {
-    SourceBundleError::new(SourceBundleErrorKind::ResourceLimit, None, message)
-}
-
-fn limit_error_for(path: &str, message: impl Into<String>) -> SourceBundleError {
-    SourceBundleError::new(SourceBundleErrorKind::ResourceLimit, Some(path), message)
-}

@@ -13,12 +13,13 @@ Properties in KiCad symbols have ordinal IDs that determine their type:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from ._api_markers import public_api
 from .kicad_defaults import KICAD_DEFAULT_TEXT_SIZE_MM
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, get_at, has_flag, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects
 from .kicad_sch_enums import PropertyId
 
@@ -51,6 +52,11 @@ class SymProperty:
     do_not_autoplace: bool = False  # KiCad 9: exclude from autoplace
     hide: bool = False  # KiCad 10: property-level (hide yes) sibling of effects
 
+    _show_name_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _do_not_autoplace_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -59,45 +65,43 @@ class SymProperty:
         """Parse from (property "key" "value" (id N) (at X Y A) ...)."""
         key = unquote_string(sexp[1])
         value = unquote_string(sexp[2])
+        reader = SexpReader(sexp, start_index=3)
 
         # Property ID (ordinal)
-        prop_id = get_value(sexp, 'id', 0)
+        prop_id = reader.take_value('id', 0)
 
         # Position
-        x, y, angle = get_at(sexp)
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = float(at_elem[3]) if len(at_elem) > 3 else 0.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
 
         # Effects
-        effects = Effects.from_sexp(sexp)
-        # If no effects element found, effects will be default, not None
-        effects_elem = find_element(sexp, 'effects')
-        if not effects_elem:
-            effects = None
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['property', effects_elem]) if effects_elem is not None else None
 
         # Flags — KiCad has used three forms across versions:
         #   - bare token  `show_name`
         #   - empty list  `(show_name)`            (intermediate format)
-        #   - sub-list    `(show_name yes/no)`    (KiCad 10 canonical,
-        #                                          KICAD_FORMAT::FormatBool)
-        # Treat (name) without a value as truthy — KiCad parses it as a
-        # set flag.
-        def _bool_flag(name: str) -> bool:
-            if has_flag(sexp, name):
-                return True
-            elem = find_element(sexp, name)
-            if elem is None:
-                return False
-            if len(elem) <= 1:
-                return True  # `(name)` form — flag is set
-            return elem[1] == 'yes'
+        #   - sub-list    `(show_name yes/no)`    (KiCad 10 canonical)
+        sn_present, sn_val, _ = reader.take_flag('show_name')
+        show_name = bool(sn_val) if sn_present else False
+        show_name_explicit_no = bool(sn_present and sn_val is False)
 
-        show_name = _bool_flag('show_name')
-        do_not_autoplace = _bool_flag('do_not_autoplace')
+        dna_present, dna_val, _ = reader.take_flag('do_not_autoplace')
+        do_not_autoplace = bool(dna_val) if dna_present else False
+        do_not_autoplace_explicit_no = bool(dna_present and dna_val is False)
 
-        # KiCad 10 emits (hide yes) at property level (saveField in
-        # sch_io_kicad_sexpr_lib_cache.cpp); KiCad 9 nested it inside
+        hide_present, hide_val, _ = reader.take_flag('hide')
+        hide_on_self = bool(hide_present and hide_val)
+        hide_explicit_no = bool(hide_present and hide_val is False)
+
+        # KiCad 10 emits (hide yes) at property level; KiCad 9 nested it inside
         # (effects ...). Accept either form.
-        hide = (get_value(sexp, 'hide') == 'yes'
-                or (effects is not None and effects.hide))
+        hide = hide_on_self or (effects is not None and effects.hide)
 
         return cls(
             key=key, value=value, id=int(prop_id),
@@ -106,6 +110,11 @@ class SymProperty:
             show_name=show_name,
             do_not_autoplace=do_not_autoplace,
             hide=hide,
+            _show_name_explicit_no=show_name_explicit_no,
+            _do_not_autoplace_explicit_no=do_not_autoplace_explicit_no,
+            _hide_on_self=hide_on_self,
+            _hide_explicit_no=hide_explicit_no,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -119,36 +128,50 @@ class SymProperty:
         # KiCad's reader requires the angle slot even when zero (drift inventory #1).
         result.append(['at', self.at_x, self.at_y, self.at_angle])
 
-        # KiCad 10 emits these via KICAD_FORMAT::FormatBool as
-        # (show_name yes/no) / (do_not_autoplace yes/no) sub-lists
-        # (saveField in eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_lib_cache.cpp).
-        # The bare-token form is rejected by KiCad 10's parser. Emit
-        # only when True so kicad-cli round-trips cleanly without bloating
-        # defaults (kicad-cli canonicalises to explicit yes/no on save).
         if self.show_name:
             result.append(['show_name', 'yes'])
+        elif self._show_name_explicit_no:
+            result.append(['show_name', 'no'])
 
         if self.do_not_autoplace:
             result.append(['do_not_autoplace', 'yes'])
+        elif self._do_not_autoplace_explicit_no:
+            result.append(['do_not_autoplace', 'no'])
 
-        # KiCad 10 emits (hide yes) at property level, before (effects ...);
-        # see saveField in eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_lib_cache.cpp.
-        if self.hide:
+        # Preserve parsed placement of hide (property-level vs nested inside effects).
+        # Newly constructed SymProperty(..., hide=True) emits at property level (KiCad 10).
+        nested_hide = self.effects is not None and self.effects.hide and not self._hide_on_self
+        if self.hide and not nested_hide:
             result.append(['hide', 'yes'])
+        elif not self.hide and self._hide_explicit_no:
+            result.append(['hide', 'no'])
 
         if self.effects:
-            # Effects.hide is the legacy nested form — suppress on emit so
-            # we don't double-emit alongside the property-level (hide yes).
-            if self.effects.hide:
+            if self.effects.hide and not nested_hide:
                 effects_emit = Effects(
                     font=self.effects.font,
                     justify=self.effects.justify,
                     hide=False,
+                    href=self.effects.href,
+                    _hide_style=self.effects._hide_style,
+                    _hide_explicit_no=self.effects._hide_explicit_no,
+                    _unknown_sexp=self.effects._unknown_sexp,
+                ).to_sexp()
+            elif not self.hide and self.effects.hide:
+                effects_emit = Effects(
+                    font=self.effects.font,
+                    justify=self.effects.justify,
+                    hide=False,
+                    href=self.effects.href,
+                    _hide_style=self.effects._hide_style,
+                    _hide_explicit_no=self.effects._hide_explicit_no,
+                    _unknown_sexp=self.effects._unknown_sexp,
                 ).to_sexp()
             else:
                 effects_emit = self.effects.to_sexp()
             result.append(effects_emit)
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

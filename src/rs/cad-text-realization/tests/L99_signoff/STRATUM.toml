@@ -1,0 +1,13 @@
+name = "Package Signoff"
+order = 99
+description = "Runs the declared Rust policy and Cargo commands against the engine"
+enabled = true
+concerns = ["signoff"]
+objectives = ["Hold the engine to the wn-dev-std Rust policy (clippy limits, Tree-sitter source shape) on its own, outside KiCad Monkey's."]
+
+[[subtests]]
+id = "L99_001"
+file = "test_L99_001_signoff_commands.py"
+name = "Declared signoff commands"
+description = "Execute the single command inventory with Cargo and the pinned dev-std"
+test_case_type = "contract"

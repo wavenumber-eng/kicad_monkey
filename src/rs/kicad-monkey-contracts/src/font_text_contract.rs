@@ -1,8 +1,10 @@
-use crate::generated::outline_vector::{
-    CoordinateComparisonPolicy, OutlineCommand, OutlineVectorA0,
-};
-use crate::generated::shaping_record::{ShapedGlyph, ShapingInput, ShapingRecordA0};
+use crate::generated::outline_vector::{CoordinateComparisonPolicy, OutlineVectorA0};
+use crate::generated::shaping_record::ShapingRecordA0;
 use crate::{ValidationError, validation_error};
+use cad_text_realization::{
+    OutlineCommand, ShapedGlyph, validate_font_sha256, validate_font_variations,
+    validate_shaping_input,
+};
 use std::collections::HashSet;
 
 /// Enforce exact shaping identity and the shared UTF-8 byte-offset index contract.
@@ -18,55 +20,18 @@ pub fn validate_shaping_record_contract(record: &ShapingRecordA0) -> Result<(), 
             "unsupported shaping record identity or index policy",
         ));
     }
-    validate_shaping_input_contract(&record.input).map_err(rebase_input_error)?;
+    validate_shaping_input(&record.input).map_err(rebase_input_error)?;
     validate_glyph_clusters(&record.input.text, &record.glyphs)
 }
 
-fn rebase_input_error(mut error: ValidationError) -> ValidationError {
+fn rebase_input_error(error: cad_text_realization::ValidationError) -> ValidationError {
+    let mut error = ValidationError::from(error);
     error.path = if error.path == "$" {
         "$.input".to_owned()
     } else {
         format!("$.input{}", &error.path[1..])
     };
     error
-}
-
-/// Validate one shaping input before a shaper consumes caller-supplied font bytes.
-pub fn validate_shaping_input_contract(input: &ShapingInput) -> Result<(), ValidationError> {
-    if input.text_index_unit != "utf8_byte_offset" {
-        return Err(error(
-            "unsupported_contract",
-            "$.text_index_unit",
-            "shaping indices must use UTF-8 byte offsets",
-        ));
-    }
-    validate_hash(&input.font_sha256.0, "$.font_sha256")?;
-    validate_variations(
-        input
-            .variations
-            .iter()
-            .map(|variation| variation.axis.0.as_str()),
-        "$.variations",
-    )?;
-    if input
-        .script
-        .as_ref()
-        .is_some_and(|script| !valid_tag(&script.0))
-    {
-        return Err(error(
-            "invalid_tag",
-            "$.script",
-            "script must be a printable four-byte OpenType tag",
-        ));
-    }
-    if input.language.as_ref().is_some_and(String::is_empty) {
-        return Err(error(
-            "invalid_language",
-            "$.language",
-            "language must be nonempty when supplied",
-        ));
-    }
-    validate_feature_indices(input)
 }
 
 /// Enforce exact outline metadata and coordinate-only comparison semantics.
@@ -83,14 +48,8 @@ pub fn validate_outline_vector_contract(record: &OutlineVectorA0) -> Result<(), 
         ));
     }
     validate_outline_comparison(&record.coordinate_comparison)?;
-    validate_hash(&record.font_sha256.0, "$.font_sha256")?;
-    validate_variations(
-        record
-            .variations
-            .iter()
-            .map(|variation| variation.axis.0.as_str()),
-        "$.variations",
-    )?;
+    validate_font_sha256(&record.font_sha256, "$.font_sha256")?;
+    validate_font_variations(&record.variations, "$.variations")?;
     validate_outline_commands(&record.commands)
 }
 
@@ -135,47 +94,6 @@ fn validate_outline_commands(commands: &[OutlineCommand]) -> Result<(), Validati
     Ok(())
 }
 
-fn validate_feature_indices(input: &ShapingInput) -> Result<(), ValidationError> {
-    let text_bytes = u32::try_from(input.text.len()).map_err(|_| {
-        error(
-            "resource_limit",
-            "$.text",
-            "UTF-8 text length exceeds the shaping index range",
-        )
-    })?;
-    let mut char_starts = HashSet::with_capacity(input.text.chars().count());
-    char_starts.extend(input.text.char_indices().map(|(index, _)| index as u32));
-    let mut feature_tags = HashSet::with_capacity(input.features.len());
-    for (index, feature) in input.features.iter().enumerate() {
-        if !valid_tag(&feature.tag.0) {
-            return Err(error(
-                "invalid_tag",
-                format!("$.features[{index}].tag"),
-                "feature must use a printable four-byte OpenType tag",
-            ));
-        }
-        if !feature_tags.insert(feature.tag.0.as_str()) {
-            return Err(error(
-                "duplicate_feature_tag",
-                format!("$.features[{index}].tag"),
-                "feature tags must be unique at the shaping boundary",
-            ));
-        }
-        let global = feature.start == 0 && feature.end == u32::MAX;
-        let bounded = feature.start <= feature.end
-            && valid_feature_endpoint(feature.start, text_bytes, &char_starts)
-            && valid_feature_endpoint(feature.end, text_bytes, &char_starts);
-        if !global && !bounded {
-            return Err(error(
-                "invalid_text_index",
-                format!("$.features[{index}]"),
-                "feature range must use half-open UTF-8 code-point boundaries",
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn validate_glyph_clusters(text: &str, glyphs: &[ShapedGlyph]) -> Result<(), ValidationError> {
     let char_starts = text
         .char_indices()
@@ -191,49 +109,6 @@ fn validate_glyph_clusters(text: &str, glyphs: &[ShapedGlyph]) -> Result<(), Val
         }
     }
     Ok(())
-}
-
-fn valid_feature_endpoint(value: u32, text_bytes: u32, char_starts: &HashSet<u32>) -> bool {
-    value == text_bytes || char_starts.contains(&value)
-}
-
-fn validate_variations<'a>(
-    axes: impl Iterator<Item = &'a str>,
-    path: &'static str,
-) -> Result<(), ValidationError> {
-    let mut seen = HashSet::new();
-    if axes
-        .into_iter()
-        .any(|axis| !valid_tag(axis) || !seen.insert(axis))
-    {
-        Err(error(
-            "invalid_variation",
-            path,
-            "variation axes must be printable, four-byte, and unique",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_hash(value: &str, path: &'static str) -> Result<(), ValidationError> {
-    if value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        Ok(())
-    } else {
-        Err(error(
-            "invalid_hash",
-            path,
-            "SHA-256 must be 64 lowercase hexadecimal characters",
-        ))
-    }
-}
-
-fn valid_tag(value: &str) -> bool {
-    value.len() == 4 && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
 }
 
 fn error(code: &'static str, path: impl Into<String>, message: &'static str) -> ValidationError {

@@ -1,0 +1,45 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "drawing_rules",
+  "case": "junctions_beside_buses",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "junctions_beside_buses.kicad_pro",
+  "purpose": "A wire junction on a sheet that also holds a bus of no width: KiCad 10.0.8 plots the junction as a wire junction, since it lies far beyond the reach of any pen that bus can resolve to, 36 mil across: the Default net class's 6 mil wire width six times over, not the project's 10 mil default line.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/junctions_beside_buses.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/junctions_beside_buses.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg junctions_beside_buses.kicad_sch",
+        "sha256": "d6ecd4078710f68281c5017046000550c6343e66635203e77bb68554bee4d732"
+      },
+      {
+        "path": "reference_output/svg_bare/junctions_beside_buses.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare junctions_beside_buses.kicad_sch",
+        "sha256": "9fa8bade66559861941c5040903c41b3af846d40ee6f94ba62384eba18c8af6a"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-19"
+  },
+  "files": [
+    {
+      "path": "input/junctions_beside_buses.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/junctions_beside_buses.kicad_pro",
+      "sha256": "6e617a47b7eab913f42d67a65b5a5df4c5ab5d4101b9ed80d2df816729b0625d"
+    },
+    {
+      "path": "input/junctions_beside_buses.kicad_sch",
+      "sha256": "c8c3213971b9bd282893d76e1f758a4d3a71ab728cb4c7cf89d8c4fb1f210f54"
+    }
+  ]
+}

@@ -33,7 +33,6 @@ from .kicad_project import (
 from .kicad_schematic_occurrence import walk_schematic_occurrences
 
 if TYPE_CHECKING:
-    from .kicad_native import KiCadNativeDesignFacts
     from .kicad_netlist_model import KiCadNet, KiCadNetlist, KiCadNetlistComponent
     from .kicad_pcb import KiCadPcb
     from .kicad_plotter_ir import KiCadPlotterDocument
@@ -103,6 +102,46 @@ def _page_number_from_instances(
         if normalized_target and inst_path == normalized_target:
             return page_number
     return fallback
+
+
+def _unit_count(library) -> int:
+    if library is None:
+        return 1
+    units = [int(getattr(sub, "unit", 1) or 0) for sub in getattr(library, "subsymbols", ()) or ()]
+    return max(units, default=1)
+
+
+def _definition_signature(library) -> tuple:
+    """What two cached library symbols must share to be the same definition.
+
+    Twin of the Rust ``compatible_definition``: power, jumpers, and each unit
+    and body style with its full pin records; cache names do not count.
+    """
+    subsymbols = []
+    for sub in getattr(library, "subsymbols", ()) or ():
+        pins = tuple(
+            (
+                str(getattr(pin, "number", "")),
+                str(getattr(pin, "name", "")),
+                str(getattr(pin, "electrical_type", "")),
+                str(getattr(pin, "graphic_style", "")),
+                float(getattr(pin, "at_x", 0.0) or 0.0),
+                float(getattr(pin, "at_y", 0.0) or 0.0),
+                float(getattr(pin, "at_angle", 0.0) or 0.0),
+                float(getattr(pin, "length", 0.0) or 0.0),
+                bool(getattr(pin, "hide", False)),
+            )
+            for pin in getattr(sub, "pins", ()) or ()
+        )
+        subsymbols.append(
+            (int(getattr(sub, "unit", 1) or 0), int(getattr(sub, "style", 1) or 0), pins)
+        )
+    return (
+        bool(getattr(library, "power", False)),
+        bool(getattr(library, "duplicate_pin_numbers_are_jumpers", False)),
+        repr(getattr(library, "jumper_pin_groups", None)),
+        tuple(subsymbols),
+    )
 
 
 @public_api
@@ -215,7 +254,7 @@ class KiCadDesign:
 
         schematics: list[KiCadSchematic] = []
         if sch_candidate.is_file():
-            schematics.append(KiCadSchematic(sch_candidate))
+            schematics.append(KiCadSchematic.load_page(sch_candidate))
 
         pcb_path = pcb_candidate if pcb_candidate.is_file() else None
 
@@ -235,7 +274,7 @@ class KiCadDesign:
         from .kicad_schematic import KiCadSchematic
 
         sch_path = Path(path)
-        sch = KiCadSchematic(sch_path)
+        sch = KiCadSchematic.load_page(sch_path)
         project_path = find_adjacent_kicad_project_path(sch_path)
         project = KiCadProject.from_file(project_path) if project_path else None
         return cls(
@@ -293,6 +332,34 @@ class KiCadDesign:
     def top_schematic(self) -> Optional["KiCadSchematic"]:
         """First-loaded entry-point schematic, if any."""
         return self.schematics[0] if self.schematics else None
+
+    @public_api
+    @property
+    def root_sheet_name(self) -> str:
+        """The root sheet's name as KiCad 10.0.8 loads the design.
+
+        ``${SHEETNAME}`` shows it on the root page: the project's top-level
+        sheet entry for the root schematic, the project name for a project
+        without one, or "Root" (:meth:`KiCadProject.root_sheet_name`). A
+        design without a project is "Root", as KiCad's default project names
+        no sheet. Twin of the Rust ``SchematicBundleIndex::root_sheet_name``.
+        """
+        from .kicad_project import ROOT_SHEET_DEFAULT_NAME
+
+        top = self.top_schematic
+        root_path = _schematic_source_path(top) if top is not None else None
+        if self.project is None or root_path is None:
+            return ROOT_SHEET_DEFAULT_NAME
+        project_path = self.project_path or self.project.project_path
+        project_dir = project_path.parent if project_path is not None else root_path.parent
+        try:
+            relative = root_path.resolve().relative_to(project_dir.resolve()).as_posix()
+        except ValueError:
+            relative = root_path.name
+        return self.project.root_sheet_name(
+            relative,
+            project_name=project_path.stem if project_path is not None else None,
+        )
 
     @public_api
     def iter_schematics(self) -> Iterator["KiCadSchematic"]:
@@ -482,6 +549,135 @@ class KiCadDesign:
     # IR convenience
     # ------------------------------------------------------------------
 
+    @public_api
+    def schematic_diagnostics(self) -> list:
+        """What loading repaired instead of stopping, for every loaded file.
+
+        Repeated UUIDs made unique, and sheets whose page is empty because
+        their file is missing, unreadable or repeats an ancestor; see
+        :mod:`kicad_monkey.kicad_diagnostics`. Stable shared order.
+        """
+        from .kicad_diagnostics import sorted_diagnostics
+
+        seen: set[int] = set()
+        pending = list(self.schematics)
+        found = []
+        while pending:
+            schematic = pending.pop()
+            if id(schematic) in seen:
+                continue
+            seen.add(id(schematic))
+            found.extend(getattr(schematic, "load_diagnostics", ()) or ())
+            pending.extend((getattr(schematic, "sub_schematics", {}) or {}).values())
+        return sorted_diagnostics(found)
+
+    @public_api
+    def netlist_diagnostics(self) -> list:
+        """Info diagnostics for what KiCad's netlist does with multi-unit parts.
+
+        Twin of the Rust compilation: a unit claimed by several symbols
+        (``component_unit_repeated``) and units of one reference that use
+        different cached library symbols (``component_unit_definitions_differ``).
+        KiCad's netlist takes a multi-unit reference once, keeps one pin per pin
+        number and lets each unit draw its own cached symbol
+        (eeschema/netlist_exporters/netlist_exporter_base.cpp:231-303,457).
+
+        A netlist that does not compile is reported as
+        ``connectivity_not_compiled``; pages draw without it either way. A
+        bus alias met again inside its own expansion is reported as
+        ``bus_alias_cycle``.
+        """
+        from .kicad_diagnostics import KiCadDiagnostic, sorted_diagnostics
+        from .kicad_netlist_compiler import (
+            _resolve_instance_reference,
+            _resolve_instance_unit,
+        )
+
+        found = []
+        try:
+            self.to_netlist()
+            found.extend(getattr(self, "_compile_diagnostics", ()) or ())
+        except Exception as error:  # noqa: BLE001 - pages draw without the netlist
+            top = self.top_schematic
+            top_path = _schematic_source_path(top) if top is not None else None
+            found.append(
+                KiCadDiagnostic.of(
+                    "connectivity_not_compiled",
+                    source_path=str(top_path or ""),
+                    object_kind="schematic",
+                    message=(
+                        f"connectivity was not compiled ({error}); "
+                        "pages are drawn without nets"
+                    ),
+                )
+            )
+        instances = self.schematic_instances()
+        legacy_references: dict[str, str] = {}
+        legacy_units: dict[str, int] = {}
+        seen: set[int] = set()
+        for instance in instances:
+            if id(instance.schematic) in seen:
+                continue
+            seen.add(id(instance.schematic))
+            for row in getattr(instance.schematic, "symbol_instances", ()) or ():
+                path = (getattr(row, "path", "") or "").rstrip("/")
+                if path and getattr(row, "reference", ""):
+                    legacy_references.setdefault(path, row.reference)
+                if path:
+                    legacy_units.setdefault(path, int(getattr(row, "unit", 1) or 1))
+        groups: dict[str, list] = {}
+        for instance in instances:
+            schematic = instance.schematic
+            canonical = (instance.sheet_instance_path or "").rstrip("/") or None
+            for symbol in getattr(schematic, "symbols", ()) or ():
+                library = schematic.get_lib_symbol_for_symbol(symbol)
+                reference = _resolve_instance_reference(
+                    symbol,
+                    instance.sheet_path_uuids,
+                    legacy_lookup=legacy_references,
+                    canonical_path=canonical,
+                )
+                if not reference or reference.startswith("#") or _unit_count(library) <= 1:
+                    continue
+                unit = _resolve_instance_unit(
+                    symbol,
+                    instance.sheet_path_uuids,
+                    legacy_unit_lookup=legacy_units,
+                    canonical_path=canonical,
+                )
+                groups.setdefault(reference, []).append((instance, symbol, unit, library))
+        for reference, rows in groups.items():
+            units: set[int] = set()
+            signatures = set()
+            for instance, symbol, unit, library in rows:
+                if library is not None:
+                    signatures.add(_definition_signature(library))
+                if unit in units:
+                    found.append(
+                        KiCadDiagnostic.of(
+                            "component_unit_repeated",
+                            source_path=str(instance.source_path or ""),
+                            object_kind="symbol",
+                            object_uuid=str(getattr(symbol, "uuid", "") or "") or None,
+                            occurrence=instance.sheet_instance_path or instance.sheet_path_uuids,
+                            message=f"{reference} unit {unit} is also claimed by another symbol",
+                        )
+                    )
+                units.add(unit)
+            if len(signatures) > 1:
+                instance, symbol, _, _ = rows[0]
+                found.append(
+                    KiCadDiagnostic.of(
+                        "component_unit_definitions_differ",
+                        source_path=str(instance.source_path or ""),
+                        object_kind="symbol",
+                        object_uuid=str(getattr(symbol, "uuid", "") or "") or None,
+                        occurrence=instance.sheet_instance_path or instance.sheet_path_uuids,
+                        message=f"units of {reference} use different cached library symbols",
+                    )
+                )
+        return sorted_diagnostics(found)
+
     def to_schematic_ir(
         self,
         schematic: Optional["KiCadSchematic"] = None,
@@ -493,6 +689,7 @@ class KiCadDesign:
         sheet_name: str = "",
         document_id: Optional[str] = None,
         extra_vars: Optional[dict] = None,
+        diagnostics: Optional[list] = None,
     ) -> "KiCadPlotterDocument":
         """Convert a schematic to a :class:`KiCadPlotterDocument` with
         ``project_vars`` automatically populated from the project's
@@ -502,7 +699,8 @@ class KiCadDesign:
         supplied. KiCad built-in sheet/title variables still take
         precedence over same-named project text variables. If
         ``schematic`` is ``None`` the design's :attr:`top_schematic`
-        is used.
+        is used. The root page without a ``sheet_name`` takes
+        :attr:`root_sheet_name`.
         """
         from .kicad_schematic_to_ir import schematic_to_ir
 
@@ -511,6 +709,8 @@ class KiCadDesign:
             raise ValueError(
                 "no schematic supplied and design has no top schematic loaded"
             )
+        if not sheet_name and sheet_path == "/" and target is self.top_schematic:
+            sheet_name = self.root_sheet_name
 
         merged: dict[str, str] = self.text_variables
         if extra_vars:
@@ -530,6 +730,7 @@ class KiCadDesign:
             sheet_instance_path=sheet_instance_path,
             sheet_name=sheet_name,
             project_vars=merged,
+            diagnostics=diagnostics,
         )
 
     @public_api
@@ -539,20 +740,39 @@ class KiCadDesign:
         *,
         document_id: str | None = None,
         extra_vars: Optional[dict] = None,
+        diagnostics: Optional[list] = None,
     ) -> "KiCadPlotterDocument":
-        """Convert one concrete schematic hierarchy instance to plotter IR."""
-        return self.to_schematic_ir(
+        """Convert one concrete schematic hierarchy instance to plotter IR.
+
+        When ``diagnostics`` is a list, the page's diagnostics are appended to
+        it, beside the IR: what loading repaired in the page's file and every
+        object the plotter left out. They never enter the IR.
+        """
+        from dataclasses import replace as _replace
+
+        address = instance.sheet_instance_path or instance.sheet_path_uuids
+        page_diagnostics: Optional[list] = [] if diagnostics is not None else None
+        document = self.to_schematic_ir(
             schematic=instance.schematic,
             sheet_index=instance.sheet_number,
             sheet_count=instance.sheet_count,
             sheet_path=instance.sheet_path,
             sheet_instance_path=instance.sheet_instance_path,
-            sheet_name=instance.sheet_name,
+            # KiCad names the root sheet when it loads the design; the
+            # instance keeps the file stem as its label.
+            sheet_name=self.root_sheet_name if instance.is_top_level else instance.sheet_name,
             document_id=document_id
             if document_id is not None
             else str(instance.ir_kwargs()["document_id"]),
             extra_vars=extra_vars,
+            diagnostics=page_diagnostics,
         )
+        if diagnostics is not None and page_diagnostics is not None:
+            loaded = getattr(instance.schematic, "load_diagnostics", ()) or ()
+            diagnostics.extend(
+                _replace(row, occurrence=address) for row in [*loaded, *page_diagnostics]
+            )
+        return document
 
     @public_api
     def to_pcb_ir(
@@ -639,22 +859,17 @@ class KiCadDesign:
     def to_json(
         self,
         include_indexes: bool = True,
-        *,
-        compiled_schematic_graph: "KiCadNativeDesignFacts | None" = None,
     ) -> dict:
         """Render a KiCad-native design JSON payload.
 
         The payload uses KiCad-owned schema IDs and includes project, sheet,
-        component, net, variant, and optional index sections. A caller that
-        already produced validated native facts for this exact in-memory
-        design state may inject them to avoid rebuilding the same graph.
+        component, net, variant, and optional index sections.
         """
         from .kicad_design_json import kicad_design_to_json
 
         return kicad_design_to_json(
             self,
             include_indexes=include_indexes,
-            compiled_schematic_graph=compiled_schematic_graph,
         )
 
     def to_json_text(
@@ -662,13 +877,11 @@ class KiCadDesign:
         *,
         include_indexes: bool = True,
         indent: int = 2,
-        compiled_schematic_graph: "KiCadNativeDesignFacts | None" = None,
     ) -> str:
         """Render :meth:`to_json` as formatted JSON text."""
         return json.dumps(
             self.to_json(
                 include_indexes=include_indexes,
-                compiled_schematic_graph=compiled_schematic_graph,
             ),
             indent=indent,
             ensure_ascii=False,
@@ -680,14 +893,12 @@ class KiCadDesign:
         *,
         include_indexes: bool = True,
         indent: int = 2,
-        compiled_schematic_graph: "KiCadNativeDesignFacts | None" = None,
     ) -> None:
         """Write :meth:`to_json_text` to disk."""
         Path(path).write_text(
             self.to_json_text(
                 include_indexes=include_indexes,
                 indent=indent,
-                compiled_schematic_graph=compiled_schematic_graph,
             ),
             encoding="utf-8",
         )
@@ -755,12 +966,15 @@ class KiCadDesign:
             if isinstance(v, int):
                 subpart_id_separator = v
 
+        diagnostics: list = []
         netlist = compile_design_netlist(
             top, self.text_variables,
             bus_aliases=project.bus_aliases if project is not None else None,
             subpart_first_id=subpart_first_id,
             subpart_id_separator=subpart_id_separator,
+            diagnostics=diagnostics,
         )
+        self._compile_diagnostics = diagnostics
         # Project-side net classes are applied when a .kicad_pro is loaded.
         apply_project_net_classes(netlist, self.project)
         return netlist

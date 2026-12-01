@@ -40,7 +40,7 @@ impl Validation {
         if value.net_code != 0 {
             require_net(value.net_code, nets)?;
         }
-        self.identity(&value.uuid)?;
+        self.identity(&value.uuid, "via")?;
         self.via_treatments(value)?;
         self.via_land_presence(value, layers)
     }
@@ -164,10 +164,16 @@ impl Validation {
         positive(value.width_mm, "segment width")?;
         self.text(&value.layer)?;
         require_copper_layer(&value.layer, Some(layers))?;
+        self.route_mask_policy(
+            &value.layer,
+            value.solder_mask_layer.as_deref(),
+            value.solder_mask_margin_mm,
+            layers,
+        )?;
         if value.net_code != 0 {
             require_net(value.net_code, nets)?;
         }
-        self.identity(&value.uuid)
+        self.identity(&value.uuid, "segment")
     }
 
     pub(super) fn routing_arc(
@@ -183,9 +189,50 @@ impl Validation {
         positive(value.width_mm, "routing arc width")?;
         self.text(&value.layer)?;
         require_copper_layer(&value.layer, Some(layers))?;
+        self.route_mask_policy(
+            &value.layer,
+            value.solder_mask_layer.as_deref(),
+            value.solder_mask_margin_mm,
+            layers,
+        )?;
         if value.net_code != 0 {
             require_net(value.net_code, nets)?;
         }
-        self.identity(&value.uuid)
+        self.identity(&value.uuid, "arc")
+    }
+
+    fn route_mask_policy(
+        &mut self,
+        copper_layer: &str,
+        solder_mask_layer: Option<&str>,
+        solder_mask_margin_mm: Option<f64>,
+        layers: &BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        optional_finite(solder_mask_margin_mm, "route solder-mask margin")?;
+        let Some(mask_layer) = solder_mask_layer else {
+            if solder_mask_margin_mm.is_some() {
+                return Err(invalid(
+                    "route solder-mask margin requires an explicit solder-mask layer",
+                ));
+            }
+            return Ok(());
+        };
+        self.text(mask_layer)?;
+        require_layer(mask_layer, Some(layers), false)?;
+        let expected = match copper_layer {
+            "F.Cu" => "F.Mask",
+            "B.Cu" => "B.Mask",
+            _ => {
+                return Err(invalid(
+                    "internal-copper routes cannot carry a solder-mask layer",
+                ));
+            }
+        };
+        if mask_layer != expected {
+            return Err(invalid(format!(
+                "route on {copper_layer:?} requires {expected:?}, got {mask_layer:?}"
+            )));
+        }
+        Ok(())
     }
 }

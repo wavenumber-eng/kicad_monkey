@@ -8,11 +8,12 @@ and sub-symbols (units/styles).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Iterator, List, Optional
+from typing import TYPE_CHECKING, Any, Iterator, List, Optional
 
 from ._api_markers import public_api
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, find_all_elements, get_value, has_flag, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import unquote_string
 from .kicad_defaults import KICAD_DEFAULT_PIN_NAME_OFFSET_MM
 from .kicad_sch_enums import (
     PropertyId,
@@ -61,6 +62,7 @@ class LibSymbol:
     in_bom: bool = True
     on_board: bool = True
     exclude_from_sim: bool = False  # KiCad 9
+    in_pos_files: Optional[bool] = field(default=None, kw_only=True)  # KiCad 10
     power: bool = False  # Power symbol flag
     power_kind: Optional[str] = None  # KiCad 10: 'global' or 'local' (after `(power ...)`)
     duplicate_pin_numbers_are_jumpers: bool = False
@@ -83,6 +85,17 @@ class LibSymbol:
     embedded_fonts: List[str] = field(default_factory=list)
 
     # Round-trip preservation
+    _has_pin_numbers: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _pin_numbers_hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _pin_numbers_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _has_pin_names: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_pin_names_offset: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _pin_names_hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _pin_names_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _exclude_from_sim_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _dup_pins_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_jumper_pin_groups: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -93,39 +106,61 @@ class LibSymbol:
         from .kicad_lib_subsymbol import LibSubSymbol
 
         name = unquote_string(sexp[1])
+        reader = SexpReader(sexp, start_index=2)
 
         # Check for extends (symbol inheritance)
-        extends_elem = find_element(sexp, 'extends')
-        extends = unquote_string(extends_elem[1]) if extends_elem else None
+        extends_elem = reader.take_last('extends')
+        extends = unquote_string(extends_elem[1]) if extends_elem and len(extends_elem) > 1 else None
 
         # Pin visibility
-        # KiCad 9 format uses (hide yes) instead of bare 'hide' flag
-        pin_numbers_elem = find_element(sexp, 'pin_numbers')
-        pin_numbers_hide = (
-            has_flag(pin_numbers_elem, 'hide') or  # Legacy format
-            get_value(pin_numbers_elem, 'hide', None) == 'yes'  # KiCad 9 format
-        ) if pin_numbers_elem else False
+        pin_numbers_elem = reader.take_last('pin_numbers')
+        has_pin_numbers = pin_numbers_elem is not None
+        pin_numbers_hide = False
+        pin_numbers_hide_explicit_no = False
+        pin_numbers_unknown: List[Any] = []
+        if pin_numbers_elem is not None:
+            pn_reader = SexpReader(pin_numbers_elem, start_index=1)
+            pn_present, pn_val, _ = pn_reader.take_flag('hide')
+            pin_numbers_hide = bool(pn_val) if pn_present else False
+            pin_numbers_hide_explicit_no = bool(pn_present and pn_val is False)
+            pin_numbers_unknown = pn_reader.remaining()
 
-        pin_names_elem = find_element(sexp, 'pin_names')
-        pin_names_hide = (
-            has_flag(pin_names_elem, 'hide') or  # Legacy format
-            get_value(pin_names_elem, 'hide', None) == 'yes'  # KiCad 9 format
-        ) if pin_names_elem else False
-        pin_names_offset = (
-            float(get_value(pin_names_elem, 'offset', KICAD_DEFAULT_PIN_NAME_OFFSET_MM))
-            if pin_names_elem else KICAD_DEFAULT_PIN_NAME_OFFSET_MM
-        )
+        pin_names_elem = reader.take_last('pin_names')
+        has_pin_names = pin_names_elem is not None
+        pin_names_hide = False
+        pin_names_hide_explicit_no = False
+        has_pin_names_offset = False
+        pin_names_offset = KICAD_DEFAULT_PIN_NAME_OFFSET_MM
+        pin_names_unknown: List[Any] = []
+        if pin_names_elem is not None:
+            pnm_reader = SexpReader(pin_names_elem, start_index=1)
+            pnm_present, pnm_val, _ = pnm_reader.take_flag('hide')
+            pin_names_hide = bool(pnm_val) if pnm_present else False
+            pin_names_hide_explicit_no = bool(pnm_present and pnm_val is False)
+            off_val = pnm_reader.take_value('offset')
+            if off_val is not None:
+                has_pin_names_offset = True
+                pin_names_offset = float(off_val)
+            pin_names_unknown = pnm_reader.remaining()
 
         # Flags
-        in_bom = get_value(sexp, 'in_bom', 'yes') == 'yes'
-        on_board = get_value(sexp, 'on_board', 'yes') == 'yes'
-        exclude_from_sim = get_value(sexp, 'exclude_from_sim', 'no') == 'yes'
-        duplicate_pin_numbers_are_jumpers = (
-            str(get_value(sexp, 'duplicate_pin_numbers_are_jumpers', 'no')).lower()
-            in ('yes', 'true', '1')
-        )
+        in_bom = reader.take_value('in_bom', 'yes') == 'yes'
+        on_board = reader.take_value('on_board', 'yes') == 'yes'
+
+        efs_present, efs_val, _ = reader.take_flag('exclude_from_sim')
+        exclude_from_sim = bool(efs_val) if efs_present else False
+        exclude_from_sim_explicit_no = bool(efs_present and efs_val is False)
+
+        ipf_present, ipf_val, _ = reader.take_flag('in_pos_files')
+        in_pos_files = bool(ipf_val) if ipf_present else None
+
+        dup_present, dup_val, _ = reader.take_flag('duplicate_pin_numbers_are_jumpers')
+        duplicate_pin_numbers_are_jumpers = bool(dup_val) if dup_present else False
+        dup_pins_explicit_no = bool(dup_present and dup_val is False)
+
         jumper_pin_groups: List[List[str]] = []
-        jumper_groups_elem = find_element(sexp, 'jumper_pin_groups')
+        jumper_groups_elem = reader.take_last('jumper_pin_groups')
+        has_jumper_pin_groups = jumper_groups_elem is not None
         if jumper_groups_elem:
             for group_elem in jumper_groups_elem[1:]:
                 if isinstance(group_elem, list):
@@ -133,30 +168,21 @@ class LibSymbol:
                     if group:
                         jumper_pin_groups.append(group)
 
-        # Power symbol flag — KiCad 9 used legacy `(power)` empty list
-        # (defaulting to global); KiCad 10's parser at
-        # `eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp:377`
-        # accepts `(power)` / `(power global)` / `(power local)` and the
-        # emit at `sch_io_kicad_sexpr_lib_cache.cpp:401` always writes the
-        # explicit form.
+        # Power symbol flag
         power = False
         power_kind: Optional[str] = None
-        power_elem = find_element(sexp, 'power')
+        power_elem = reader.take_last('power')
         if power_elem is not None:
             power = True
             if len(power_elem) > 1 and power_elem[1] in ('global', 'local'):
                 power_kind = power_elem[1]
-        elif has_flag(sexp, 'power'):
-            # Legacy bare-token form (defensive — not seen in real fixtures).
+        elif reader.take_bare_atom('power'):
             power = True
 
-        # Body styles: parseBodyStyles at
-        # eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp:940
-        # treats `demorgan` as a flag and collects every other token as a
-        # body-style name.
+        # Body styles
         has_demorgan_body_styles = False
         body_style_names: List[str] = []
-        body_styles_elem = find_element(sexp, 'body_styles')
+        body_styles_elem = reader.take_last('body_styles')
         if body_styles_elem:
             for tok in body_styles_elem[1:]:
                 if tok == 'demorgan':
@@ -165,18 +191,14 @@ class LibSymbol:
                     body_style_names.append(unquote_string(tok))
 
         # Properties
-        properties = []
-        for prop_elem in find_all_elements(sexp, 'property'):
-            properties.append(SymProperty.from_sexp(prop_elem))
+        properties = [SymProperty.from_sexp(prop_elem) for prop_elem in reader.take_all('property')]
 
         # Sub-symbols (units/styles) - nested (symbol ...) elements
-        subsymbols = []
-        for sub_elem in find_all_elements(sexp, 'symbol'):
-            subsymbols.append(LibSubSymbol.from_sexp(sub_elem, name))
+        subsymbols = [LibSubSymbol.from_sexp(sub_elem, name) for sub_elem in reader.take_all('symbol')]
 
         # Embedded fonts
         embedded_fonts = []
-        for font_elem in find_all_elements(sexp, 'embedded_fonts'):
+        for font_elem in reader.take_all('embedded_fonts'):
             if len(font_elem) > 1:
                 embedded_fonts.append(unquote_string(font_elem[1]))
 
@@ -189,6 +211,7 @@ class LibSymbol:
             in_bom=in_bom,
             on_board=on_board,
             exclude_from_sim=exclude_from_sim,
+            in_pos_files=in_pos_files,
             power=power,
             power_kind=power_kind,
             duplicate_pin_numbers_are_jumpers=duplicate_pin_numbers_are_jumpers,
@@ -198,6 +221,17 @@ class LibSymbol:
             properties=properties,
             subsymbols=subsymbols,
             embedded_fonts=embedded_fonts,
+            _has_pin_numbers=has_pin_numbers,
+            _pin_numbers_hide_explicit_no=pin_numbers_hide_explicit_no,
+            _pin_numbers_unknown=pin_numbers_unknown,
+            _has_pin_names=has_pin_names,
+            _has_pin_names_offset=has_pin_names_offset,
+            _pin_names_hide_explicit_no=pin_names_hide_explicit_no,
+            _pin_names_unknown=pin_names_unknown,
+            _exclude_from_sim_explicit_no=exclude_from_sim_explicit_no,
+            _dup_pins_explicit_no=dup_pins_explicit_no,
+            _has_jumper_pin_groups=has_jumper_pin_groups,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -212,8 +246,6 @@ class LibSymbol:
 
         # Body styles — emit in KiCad order, between (power ...) and
         # (pin_numbers ...). Mirrors sch_io_kicad_sexpr_lib_cache.cpp:410.
-        # `extends` symbols inherit body styles from their parent, so we
-        # only emit on root symbols (matches `aSymbol->IsRoot()` guard).
         if not self.extends and (self.has_demorgan_body_styles
                                  or self.body_style_names):
             body_styles: list = ['body_styles']
@@ -224,36 +256,48 @@ class LibSymbol:
             result.append(body_styles)
 
         # Pin settings
+        pin_numbers: list = ['pin_numbers']
         if self.pin_numbers_hide:
-            result.append(['pin_numbers', ['hide', 'yes']])
+            pin_numbers.append(['hide', 'yes'])
+        elif self._pin_numbers_hide_explicit_no:
+            pin_numbers.append(['hide', 'no'])
+        append_unclaimed(pin_numbers, self._pin_numbers_unknown)
+        if len(pin_numbers) > 1 or self._has_pin_numbers:
+            result.append(pin_numbers)
 
         pin_names: list = ['pin_names']
-        if self.pin_names_offset != KICAD_DEFAULT_PIN_NAME_OFFSET_MM:
+        if self.pin_names_offset != KICAD_DEFAULT_PIN_NAME_OFFSET_MM or self._has_pin_names_offset:
             pin_names.append(['offset', self.pin_names_offset])
         if self.pin_names_hide:
             pin_names.append(['hide', 'yes'])
-        if len(pin_names) > 1:
+        elif self._pin_names_hide_explicit_no:
+            pin_names.append(['hide', 'no'])
+        append_unclaimed(pin_names, self._pin_names_unknown)
+        if len(pin_names) > 1 or self._has_pin_names:
             result.append(pin_names)
 
         # Flags
+        if self.exclude_from_sim:
+            result.append(['exclude_from_sim', 'yes'])
+        elif self._exclude_from_sim_explicit_no:
+            result.append(['exclude_from_sim', 'no'])
+
         result.append(['in_bom', 'yes' if self.in_bom else 'no'])
         result.append(['on_board', 'yes' if self.on_board else 'no'])
 
-        if self.exclude_from_sim:
-            result.append(['exclude_from_sim', 'yes'])
+        if self.in_pos_files is not None:
+            result.append(['in_pos_files', 'yes' if self.in_pos_files else 'no'])
 
-        # KiCad 10 emits `(power global)` / `(power local)` explicitly
-        # (`sch_io_kicad_sexpr_lib_cache.cpp:401`). Default to `global`
-        # when only `power=True` was set, matching KiCad's default for
-        # the legacy `(power)` empty form.
         if self.power:
             kind = self.power_kind if self.power_kind else 'global'
             result.append(['power', kind])
 
         if self.duplicate_pin_numbers_are_jumpers:
             result.append(['duplicate_pin_numbers_are_jumpers', 'yes'])
+        elif self._dup_pins_explicit_no:
+            result.append(['duplicate_pin_numbers_are_jumpers', 'no'])
 
-        if self.jumper_pin_groups:
+        if self.jumper_pin_groups or self._has_jumper_pin_groups:
             result.append(
                 ['jumper_pin_groups']
                 + [[QuotedString(pin) for pin in group] for group in self.jumper_pin_groups]
@@ -267,6 +311,14 @@ class LibSymbol:
         for subsym in self.subsymbols:
             result.append(subsym.to_sexp())
 
+        # Embedded fonts
+        for ef_val in self.embedded_fonts:
+            if ef_val in ('yes', 'no'):
+                result.append(['embedded_fonts', ef_val])
+            else:
+                result.append(['embedded_fonts', QuotedString(ef_val)])
+
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     @public_api

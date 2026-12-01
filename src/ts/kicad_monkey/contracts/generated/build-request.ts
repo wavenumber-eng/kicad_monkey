@@ -9,9 +9,6 @@ export interface SExpressionBuildRequestA0 {
   type: "kicad_monkey.sexpr_build.request";
   version: "a0";
   root: Node;
-  max_output_bytes: string;
-  max_depth: number;
-  max_nodes: number;
 }
 /**
  * Portable generic S-expression tree node used only by explicit build operations.

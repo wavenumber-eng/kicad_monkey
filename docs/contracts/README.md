@@ -15,6 +15,8 @@ Current contracts:
 - `schematic_svg_enrichment_a0.schema.json`: document-level metadata embedded
   in enriched schematic SVG output.
 - `svg.md`: human-readable SVG enrichment and linkage contract.
+- `schematic-bus-source.md`: checked standalone fixed-vector, original topology,
+  junction classification and graphical-entry evidence for Rust consumers.
 
 The promoted package-root API contract lives in source at
 `src/py/kicad_monkey/kicad_api_contract.py` so it can be imported by tests,

@@ -9,11 +9,12 @@ import sys
 from pathlib import Path
 
 from kicad_monkey import KiCadPcb
+from kicad_monkey.testing.synthetics import synthetic_case
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_CORPUS_ROOT = _PROJECT_ROOT / "tests" / "corpus" / "kicad"
-_HLR_TEST_PROJECT = _CORPUS_ROOT / "projects" / "hlr_test" / "hlr_test.kicad_pro"
-_HLR_TEST_PCB = _CORPUS_ROOT / "projects" / "hlr_test" / "hlr_test.kicad_pcb"
+_HLR_INPUT = synthetic_case("assembly", "hlr") / "input"
+_HLR_TEST_PROJECT = _HLR_INPUT / "hlr_test.kicad_pro"
+_HLR_TEST_PCB = _HLR_INPUT / "hlr_test.kicad_pcb"
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -61,12 +62,10 @@ def test_pcb_clean_dry_run_reports_fixture_cleanup_candidates() -> None:
         canonical_names.add(str(_json_object(item)["canonical_name"]))
 
     assert canonical_names == {
-        "B.CrtYd",
         "Cmts.User",
         "Dwgs.User",
         "Eco1.User",
         "Eco2.User",
-        "F.CrtYd",
     }
     assert footprint_graphics["total"] == 310
     assert by_type == {"fp_line": 310}
@@ -166,13 +165,18 @@ def test_pcb_clean_apply_mutates_copied_fixture_without_touching_copper(
     value_property = after_footprint.get_property_object("Value")
 
     assert payload["status"] == "applied"
-    assert mutation_report["layer_user_names_reset"] == 6
+    assert mutation_report["layer_user_names_reset"] == 4
     assert removed["total"] == 310
     assert hidden["total"] == 1
     assert all(
         layer.user_name is None
         for layer in after.layers
         if layer.canonical_name.endswith("User")
+    )
+    assert all(
+        layer.user_name is not None
+        for layer in after.layers
+        if layer.canonical_name.endswith("CrtYd")
     )
     assert len(after_footprint.fp_lines) == 4
     assert not any(line.layer == "F.Fab" for line in after_footprint.fp_lines)

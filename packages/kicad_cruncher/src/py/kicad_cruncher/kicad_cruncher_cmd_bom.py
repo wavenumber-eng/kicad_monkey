@@ -4,10 +4,12 @@ import argparse
 import csv
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.bom_pnp_cli_common import (
     configured_output_root,
     load_optional_bom_pnp_config,
@@ -497,23 +499,53 @@ def cmd_bom(args: argparse.Namespace) -> int:
     Returns:
         Exit code (0 for success, 1 for error).
     """
+    ui = CruncherUI.from_args(args)
+    started = time.perf_counter()
+
     if write_config_template_if_requested(
         getattr(args, "write_config", None),
         getattr(args, "file", None),
         log,
     ):
+        ui.step_ok("Wrote BOM/PnP config template", target=str(getattr(args, "write_config", "")))
         return 0
 
-    input_file = _resolve_bom_input_file(getattr(args, "file", None))
+    raw_file = getattr(args, "file", None)
+    input_file = _resolve_bom_input_file(raw_file)
     if input_file is None:
         return 1
-    design = KiCadManufacturingDesign.from_file(input_file)
-
-    available_variants = design.get_variants()
-    _log_available_variants(available_variants)
 
     requested_format = _requested_bom_format(args)
     config, config_mode = _load_bom_command_config(args, requested_format)
+    output_dir = (
+        configured_output_root(args.output)
+        if config_mode
+        else resolve_output_dir(args.output, "bom")
+    )
+    header_rows: list[tuple[str, str]] = []
+    if raw_file:
+        header_rows.append(("Input", str(input_file)))
+    header_rows.append(("Output", str(output_dir)))
+    ui.header(
+        "BOM",
+        input_file.name,
+        rows=header_rows,
+        auto_detected=input_file.name if not raw_file else None,
+    )
+
+    t_load = time.perf_counter()
+    with ui.spinner(f"Loading {input_file.name}..."):
+        design = KiCadManufacturingDesign.from_file(input_file)
+
+    available_variants = design.get_variants()
+    _log_available_variants(available_variants)
+    variant_detail = (
+        f"{len(available_variants)} variant(s): {', '.join(available_variants)}"
+        if available_variants
+        else "no variants defined"
+    )
+    ui.step_ok("Loaded project", variant_detail, elapsed_s=time.perf_counter() - t_load)
+
     variants_to_process = select_variant_names(
         available_variants,
         config,
@@ -523,11 +555,6 @@ def cmd_bom(args: argparse.Namespace) -> int:
     warn_for_unknown_variants(log, variants_to_process, available_variants)
 
     project_parameters = project_parameters_from_design(design)
-    output_dir = (
-        configured_output_root(args.output)
-        if config_mode
-        else resolve_output_dir(args.output, "bom")
-    )
 
     files_written = 0
     for var in variants_to_process:
@@ -540,9 +567,20 @@ def cmd_bom(args: argparse.Namespace) -> int:
             requested_format=requested_format,
             variant=var,
             project_parameters=project_parameters,
+            ui=ui,
         )
 
     log.info(f"Generated {files_written} BOM file(s) in {output_dir}")
+    ui.summary_banner(
+        "BOM",
+        "complete",
+        elapsed_s=time.perf_counter() - started,
+        ok=True,
+        kv_rows=(
+            ("Output", str(output_dir)),
+            ("Files", f"{files_written} BOM file(s) written"),
+        ),
+    )
     return 0
 
 
@@ -586,8 +624,13 @@ def _write_bom_variant(
     requested_format: str | None,
     variant: str | None,
     project_parameters: Mapping[str, TemplateValue],
+    ui: CruncherUI | None = None,
 ) -> int:
     """Write configured or legacy BOM artifacts for one variant."""
+    t_var = time.perf_counter()
+    variant_label = variant or "base"
+    if ui is not None:
+        ui.section("Variant", variant_label)
     bom = _bom_from_configured_source(design, config, variant=variant)
     if config_mode:
         written = _configured_bom_artifacts(
@@ -600,6 +643,7 @@ def _write_bom_variant(
         )
         output_names = ", ".join(path.name for path in written)
         files_written = len(written)
+        written_paths = list(written)
     else:
         assert requested_format is not None
         output_file = _legacy_bom_output_path(
@@ -617,11 +661,22 @@ def _write_bom_variant(
         )
         output_names = output_file.name
         files_written = 1
+        written_paths = [output_file]
 
-    log.info("BOM (%s): %s components -> %s", variant or "base", len(bom), output_names)
+    log.info("BOM (%s): %s components -> %s", variant_label, len(bom), output_names)
     dnp_count = sum(1 for component in bom if component["dnp"])
     if dnp_count > 0:
         log.info("  DNP (Do Not Populate): %s", dnp_count)
+    if ui is not None:
+        detail = f"{len(bom)} component(s)" + (f", {dnp_count} DNP" if dnp_count else "")
+        elapsed = time.perf_counter() - t_var
+        for idx, path in enumerate(written_paths):
+            ui.step_ok(
+                "BOM",
+                detail if idx == 0 else "",
+                target=path.name,
+                elapsed_s=elapsed if idx == 0 else None,
+            )
     return files_written
 
 
@@ -747,6 +802,12 @@ def register_parser(
         "--all-variants",
         action="store_true",
         help="generate BOM for all variants (plus base)",
+    )
+    bom_parser.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="disable ANSI colors and animated spinners",
     )
     bom_parser.set_defaults(handler=cmd_bom)
     return bom_parser

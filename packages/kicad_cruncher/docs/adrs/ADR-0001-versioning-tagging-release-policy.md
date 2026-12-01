@@ -28,6 +28,11 @@ through PyPI Trusted Publishing/OIDC and then creates the GitHub Releases.
 Local Twine upload is a fallback only. Historical standalone `vYYYY.M.D` tags
 remain in the retired repository.
 
+**Amendment 2026-11-22.** The owner deleted KiCad Monkey's GitHub CI and
+release workflows, to be rebuilt with the public release. The tag convention
+stands; the workflow-dispatch promotion above is suspended until the release
+workflows are rebuilt.
+
 ## Consequences
 
 CI and release workflows fail when either authorizing tag, package metadata,

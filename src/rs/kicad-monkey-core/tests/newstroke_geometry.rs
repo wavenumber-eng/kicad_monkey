@@ -1,11 +1,14 @@
+use cad_text_realization::{
+    StrokeTextErrorKind, StrokeTextRequest, TextHorizontalAlignment, TextVerticalAlignment,
+    realize_stroke_text_a0,
+};
 use kicad_monkey_core::{
-    BoardNetClassAssignments, BoardPlotLimits, BoardTextVariables, NewstrokeErrorKind,
-    NewstrokeLimits, NewstrokeRequest, PcbLimits, TextHorizontalAlignment, TextVerticalAlignment,
-    board_plot_facts_with_sidecars, realize_newstroke_a0,
+    BoardNetClassAssignments, BoardPlotLimits, BoardTextVariables, PcbLimits,
+    board_plot_facts_with_sidecars,
 };
 
-fn request(text: &str) -> NewstrokeRequest<'_> {
-    NewstrokeRequest {
+fn request(text: &str) -> StrokeTextRequest<'_> {
+    StrokeTextRequest {
         text,
         position_x_mm: 1.0,
         position_y_mm: 2.0,
@@ -27,7 +30,7 @@ fn assert_close(actual: f64, expected: f64) {
 
 #[test]
 fn public_polylines_match_the_existing_python_newstroke_oracle() {
-    let output = realize_newstroke_a0(request("A"), NewstrokeLimits::default()).expect("A");
+    let output = realize_stroke_text_a0(request("A")).expect("A");
     assert_eq!(output.polylines.len(), 2, "A has one pen-up break");
     assert_eq!(output.polylines[0].points.len(), 2);
     assert_eq!(output.polylines[1].points.len(), 3);
@@ -70,7 +73,7 @@ fn public_polylines_match_the_existing_python_newstroke_oracle() {
 fn isolated_alignment_rotation_mirror_and_markup_match_python_oracles() {
     struct Case {
         name: &'static str,
-        request: NewstrokeRequest<'static>,
+        request: StrokeTextRequest<'static>,
         first: (f64, f64),
         last: (f64, f64),
         bounds: [f64; 4],
@@ -188,7 +191,7 @@ fn isolated_alignment_rotation_mirror_and_markup_match_python_oracles() {
     ];
 
     for case in cases {
-        let output = realize_newstroke_a0(case.request, NewstrokeLimits::default())
+        let output = realize_stroke_text_a0(case.request)
             .unwrap_or_else(|error| panic!("{}: {error}", case.name));
         let first = output.polylines.first().expect(case.name).points[0];
         let last = *output
@@ -223,7 +226,7 @@ fn placement_rotation_mirroring_alignment_and_width_are_source_semantic() {
     transformed.mirrored = true;
     transformed.italic = true;
     transformed.bold = true;
-    let output = realize_newstroke_a0(transformed, NewstrokeLimits::default()).expect("placed A");
+    let output = realize_stroke_text_a0(transformed).expect("placed A");
     let first = output.polylines[0].points[0];
     assert_close(first.x_mm, 2.433_371_428_571_428_3);
     assert_close(first.y_mm, 1.941_076_190_476_190_6);
@@ -235,7 +238,7 @@ fn placement_rotation_mirroring_alignment_and_width_are_source_semantic() {
     let mut explicit = request("Cu");
     explicit.stroke_width_mm = Some(0.05);
     assert_close(
-        realize_newstroke_a0(explicit, NewstrokeLimits::default())
+        realize_stroke_text_a0(explicit)
             .expect("explicit copper width")
             .effective_stroke_width_mm,
         0.05,
@@ -247,7 +250,7 @@ fn markup_pen_ups_and_missing_glyph_behavior_are_explicit() {
     let mut markup = request("A_{2}~{B}");
     markup.position_x_mm = 0.0;
     markup.position_y_mm = 0.0;
-    let output = realize_newstroke_a0(markup, NewstrokeLimits::default()).expect("markup");
+    let output = realize_stroke_text_a0(markup).expect("markup");
     assert_eq!(output.polylines.len(), 5);
     assert_eq!(output.point_count, 37);
     assert_eq!(output.polylines.last().expect("overbar").points.len(), 2);
@@ -257,18 +260,17 @@ fn markup_pen_ups_and_missing_glyph_behavior_are_explicit() {
     assert_close(overbar[1].x_mm, 2.519_047_619_047_619);
     assert_close(overbar[1].y_mm, -1.275_219_047_619_047_7);
 
-    let newline = realize_newstroke_a0(request("A\nB"), NewstrokeLimits::default())
+    let newline = realize_stroke_text_a0(request("A\nB"))
         .expect("documented single-line missing-glyph fallback");
     assert_eq!(newline.missing_glyphs, 1);
-    let question = realize_newstroke_a0(request("A?B"), NewstrokeLimits::default()).expect("?");
-    let plain = realize_newstroke_a0(request("AB"), NewstrokeLimits::default()).expect("plain");
+    let question = realize_stroke_text_a0(request("A?B")).expect("?");
+    let plain = realize_stroke_text_a0(request("AB")).expect("plain");
     assert_eq!(newline.polylines, question.polylines);
     assert_close(newline.advance_width_mm, question.advance_width_mm);
     assert_close(newline.alignment_width_mm, plain.alignment_width_mm);
-    let unsupported = realize_newstroke_a0(request("\u{10ffff}"), NewstrokeLimits::default())
-        .expect("fallback glyph");
+    let unsupported = realize_stroke_text_a0(request("\u{10ffff}")).expect("fallback glyph");
     assert_eq!(unsupported.missing_glyphs, 1);
-    let question = realize_newstroke_a0(request("?"), NewstrokeLimits::default()).expect("?");
+    let question = realize_stroke_text_a0(request("?")).expect("?");
     assert_eq!(unsupported.polylines, question.polylines);
     assert_close(unsupported.advance_width_mm, 18.0 / 21.0);
     assert_close(unsupported.alignment_width_mm, 0.0);
@@ -296,68 +298,30 @@ fn board_bounds_reuse_pins_exact_newstroke_centerlines() {
 }
 
 #[test]
-fn every_public_limit_is_exact_and_fails_one_under() {
-    let baseline =
-        realize_newstroke_a0(request("A_{2}"), NewstrokeLimits::default()).expect("baseline");
-    let exact = NewstrokeLimits {
-        max_text_bytes: "A_{2}".len(),
-        max_markup_nodes: baseline.markup_nodes,
-        max_polylines: baseline.polylines.len(),
-        max_points: baseline.point_count,
-    };
-    realize_newstroke_a0(request("A_{2}"), exact).expect("exact limits");
-    for limits in [
-        NewstrokeLimits {
-            max_text_bytes: exact.max_text_bytes - 1,
-            ..exact
-        },
-        NewstrokeLimits {
-            max_markup_nodes: exact.max_markup_nodes - 1,
-            ..exact
-        },
-        NewstrokeLimits {
-            max_polylines: exact.max_polylines - 1,
-            ..exact
-        },
-        NewstrokeLimits {
-            max_points: exact.max_points - 1,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            realize_newstroke_a0(request("A_{2}"), limits)
-                .expect_err("one-under limit")
-                .kind,
-            NewstrokeErrorKind::ResourceLimit
-        );
-    }
-}
-
-#[test]
 fn invalid_geometry_and_stroke_width_fail_before_realization() {
     let mut invalid = request("A");
     invalid.angle_degrees = f64::NAN;
     assert_eq!(
-        realize_newstroke_a0(invalid, NewstrokeLimits::default())
+        realize_stroke_text_a0(invalid)
             .expect_err("nonfinite angle")
             .kind,
-        NewstrokeErrorKind::InvalidInput
+        StrokeTextErrorKind::InvalidInput
     );
     invalid = request("A");
     invalid.stroke_width_mm = Some(-0.1);
     assert_eq!(
-        realize_newstroke_a0(invalid, NewstrokeLimits::default())
+        realize_stroke_text_a0(invalid)
             .expect_err("negative width")
             .kind,
-        NewstrokeErrorKind::InvalidInput
+        StrokeTextErrorKind::InvalidInput
     );
     invalid = request("A");
     invalid.position_x_mm = f64::MAX;
     invalid.size_x_mm = f64::MAX;
     assert_eq!(
-        realize_newstroke_a0(invalid, NewstrokeLimits::default())
+        realize_stroke_text_a0(invalid)
             .expect_err("derived coordinate overflow")
             .kind,
-        NewstrokeErrorKind::InvalidInput
+        StrokeTextErrorKind::InvalidInput
     );
 }

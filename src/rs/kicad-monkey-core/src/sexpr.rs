@@ -141,30 +141,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Parser resource limits for untrusted and browser inputs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Limits {
-    /// Maximum source size in bytes.
-    pub max_source_bytes: usize,
-    /// Maximum nested list depth, with the root at depth zero.
-    pub max_depth: usize,
-    /// Maximum allocated tree nodes, including lists.
-    pub max_nodes: usize,
-    /// Maximum decoded byte length for one quoted string.
-    pub max_decoded_string_bytes: usize,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 512 * 1024 * 1024,
-            max_depth: 512,
-            max_nodes: 16_000_000,
-            max_decoded_string_bytes: 64 * 1024 * 1024,
-        }
-    }
-}
-
 /// Owned compatibility tree produced on demand.
 #[derive(Clone, Debug)]
 pub enum Sexp {
@@ -178,6 +154,22 @@ pub enum Sexp {
     Integer(i64),
     /// Decimal or exponent-form floating-point value.
     Float(f64),
+}
+
+impl Drop for Sexp {
+    /// Drop a tree of any depth without recursion: KiCad files nest without a
+    /// depth ceiling, so the children are taken out onto a heap stack.
+    fn drop(&mut self) {
+        let Self::List(children) = self else {
+            return;
+        };
+        let mut pending = std::mem::take(children);
+        while let Some(mut node) = pending.pop() {
+            if let Self::List(grandchildren) = &mut node {
+                pending.append(grandchildren);
+            }
+        }
+    }
 }
 
 impl PartialEq for Sexp {
@@ -289,9 +281,9 @@ pub fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
     Lexer::new(source).collect()
 }
 
-/// Parse one UTF-8 KiCad S-expression using default resource limits.
+/// Parse one UTF-8 KiCad S-expression.
 pub fn parse(source: &str) -> Result<Sexp, Error> {
-    parse_with_limits(source, Limits::default())
+    Parser::new(source).parse()
 }
 
 /// Parse bytes after validating UTF-8.
@@ -316,33 +308,16 @@ pub fn utf8_text(source: &[u8]) -> Result<&str, Error> {
     }
 }
 
-/// Parse one expression with explicit untrusted-input limits.
-pub fn parse_with_limits(source: &str, limits: Limits) -> Result<Sexp, Error> {
-    if source.len() > limits.max_source_bytes {
-        return Err(Error::at(
-            ErrorPhase::Lex,
-            ErrorKind::ResourceLimit,
-            "S-expression source exceeds max_source_bytes",
-            Position::START,
-        ));
-    }
-    Parser::new(source, limits).parse()
-}
-
 struct Parser<'a> {
     lexer: Lexer<'a>,
     lookahead: Option<Token<'a>>,
-    limits: Limits,
-    node_count: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str, limits: Limits) -> Self {
+    fn new(source: &'a str) -> Self {
         Self {
             lexer: Lexer::new(source),
             lookahead: None,
-            limits,
-            node_count: 0,
         }
     }
 
@@ -365,7 +340,7 @@ impl<'a> Parser<'a> {
             .with_token(first.lexeme));
         }
 
-        let result = self.parse_list(0)?;
+        let result = self.parse_list()?;
         if let Some(token) = self.peek_token()? {
             if token.kind == TokenKind::Right {
                 return Err(Error::at(
@@ -386,52 +361,60 @@ impl<'a> Parser<'a> {
         Ok(result)
     }
 
-    fn parse_list(&mut self, depth: usize) -> Result<Sexp, Error> {
+    /// Parse one list of any nesting depth with an explicit stack, so deep
+    /// KiCad files cannot overflow the call stack. KiCad's own parser has no
+    /// depth ceiling.
+    fn parse_list(&mut self) -> Result<Sexp, Error> {
         let open = self.expect(TokenKind::Left, "Expected opening parenthesis")?;
-        if depth > self.limits.max_depth {
-            return Err(Error::at(
-                ErrorPhase::Tree,
-                ErrorKind::ResourceLimit,
-                "S-expression nesting exceeds max_depth",
-                open.position,
-            ));
-        }
-        self.account_node(open.position)?;
-
-        if self.peek_kind()? == Some(TokenKind::Right) {
-            self.take_token()?;
-            return Ok(Sexp::List(Vec::new()));
-        }
-
-        let first = self.parse_item(depth)?;
-        let mut values = vec![first];
-        if values[0].is_atom("teardrops") {
-            self.parse_teardrops_body(&mut values, depth, open.position)?;
-            return Ok(Sexp::List(values));
-        }
-
+        let mut stack = vec![(Vec::new(), open.position)];
         loop {
-            match self.peek_kind()? {
+            let finished = match self.peek_kind()? {
                 Some(TokenKind::Right) => {
                     self.take_token()?;
-                    return Ok(Sexp::List(values));
+                    true
                 }
-                Some(_) => values.push(self.parse_item(depth)?),
+                Some(TokenKind::Left) => {
+                    let open = self.take_required("Expected opening parenthesis")?;
+                    stack.push((Vec::new(), open.position));
+                    false
+                }
+                Some(_) => {
+                    let token = self.take_required("Expected value token")?;
+                    let value = self.value_from_token(token)?;
+                    let (values, open_position) = stack.last_mut().expect("an open list");
+                    values.push(value);
+                    if values.len() == 1 && values[0].is_atom("teardrops") {
+                        let open_position = *open_position;
+                        self.parse_teardrops_body(values, open_position)?;
+                        true
+                    } else {
+                        false
+                    }
+                }
                 None => {
+                    let (_, open_position) = stack.last().expect("an open list");
                     return Err(Error::at(
                         ErrorPhase::Tree,
                         ErrorKind::UnbalancedOpeningParenthesis,
                         "Unbalanced opening parenthesis",
-                        open.position,
+                        *open_position,
                     ));
+                }
+            };
+            if finished {
+                let (values, _) = stack.pop().expect("an open list");
+                let list = Sexp::List(values);
+                match stack.last_mut() {
+                    Some((parent, _)) => parent.push(list),
+                    None => return Ok(list),
                 }
             }
         }
     }
 
-    fn parse_item(&mut self, parent_depth: usize) -> Result<Sexp, Error> {
+    fn parse_item(&mut self) -> Result<Sexp, Error> {
         match self.peek_kind()? {
-            Some(TokenKind::Left) => self.parse_list(parent_depth + 1),
+            Some(TokenKind::Left) => self.parse_list(),
             Some(TokenKind::Right) => {
                 let token = self.take_required("Expected closing parenthesis")?;
                 Err(Error::at(
@@ -461,7 +444,6 @@ impl<'a> Parser<'a> {
     fn parse_teardrops_body(
         &mut self,
         values: &mut Vec<Sexp>,
-        depth: usize,
         open_position: Position,
     ) -> Result<(), Error> {
         loop {
@@ -472,7 +454,6 @@ impl<'a> Parser<'a> {
                 }
                 Some(TokenKind::Left) => {
                     let list_open = self.take_required("Expected opening parenthesis")?;
-                    self.account_node(list_open.position)?;
                     let Some(key_token) = self.take_token()? else {
                         return Err(Error::at(
                             ErrorPhase::Tree,
@@ -482,14 +463,10 @@ impl<'a> Parser<'a> {
                         ));
                     };
                     if is_teardrop_field_key(&key_token) {
-                        values.push(self.parse_teardrop_field(key_token, true, depth)?);
+                        values.push(self.parse_teardrop_field(key_token, true)?);
                     } else {
                         let first = self.value_from_token(key_token)?;
-                        values.push(self.parse_list_tail(
-                            vec![first],
-                            depth,
-                            list_open.position,
-                        )?);
+                        values.push(self.parse_list_tail(vec![first], list_open.position)?);
                     }
                 }
                 Some(TokenKind::Atom) => {
@@ -511,8 +488,7 @@ impl<'a> Parser<'a> {
                         .with_token(key_token.lexeme));
                     }
                     let key_token = self.take_required("Expected teardrops field")?;
-                    self.account_node(key_token.position)?;
-                    values.push(self.parse_teardrop_field(key_token, false, depth)?);
+                    values.push(self.parse_teardrop_field(key_token, false)?);
                 }
                 Some(_) => {
                     let Some(token) = self.peek_token()? else {
@@ -547,9 +523,7 @@ impl<'a> Parser<'a> {
         &mut self,
         key_token: Token<'a>,
         parenthesized: bool,
-        depth: usize,
     ) -> Result<Sexp, Error> {
-        self.account_node(key_token.position)?;
         let key = key_token.lexeme.to_owned();
         let mut field = vec![Sexp::Atom(key.clone())];
         if is_teardrop_bool_key(&key) {
@@ -594,7 +568,7 @@ impl<'a> Parser<'a> {
                 key_token.position,
             ));
         }
-        field.push(self.parse_item(depth)?);
+        field.push(self.parse_item()?);
         self.expect(TokenKind::Right, "Expected closing parenthesis")?;
         Ok(Sexp::List(field))
     }
@@ -602,7 +576,6 @@ impl<'a> Parser<'a> {
     fn parse_list_tail(
         &mut self,
         mut values: Vec<Sexp>,
-        depth: usize,
         open_position: Position,
     ) -> Result<Sexp, Error> {
         loop {
@@ -611,7 +584,7 @@ impl<'a> Parser<'a> {
                     self.take_token()?;
                     return Ok(Sexp::List(values));
                 }
-                Some(_) => values.push(self.parse_item(depth)?),
+                Some(_) => values.push(self.parse_item()?),
                 None => {
                     return Err(Error::at(
                         ErrorPhase::Tree,
@@ -624,23 +597,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn value_from_token(&mut self, token: Token<'a>) -> Result<Sexp, Error> {
-        self.account_node(token.position)?;
+    fn value_from_token(&self, token: Token<'a>) -> Result<Sexp, Error> {
         match token.kind {
             TokenKind::Atom => Ok(Sexp::Atom(token.lexeme.to_owned())),
-            TokenKind::QuotedString => {
-                let decoded =
-                    decode_quoted_with_limit(token.lexeme, self.limits.max_decoded_string_bytes)
-                        .ok_or_else(|| {
-                            Error::at(
-                                ErrorPhase::Tree,
-                                ErrorKind::ResourceLimit,
-                                "Decoded string exceeds max_decoded_string_bytes",
-                                token.position,
-                            )
-                        })?;
-                Ok(Sexp::Quoted(decoded))
-            }
+            TokenKind::QuotedString => Ok(Sexp::Quoted(decode_quoted(token.lexeme))),
             TokenKind::Integer => token.lexeme.parse::<i64>().map(Sexp::Integer).map_err(|_| {
                 Error::at(
                     ErrorPhase::Tree,
@@ -666,19 +626,6 @@ impl<'a> Parser<'a> {
                 token.position,
             )),
         }
-    }
-
-    fn account_node(&mut self, position: Position) -> Result<(), Error> {
-        self.node_count = self.node_count.saturating_add(1);
-        if self.node_count > self.limits.max_nodes {
-            return Err(Error::at(
-                ErrorPhase::Tree,
-                ErrorKind::ResourceLimit,
-                "S-expression tree exceeds max_nodes",
-                position,
-            ));
-        }
-        Ok(())
     }
 
     fn peek_kind(&mut self) -> Result<Option<TokenKind>, Error> {
@@ -828,9 +775,9 @@ fn push_spaces(output: &mut String, count: usize) {
     output.extend(std::iter::repeat_n(' ', count));
 }
 
-/// Apply sorted, non-overlapping source patches with a conservative output limit.
+/// Apply sorted, non-overlapping source patches.
 pub fn apply_patches(source: &str, patches: &[Patch<'_>]) -> Result<String, Error> {
-    apply_patches_with_limit(source, patches, Limits::default().max_source_bytes)
+    apply_patches_with_limit(source, patches, usize::MAX)
 }
 
 /// Apply sorted, non-overlapping patches while bounding result bytes.

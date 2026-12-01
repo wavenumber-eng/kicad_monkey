@@ -11,9 +11,10 @@ mod copper;
 mod dimension;
 mod footprint;
 mod graphics;
+mod import_facts;
 mod layer_policy;
 mod limits;
-pub(crate) mod stroke_font_widths;
+mod outline_page;
 mod stroke_text_bounds;
 mod table;
 mod text;
@@ -34,14 +35,20 @@ use std::time::Instant;
 
 use copper::{segment_record, track_arc_record, via_operation_count, via_record, zone_record};
 use graphics::graphic_records;
+pub use import_facts::{
+    BoardImportFacts, BoardPadFlashFact, BoardViaFlashFact, board_import_facts_from_view,
+};
 use layer_policy::BoardLayerFlashResolver;
 use limits::board_pcb_limits;
+pub use outline_page::board_outline_page_bounds;
 pub use stroke_text_bounds::BoardBoundsLimits;
+pub(crate) use text::authored_knockout_margin_nm;
 pub use text::{
     BoardTextBoxOperation, BoardTextBoxRecord, BoardTextHAlign, BoardTextOperation,
     BoardTextRecord, BoardTextRenderCache, BoardTextRenderCacheCoordinateSpace,
     BoardTextRenderCacheSource, BoardTextVAlign,
 };
+pub(crate) use text_cache::{KnockoutFrame, knockout_hull, knockout_polygons};
 pub use text_variables::BoardTextVariables;
 
 /// One operation within a table record. Grid/border segments precede cached
@@ -195,7 +202,8 @@ pub struct BoardFootprintRecord {
     pub operations: Vec<BoardFootprintOperation>,
 }
 
-/// Limits for one board plotter conversion.
+/// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
+/// and footprints without them (#612). Request hosts still pass caller values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BoardPlotLimits {
     pub max_source_bytes: usize,
@@ -225,19 +233,19 @@ pub struct BoardPlotLimits {
 impl Default for BoardPlotLimits {
     fn default() -> Self {
         Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_graphics: 100_000,
-            max_operations: 100_000,
-            max_points: 1_000_000,
-            max_text_bytes: 16 * 1024 * 1024,
-            max_net_class_bytes: 16 * 1024 * 1024,
-            max_metadata_bytes: 16 * 1024 * 1024,
-            max_parse_nodes: 1_000_000,
-            max_input_points: 1_000_000,
-            max_input_polygons: 100_000,
-            max_cache_polygons: 100_000,
-            max_cache_contours: 1_000_000,
+            max_source_bytes: usize::MAX,
+            max_depth: usize::MAX,
+            max_graphics: usize::MAX,
+            max_operations: usize::MAX,
+            max_points: usize::MAX,
+            max_text_bytes: usize::MAX,
+            max_net_class_bytes: usize::MAX,
+            max_metadata_bytes: usize::MAX,
+            max_parse_nodes: usize::MAX,
+            max_input_points: usize::MAX,
+            max_input_polygons: usize::MAX,
+            max_cache_polygons: usize::MAX,
+            max_cache_contours: usize::MAX,
         }
     }
 }
@@ -644,6 +652,30 @@ pub fn board_plot_document(
     board_plot_document_with_net_classes(source, limits, &BoardNetClassAssignments::default())
 }
 
+/// Localize primary drawing capability failures without emitting error wire fields.
+/// Scalar fields, other drawings and pads remain in the ordinary plot document.
+pub fn board_plot_document_with_primary_errors(
+    source: &str,
+    limits: BoardPlotLimits,
+) -> Result<(BoardPlotDocument, Vec<Error>), Error> {
+    let view = PcbView::parse_selected(source, board_pcb_limits(limits), board_selection())?;
+    let mut errors = Vec::new();
+    let (document, _) = board_plot_document_from_view_internal(
+        source,
+        &view,
+        limits,
+        &BoardNetClassAssignments::default(),
+        &BoardTextVariables::default(),
+        PreparedTextCache {
+            session: None,
+            setup_ns: 0,
+        },
+        false,
+        Some(&mut errors),
+    )?;
+    Ok((document, errors))
+}
+
 /// Read supported board graphics, tracks, vias, and zones into plotter
 /// records, attaching project-sidecar net-class extras by exact net name.
 pub fn board_plot_document_with_net_classes(
@@ -902,6 +934,7 @@ fn build_board_plot_facts_internal<'a>(
             setup_ns: text_cache_setup_ns,
         },
         profile_enabled,
+        None,
     )?;
     Ok((
         BoardPlotFacts { document, view },
@@ -961,12 +994,14 @@ fn board_plot_document_with_text_cache_sidecar_internal(
             setup_ns: text_cache_setup_ns,
         },
         profile_enabled,
+        None,
     )?;
     profile.selected_view_parse_ns = selected_view_parse_ns;
     Ok((document, profile))
 }
 
 #[allow(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "one ordered board render pass keeps every bounded family and its opt-in timings aligned"
 )]
@@ -978,6 +1013,7 @@ fn board_plot_document_from_view_internal(
     text_variables: &BoardTextVariables,
     text_cache: PreparedTextCache<'_>,
     profile_enabled: bool,
+    primary_errors: Option<&mut Vec<Error>>,
 ) -> Result<(BoardPlotDocument, BoardPlotBuildProfile), Error> {
     let mut profile = BoardPlotBuildProfile {
         text_cache_setup_ns: text_cache.setup_ns,
@@ -1101,6 +1137,7 @@ fn board_plot_document_from_view_internal(
         &mut budget,
         &mut decoded_inputs,
         &mut records,
+        primary_errors,
     )?;
     profile.footprint_records_ns = elapsed_ns(footprints_started);
     Ok((

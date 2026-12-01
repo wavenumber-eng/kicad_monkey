@@ -4,17 +4,17 @@ impl Validation {
     pub(super) fn rule_area(
         &mut self,
         value: &AuthoredRuleArea,
-        layers: &BTreeMap<String, String>,
+        layers: Option<&BTreeMap<String, String>>,
     ) -> Result<(), Error> {
         self.object()?;
-        self.identity(&value.uuid)?;
+        self.identity(&value.uuid, "rule area")?;
         if value.layers.is_empty() {
             return Err(invalid("rule areas require at least one layer"));
         }
         for layer in &value.layers {
             self.object()?;
             self.text(layer)?;
-            require_layer(layer, Some(layers), false)?;
+            require_layer(layer, layers, false)?;
         }
         require_unique_strings(&value.layers, "rule area layers")?;
         if let Some(name) = &value.name {
@@ -31,7 +31,7 @@ impl Validation {
             return Err(invalid("rule areas require an authored outline"));
         }
         for polygon in &value.outlines {
-            self.zone_points(&polygon.points, "rule area outline")?;
+            self.outline(polygon, "rule area outline")?;
         }
         Ok(())
     }

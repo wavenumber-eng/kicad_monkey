@@ -219,8 +219,10 @@ def cmd_project_create(args: argparse.Namespace) -> int:
 
 
 def _cmd_project(args: argparse.Namespace) -> int:
-    """``project`` with no subcommand → show help."""
-    args.project_parser.print_help()
+    """``project`` with no subcommand → show help on stderr."""
+    import sys
+
+    args.project_parser.print_help(sys.stderr)
     return 2
 
 

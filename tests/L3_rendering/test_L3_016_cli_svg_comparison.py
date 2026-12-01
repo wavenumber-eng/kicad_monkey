@@ -32,7 +32,7 @@ def test_cli_svg_comparison_smoke_writes_text_image_and_overlay_artifacts(tmp_pa
     report_path = generate_comparison(
         kicad_root=kicad_root,
         output_path=tmp_path / "cli_svg_compare.html",
-        cases=["charge_indicator"],
+        cases=["charge_indicator_C"],
         max_sheets_per_case=1,
         timeout_s=240,
     )

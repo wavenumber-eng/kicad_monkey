@@ -6,14 +6,16 @@
   <title>Native design-review performance decision</title>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body data-doc-status="accepted" data-doc-kind="performance-decision">
+<body data-doc-status="superseded" data-doc-kind="performance-decision">
 <main>
 <nav class="nav"><a href="index.html">Design Index</a><a href="rust-cli-phase7-audit.html">Pure-Rust CLI audit</a></nav>
 <header>
-  <p class="status">Accepted and implemented</p>
+  <p class="status">Historical A0 evidence</p>
   <h1>Native design-review performance decision</h1>
   <p class="lede">The standalone Rust design-review CLI is the performance path; Python remains the migration oracle.</p>
 </header>
+
+<p>The measurements below describe the former A0 bundle. The current <a href="cli/design.html">Design B0 workflow</a> has different identities, drawing coverage and dependency costs, so these numbers are not B0 performance claims. The old probe refuses execution before building or extracting corpus files; its focused safety and geometry helper tests remain usable.</p>
 
 <section id="decision">
   <h2>Decision</h2>

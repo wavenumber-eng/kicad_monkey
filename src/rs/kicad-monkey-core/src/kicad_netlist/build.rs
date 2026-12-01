@@ -7,7 +7,7 @@ use super::variables::{ExpansionWorkBudget, VariableResolver};
 use super::{
     KiCadDesignSheet, KiCadLibPart, KiCadLibPartPin, KiCadNet, KiCadNetClass, KiCadNetlist,
     KiCadNetlistComponent, KiCadNetlistComponentUnit, KiCadNetlistEndpoint,
-    KiCadNetlistGraphicalIds, KiCadNetlistLimits, KiCadNetlistTerminal,
+    KiCadNetlistGraphicalIds, KiCadNetlistTerminal,
 };
 use crate::{
     ProjectNetSettings, ProjectView, SchematicBundleIndex, SchematicEffectiveSymbol,
@@ -17,17 +17,17 @@ use crate::{
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[path = "build_libparts.rs"]
+mod libparts;
+use libparts::build_libparts;
+
 pub fn build_kicad_netlist(
     index: &SchematicBundleIndex,
     project: Option<ProjectView<'_>>,
-    limits: KiCadNetlistLimits,
 ) -> Result<KiCadNetlist, SourceBundleError> {
-    let mut budget = StringBudget::new(limits.max_retained_string_bytes);
-    let mut expansion_work = ExpansionWorkBudget::new(limits.max_variable_expansion_work_bytes);
-    let mut design_limits = limits.design;
-    design_limits.max_nets = design_limits.max_nets.min(limits.max_nets);
-    design_limits.max_terminals = design_limits.max_terminals.min(limits.max_terminals);
-    let scalar = build_schematic_scalar_design_nets(index, 1, design_limits)?;
+    let mut budget = StringBudget::new(usize::MAX);
+    let mut expansion_work = ExpansionWorkBudget::new(usize::MAX);
+    let scalar = build_schematic_scalar_design_nets(index, 1)?;
     let project_settings = project
         .map(|view| view.net_settings())
         .transpose()
@@ -39,22 +39,16 @@ pub fn build_kicad_netlist(
         .unwrap_or_default();
     let variable_index = project_variable_index(project_variables, &mut expansion_work)?;
     let mut netlist = KiCadNetlist {
-        nets: build_nets(scalar.nets, project_settings.as_ref(), limits, &mut budget)?,
-        components: build_components(
-            index,
-            &variable_index,
-            limits,
-            &mut budget,
-            &mut expansion_work,
-        )?,
-        libparts: build_libparts(index, limits, &mut budget)?,
+        nets: build_nets(index, scalar.nets, project_settings.as_ref(), &mut budget)?,
+        components: build_components(index, &variable_index, &mut budget, &mut expansion_work)?,
+        libparts: build_libparts(index, &mut budget)?,
         libraries: Vec::new(),
         net_classes: build_net_classes(project_settings.as_ref(), &mut budget)?,
-        sheets: build_sheets(index, limits, &mut budget)?,
+        sheets: build_sheets(index, &mut budget)?,
     };
     // The model is complete before publication. This also catches accidental
     // divergence between nested and aggregate limits during later expansion.
-    validate_counts(&netlist, limits)?;
+    validate_counts(&netlist)?;
     netlist.nets.shrink_to_fit();
     Ok(netlist)
 }
@@ -106,31 +100,53 @@ fn project_variable_index(
     Ok(index)
 }
 
+/// Whether a net terminal's symbol is on the board: by its own
+/// `(on_board ...)` flag, the gate the components block applies
+/// ([`omitted_component`]), and by every placed-sheet ancestor's, as KiCad's
+/// `makeListOfNets` asks `SCH_SHEET_PATH::GetExcludedFromBoard`.
+fn terminal_on_board(
+    index: &SchematicBundleIndex,
+    terminal: &crate::SchematicDesignNetTerminal,
+) -> bool {
+    let Some(occurrence) = index.occurrence(terminal.occurrence_index) else {
+        return true;
+    };
+    occurrence.effective_on_board
+        && index
+            .definition(&occurrence.source_path)
+            .and_then(|definition| definition.symbols.get(terminal.symbol_index))
+            .is_none_or(|placed| placed.on_board)
+}
+
 fn build_nets(
+    index: &SchematicBundleIndex,
     nets: Vec<crate::SchematicDesignNet>,
     settings: Option<&ProjectNetSettings>,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<Vec<KiCadNet>, SourceBundleError> {
-    check_count(nets.len(), limits.max_nets, "KiCad netlist net count")?;
+    check_count(nets.len(), usize::MAX, "KiCad netlist net count")?;
     let class_names = settings.map(class_names).unwrap_or_default();
     let exact_classes = settings.map(exact_class_assignments).unwrap_or_default();
     let patterns = settings.map(compile_class_patterns).unwrap_or_default();
-    let mut wildcard_work = GlobWorkBudget::new(limits.max_wildcard_match_work);
+    let mut wildcard_work = GlobWorkBudget::new(usize::MAX);
     let mut terminal_count = 0usize;
     let mut result = Vec::with_capacity(nets.len());
     for net in nets {
         terminal_count = terminal_count
             .checked_add(net.terminals.len())
             .ok_or_else(|| limit_error("KiCad netlist terminal count overflows"))?;
-        check_count(
-            terminal_count,
-            limits.max_terminals,
-            "KiCad netlist terminal count",
-        )?;
+        check_count(terminal_count, usize::MAX, "KiCad netlist terminal count")?;
         budget.reserve(net.name.len())?;
         let mut terminals = Vec::with_capacity(net.terminals.len());
         for terminal in net.terminals {
+            // KiCad's board netlist lists no pin of an `(on_board no)` symbol
+            // or of a symbol on an `(on_board no)` sheet, as its components
+            // block lists no such symbol. The pin stays in
+            // the design compile, where it joins and names the net; a net
+            // left with no other pin is not listed (its code stays unused).
+            if !terminal_on_board(index, &terminal) {
+                continue;
+            }
             budget.reserve_many([
                 terminal.designator.len(),
                 terminal.pin.len(),
@@ -149,6 +165,9 @@ fn build_nets(
                 source_pin_id: terminal.source_pin_id,
                 svg_id: terminal.svg_id,
             });
+        }
+        if terminals.is_empty() {
+            continue;
         }
         let net_class = settings
             .map(|_| {
@@ -258,22 +277,71 @@ fn resolve_class(
     Ok("Default".to_owned())
 }
 
+/// Occurrence scope, reference, and for a single-unit symbol its own source.
+/// KiCad's netlist merges symbols by reference only for multi-unit parts;
+/// single-unit symbols that share a reference stay separate components
+/// (eeschema/netlist_exporters/netlist_exporter_base.cpp:261-267).
+type ComponentKey = (String, String, Option<(usize, usize)>);
+
+/// Whether the placed symbol's library part has more than one unit.
+fn multi_unit(definition: &crate::SchematicDefinition, placed: &SchematicPlacedSymbol) -> bool {
+    definition
+        .library_pin_symbol_for_placement(placed)
+        .is_some_and(|symbol| {
+            symbol
+                .subsymbols
+                .iter()
+                .map(|unit| unit.unit)
+                .max()
+                .unwrap_or(1)
+                > 1
+        })
+}
+
 #[derive(Clone)]
 pub(super) struct ComponentCandidate {
     pub(super) unit: i64,
     pub(super) order: usize,
     pub(super) component: KiCadNetlistComponent,
+    pub(super) source: crate::KiCadSymbolOccurrence,
+}
+
+pub(crate) fn build_complete_components(
+    index: &SchematicBundleIndex,
+    compiled: &crate::schematic_design::SchematicCompiledDesign,
+    project: Option<ProjectView<'_>>,
+    issues: &mut Vec<crate::KiCadCompilationIssue>,
+    diagnostics: &mut Vec<crate::KiCadDiagnostic>,
+) -> Result<Vec<crate::KiCadCompiledComponent>, SourceBundleError> {
+    let mut budget = StringBudget::new(usize::MAX);
+    let mut work = ExpansionWorkBudget::new(usize::MAX);
+    let variables = project
+        .map(|view| view.text_variables())
+        .transpose()
+        .map_err(project_error)?
+        .unwrap_or_default();
+    let variable_index = project_variable_index(variables, &mut work)?;
+    let mut collection = ComponentCollection::new(&variable_index, &mut budget, &mut work);
+    collection.complete = true;
+    for occurrence in index.occurrences() {
+        collection.collect_occurrence(index, occurrence)?;
+    }
+    super::compiled_components::finish(
+        index,
+        compiled,
+        collection.groups,
+        collection.materializer.budget,
+        (issues, diagnostics),
+    )
 }
 
 fn build_components(
     index: &SchematicBundleIndex,
     project_variables: &HashMap<String, String>,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
     expansion_work: &mut ExpansionWorkBudget,
 ) -> Result<Vec<KiCadNetlistComponent>, SourceBundleError> {
-    let mut collection =
-        ComponentCollection::new(project_variables, limits, budget, expansion_work);
+    let mut collection = ComponentCollection::new(project_variables, budget, expansion_work);
     for occurrence in index.occurrences() {
         collection.collect_occurrence(index, occurrence)?;
     }
@@ -282,34 +350,32 @@ fn build_components(
 
 struct ComponentCollection<'a> {
     materializer: ComponentMaterializer<'a>,
-    limits: KiCadNetlistLimits,
     groups: Vec<Vec<ComponentCandidate>>,
-    group_index: HashMap<(String, String), usize>,
+    group_index: HashMap<ComponentKey, usize>,
     order: usize,
     candidate_count: usize,
     seen_symbol_uuids: HashSet<(usize, String)>,
+    complete: bool,
 }
 
 impl<'a> ComponentCollection<'a> {
     fn new(
         project_variables: &'a HashMap<String, String>,
-        limits: KiCadNetlistLimits,
         budget: &'a mut StringBudget,
         expansion_work: &'a mut ExpansionWorkBudget,
     ) -> Self {
         Self {
             materializer: ComponentMaterializer {
                 project_variables,
-                limits,
                 budget,
                 expansion_work,
             },
-            limits,
             groups: Vec::new(),
             group_index: HashMap::new(),
             order: 0,
             candidate_count: 0,
             seen_symbol_uuids: HashSet::new(),
+            complete: false,
         }
     }
 
@@ -330,7 +396,13 @@ impl<'a> ComponentCollection<'a> {
                     schematic_error("KiCad netlist effective symbol index is invalid")
                 })?;
             let library = definition.library_symbol_for_placement(placed);
-            if omitted_component(placed, &effective, library) {
+            if omitted_component(placed, &effective, library)
+                && !(self.complete
+                    && !placed.on_board
+                    && !effective.reference.starts_with('#')
+                    && !library.is_some_and(|symbol| symbol.power)
+                    && effective.lib_id != "power:PWR_FLAG")
+            {
                 continue;
             }
             if !effective.uuid.is_empty()
@@ -338,9 +410,22 @@ impl<'a> ComponentCollection<'a> {
                     .seen_symbol_uuids
                     .insert((occurrence.index, effective.uuid.clone()))
             {
+                if self.complete {
+                    return Err(schematic_error(
+                        "duplicate symbol UUID within one realized source occurrence",
+                    ));
+                }
                 continue;
             }
-            self.add_candidate(occurrence, placed, effective, library, parent_properties)?;
+            let own_source = (!multi_unit(definition, placed))
+                .then_some((occurrence.index, effective.symbol_index));
+            self.add_candidate(
+                occurrence,
+                placed,
+                effective,
+                library,
+                (parent_properties, own_source),
+            )?;
         }
         Ok(())
     }
@@ -351,11 +436,14 @@ impl<'a> ComponentCollection<'a> {
         placed: &SchematicPlacedSymbol,
         effective: SchematicEffectiveSymbol,
         library: Option<&SchematicLibrarySymbol>,
-        parent_properties: &[crate::SchematicSymbolProperty],
+        (parent_properties, own_source): (
+            &[crate::SchematicSymbolProperty],
+            Option<(usize, usize)>,
+        ),
     ) -> Result<(), SourceBundleError> {
         ensure_capacity(
             self.candidate_count,
-            self.limits.max_component_candidates,
+            usize::MAX,
             "KiCad netlist component candidate count exceeds its limit",
         )?;
         self.candidate_count += 1;
@@ -367,26 +455,35 @@ impl<'a> ComponentCollection<'a> {
             parent_properties,
         )?;
         let key = (
-            occurrence.legacy_address.clone(),
+            if self.complete {
+                String::new()
+            } else {
+                occurrence.legacy_address.clone()
+            },
             effective.reference.clone(),
+            own_source,
         );
         let group = self.group_for(key)?;
         self.groups[group].push(ComponentCandidate {
             unit: effective.unit,
             order: self.order,
             component,
+            source: crate::KiCadSymbolOccurrence {
+                occurrence_index: occurrence.index,
+                symbol_index: effective.symbol_index,
+            },
         });
         self.order = self.order.saturating_add(1);
         Ok(())
     }
 
-    fn group_for(&mut self, key: (String, String)) -> Result<usize, SourceBundleError> {
+    fn group_for(&mut self, key: ComponentKey) -> Result<usize, SourceBundleError> {
         if let Some(group) = self.group_index.get(&key) {
             return Ok(*group);
         }
         ensure_capacity(
             self.groups.len(),
-            self.limits.max_components,
+            usize::MAX,
             "KiCad netlist component count exceeds its limit",
         )?;
         let group = self.groups.len();
@@ -399,7 +496,7 @@ impl<'a> ComponentCollection<'a> {
         let mut result = Vec::with_capacity(self.groups.len());
         let mut emitted_multi = HashSet::new();
         for group in self.groups {
-            let component = merge_component_group(group, self.limits, self.materializer.budget)?;
+            let component = merge_component_group(group, self.materializer.budget)?;
             if component.units.len() > 1
                 && !emitted_multi.insert(component.reference.to_lowercase())
             {
@@ -424,9 +521,76 @@ fn omitted_component(
 
 struct ComponentMaterializer<'a> {
     project_variables: &'a HashMap<String, String>,
-    limits: KiCadNetlistLimits,
     budget: &'a mut StringBudget,
     expansion_work: &'a mut ExpansionWorkBudget,
+}
+
+/// Reuse base physical grouping and native field/multipart realization. Selected
+/// evidence is joined by occurrence/symbol indices, never iteration order or ref.
+pub(crate) fn materialize_variant_components(
+    index: &SchematicBundleIndex,
+    project: Option<ProjectView<'_>>,
+    components: &[crate::KiCadCompiledComponent],
+    symbols: &[crate::KiCadVariantSymbol],
+) -> Result<Vec<KiCadNetlistComponent>, SourceBundleError> {
+    let mut budget = StringBudget::new(usize::MAX);
+    let mut work = ExpansionWorkBudget::new(usize::MAX);
+    let variables = project
+        .map(|view| view.text_variables())
+        .transpose()
+        .map_err(project_error)?
+        .unwrap_or_default();
+    let variables = project_variable_index(variables, &mut work)?;
+    let mut materializer = ComponentMaterializer {
+        project_variables: &variables,
+        budget: &mut budget,
+        expansion_work: &mut work,
+    };
+    let selected: BTreeMap<_, _> = symbols
+        .iter()
+        .map(|row| ((row.occurrence_index, row.symbol_index), row))
+        .collect();
+    if selected.len() != symbols.len() {
+        return Err(schematic_error("duplicate exact selected variant symbol"));
+    }
+    let mut output = Vec::with_capacity(components.len());
+    for component in components {
+        let mut group = Vec::with_capacity(component.sources.len());
+        for (order, source) in component.sources.iter().enumerate() {
+            let selected = selected
+                .get(&(source.occurrence_index, source.symbol_index))
+                .ok_or_else(|| schematic_error("variant physical component source is missing"))?;
+            if !selected.qualified {
+                return Err(schematic_error("variant component source is unqualified"));
+            }
+            let occurrence = index
+                .occurrence(source.occurrence_index)
+                .ok_or_else(|| schematic_error("variant occurrence is missing"))?;
+            let definition = index
+                .definition(&occurrence.source_path)
+                .ok_or_else(|| schematic_error("variant definition is missing"))?;
+            let placed = definition
+                .symbols
+                .get(source.symbol_index)
+                .ok_or_else(|| schematic_error("variant placed symbol is missing"))?;
+            let parent = parent_sheet_properties(index, occurrence)?;
+            let facts = materializer.materialize_symbol(
+                occurrence,
+                placed,
+                &selected.effective,
+                definition.library_symbol_for_placement(placed),
+                parent,
+            )?;
+            group.push(ComponentCandidate {
+                unit: selected.effective.unit,
+                order,
+                component: facts,
+                source: *source,
+            });
+        }
+        output.push(merge_component_group(group, materializer.budget)?);
+    }
+    Ok(output)
 }
 
 impl ComponentMaterializer<'_> {
@@ -441,21 +605,20 @@ impl ComponentMaterializer<'_> {
         let mut variables = VariableResolver::new(
             &effective.fields,
             self.project_variables,
-            self.limits.max_expanded_string_bytes,
+            usize::MAX,
             self.expansion_work,
         )?;
         let value = variables.expand_blank(&effective.value, "Value")?;
         let footprint = shown_field(effective, &mut variables, "Footprint")?;
         let datasheet = shown_field(effective, &mut variables, "Datasheet")?;
         let description = shown_field(effective, &mut variables, "Description")?;
-        let fields = user_fields(effective, &mut variables, self.limits, self.budget)?;
+        let fields = user_fields(effective, &mut variables, self.budget)?;
         let properties = component_properties(
             occurrence,
             effective,
             library,
             parent_properties,
             &fields,
-            self.limits,
             self.budget,
         )?;
         let (libsource_lib, libsource_part) = component_libsource(placed);
@@ -464,18 +627,18 @@ impl ComponentMaterializer<'_> {
             .unwrap_or_default()
             .to_owned();
         let units = library
-            .map(|symbol| component_units(symbol, self.limits))
+            .map(component_units)
             .transpose()?
             .unwrap_or_default();
         check_count(
             units.len(),
-            self.limits.max_component_units,
+            usize::MAX,
             "KiCad netlist component unit count",
         )?;
         let unit_pin_count = units.iter().map(|unit| unit.pins.len()).sum();
         check_count(
             unit_pin_count,
-            self.limits.max_component_unit_pins,
+            usize::MAX,
             "KiCad netlist component-unit pin count",
         )?;
         self.budget.reserve_many([
@@ -525,22 +688,15 @@ fn component_properties(
     library: Option<&SchematicLibrarySymbol>,
     parent_properties: &[crate::SchematicSymbolProperty],
     fields: &BTreeMap<String, String>,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<BTreeMap<String, String>, SourceBundleError> {
     let mut properties = BTreeMap::new();
     for (name, value) in fields {
-        insert_property(&mut properties, name, value, limits, budget)?;
+        insert_property(&mut properties, name, value, budget)?;
     }
     for property in parent_properties {
         if !property.key.is_empty() {
-            insert_property(
-                &mut properties,
-                &property.key,
-                &property.value,
-                limits,
-                budget,
-            )?;
+            insert_property(&mut properties, &property.key, &property.value, budget)?;
         }
     }
     let (sheet_name, sheet_file) = if occurrence.parent_index.is_none() {
@@ -554,8 +710,8 @@ fn component_properties(
             occurrence.sheet_file.as_str(),
         )
     };
-    insert_property(&mut properties, "Sheetname", sheet_name, limits, budget)?;
-    insert_property(&mut properties, "Sheetfile", sheet_file, limits, budget)?;
+    insert_property(&mut properties, "Sheetname", sheet_name, budget)?;
+    insert_property(&mut properties, "Sheetfile", sheet_file, budget)?;
     for (excluded, name) in [
         (!effective.in_bom, "exclude_from_bom"),
         (!effective.on_board, "exclude_from_board"),
@@ -563,7 +719,7 @@ fn component_properties(
         (effective.dnp, "dnp"),
     ] {
         if excluded {
-            insert_property(&mut properties, name, "", limits, budget)?;
+            insert_property(&mut properties, name, "", budget)?;
         }
     }
     if let Some(library) = library {
@@ -571,7 +727,7 @@ fn component_properties(
             if let Some(value) = library_property(library, name)
                 && !value.is_empty()
             {
-                insert_property(&mut properties, name, value, limits, budget)?;
+                insert_property(&mut properties, name, value, budget)?;
             }
         }
     }
@@ -582,7 +738,6 @@ fn insert_property(
     properties: &mut BTreeMap<String, String>,
     name: &str,
     value: &str,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<(), SourceBundleError> {
     if properties.contains_key(name) {
@@ -590,7 +745,7 @@ fn insert_property(
     }
     ensure_capacity(
         properties.len(),
-        limits.max_component_fields,
+        usize::MAX,
         "KiCad netlist component field count exceeds its limit",
     )?;
     budget.reserve_many([name.len(), value.len()])?;
@@ -620,122 +775,13 @@ fn parent_sheet_properties<'a>(
         .ok_or_else(|| schematic_error("KiCad netlist parent sheet is missing"))
 }
 
-fn build_libparts(
-    index: &SchematicBundleIndex,
-    limits: KiCadNetlistLimits,
-    budget: &mut StringBudget,
-) -> Result<Vec<KiCadLibPart>, SourceBundleError> {
-    let mut seen = HashSet::new();
-    let mut seen_definitions = HashSet::new();
-    let mut result = Vec::new();
-    let mut pin_count = 0usize;
-    // Match the compiled-design walk: only reachable schematic occurrences
-    // contribute library parts, and their first-seen order follows the
-    // hierarchy rather than the caller's SourceBundle insertion order.
-    for occurrence in index.occurrences() {
-        if !seen_definitions.insert(occurrence.source_path.as_str()) {
-            continue;
-        }
-        let definition = index
-            .definition(&occurrence.source_path)
-            .ok_or_else(|| schematic_error("KiCad netlist occurrence definition is missing"))?;
-        for symbol in &definition.library_symbols {
-            if symbol.name.is_empty() {
-                continue;
-            }
-            let (library, part) = split_lib_id(&symbol.name);
-            if !seen.insert((library, part)) {
-                continue;
-            }
-            ensure_capacity(
-                result.len(),
-                limits.max_libparts,
-                "KiCad netlist libpart count",
-            )?;
-            let pins = collect_libpart_pins(symbol, limits, budget, &mut pin_count)?;
-            result.push(materialize_libpart(symbol, library, part, pins, budget)?);
-        }
-    }
-    Ok(result)
-}
-
-fn collect_libpart_pins(
-    symbol: &SchematicLibrarySymbol,
-    limits: KiCadNetlistLimits,
-    budget: &mut StringBudget,
-    total: &mut usize,
-) -> Result<Vec<KiCadLibPartPin>, SourceBundleError> {
-    let mut pins = Vec::new();
-    let mut seen = HashSet::new();
-    for pin in symbol
-        .subsymbols
-        .iter()
-        .flat_map(|subsymbol| &subsymbol.pins)
-    {
-        if pin.number.is_empty() || !seen.insert(pin.number.as_str()) {
-            continue;
-        }
-        *total = total
-            .checked_add(1)
-            .ok_or_else(|| limit_error("KiCad netlist libpart pin count overflows"))?;
-        check_count(
-            *total,
-            limits.max_libpart_pins,
-            "KiCad netlist libpart pin count",
-        )?;
-        budget.reserve_many([pin.number.len(), pin.name.len(), pin.electrical_type.len()])?;
-        pins.push(KiCadLibPartPin {
-            number: pin.number.clone(),
-            name: pin.name.clone(),
-            pin_type: pin.electrical_type.clone(),
-        });
-    }
-    pins.sort_by(|left, right| natural_pin_cmp(&left.number, &right.number));
-    Ok(pins)
-}
-
-fn materialize_libpart(
-    symbol: &SchematicLibrarySymbol,
-    library: &str,
-    part: &str,
-    pins: Vec<KiCadLibPartPin>,
-    budget: &mut StringBudget,
-) -> Result<KiCadLibPart, SourceBundleError> {
-    let description = library_property(symbol, "Description")
-        .unwrap_or_default()
-        .to_owned();
-    let docs = library_property(symbol, "Datasheet")
-        .unwrap_or_default()
-        .to_owned();
-    let fields = symbol
-        .properties
-        .iter()
-        .filter(|property| is_standard_field(&property.key) && !property.value.is_empty())
-        .map(|property| (property.key.clone(), property.value.clone()))
-        .collect::<BTreeMap<_, _>>();
-    budget.reserve_many([library.len(), part.len(), description.len(), docs.len()])?;
-    for (name, value) in &fields {
-        budget.reserve_many([name.len(), value.len()])?;
-    }
-    Ok(KiCadLibPart {
-        lib: library.to_owned(),
-        part: part.to_owned(),
-        description,
-        docs,
-        footprints_filter: Vec::new(),
-        fields,
-        pins,
-    })
-}
-
 fn build_sheets(
     index: &SchematicBundleIndex,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<Vec<KiCadDesignSheet>, SourceBundleError> {
     check_count(
         index.occurrences().len(),
-        limits.max_sheets,
+        usize::MAX,
         "KiCad netlist sheet count",
     )?;
     index
@@ -782,7 +828,6 @@ fn build_sheets(
 
 fn component_units(
     symbol: &SchematicLibrarySymbol,
-    limits: KiCadNetlistLimits,
 ) -> Result<Vec<KiCadNetlistComponentUnit>, SourceBundleError> {
     let unit_count = symbol
         .subsymbols
@@ -795,7 +840,7 @@ fn component_units(
         .map_err(|_| limit_error("KiCad netlist component unit count overflows"))?;
     check_count(
         unit_count_usize,
-        limits.max_component_units,
+        usize::MAX,
         "KiCad netlist component unit count",
     )?;
     let mut common = Vec::new();
@@ -824,19 +869,15 @@ fn component_units(
                 if pin.number.is_empty() {
                     continue;
                 }
-                let remaining = limits.max_component_unit_pins.saturating_sub(numbers.len());
                 let expanded = crate::schematic_connectivity::stacked_pins::expand_stacked_pin(
                     &pin.number,
-                    remaining,
-                    limits.max_retained_string_bytes,
                     "",
-                    "KiCad netlist component-unit pin count",
                 )?;
                 for number in expanded {
                     if !number.is_empty() && seen.insert(number.clone()) {
                         ensure_capacity(
                             numbers.len(),
-                            limits.max_component_unit_pins,
+                            usize::MAX,
                             "KiCad netlist component-unit pin count exceeds its limit",
                         )?;
                         numbers.push(number);
@@ -854,7 +895,6 @@ fn component_units(
 fn user_fields(
     effective: &SchematicEffectiveSymbol,
     variables: &mut VariableResolver<'_, '_>,
-    limits: KiCadNetlistLimits,
     budget: &mut StringBudget,
 ) -> Result<BTreeMap<String, String>, SourceBundleError> {
     let mut fields = BTreeMap::new();
@@ -864,7 +904,7 @@ fn user_fields(
         }
         ensure_capacity(
             fields.len(),
-            limits.max_component_fields,
+            usize::MAX,
             "KiCad netlist component field count",
         )?;
         let expanded = variables.expand_blank(value, name)?;
@@ -885,28 +925,21 @@ fn shown_field(
     )
 }
 
-fn validate_counts(
-    netlist: &KiCadNetlist,
-    limits: KiCadNetlistLimits,
-) -> Result<(), SourceBundleError> {
-    check_count(
-        netlist.nets.len(),
-        limits.max_nets,
-        "KiCad netlist net count",
-    )?;
+fn validate_counts(netlist: &KiCadNetlist) -> Result<(), SourceBundleError> {
+    check_count(netlist.nets.len(), usize::MAX, "KiCad netlist net count")?;
     check_count(
         netlist.components.len(),
-        limits.max_components,
+        usize::MAX,
         "KiCad netlist component count",
     )?;
     check_count(
         netlist.libparts.len(),
-        limits.max_libparts,
+        usize::MAX,
         "KiCad netlist libpart count",
     )?;
     check_count(
         netlist.sheets.len(),
-        limits.max_sheets,
+        usize::MAX,
         "KiCad netlist sheet count",
     )
 }

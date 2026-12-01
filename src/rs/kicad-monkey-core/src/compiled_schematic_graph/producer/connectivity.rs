@@ -1,5 +1,8 @@
 use super::*;
-use crate::schematic_design::{SchematicCompiledDesign, build_schematic_compiled_design};
+use crate::schematic_compilation::{
+    KiCadContactBinding, KiCadContactSource, KiCadIslandBinding, label_field,
+};
+use crate::schematic_design::SchematicCompiledDesign;
 use crate::{
     SchematicDesignNet, SchematicGraphicalIds, SchematicHierarchyNetBinding,
     SchematicWireDriverKind, SchematicWireSubgraph,
@@ -14,19 +17,19 @@ type MemberKey = (usize, usize);
 type TerminalSourceKey = (usize, TerminalRole, String);
 type TerminalSemanticKey = (TerminalRole, String, String, String);
 
-struct ConnectivityState {
+struct ConnectivityState<'compiled> {
     net_by_member: HashMap<MemberKey, usize>,
-    unmaterialized_net_names: HashMap<MemberKey, String>,
+    unmaterialized_net_names: &'compiled HashMap<MemberKey, String>,
     terminal_by_source: HashMap<TerminalSourceKey, String>,
     terminal_index_by_id: HashMap<String, usize>,
     hierarchical_port_by_name: HashMap<(usize, String), String>,
 }
 
-pub(super) struct ConnectivityCompilation {
-    occurrences: Vec<crate::schematic_design::CompiledOccurrence>,
-    nets: Vec<SchematicDesignNet>,
-    hierarchy_bindings: Vec<SchematicHierarchyNetBinding>,
-    state: ConnectivityState,
+pub(super) struct ConnectivityCompilation<'compiled> {
+    occurrences: &'compiled [crate::schematic_design::CompiledOccurrence],
+    nets: &'compiled [SchematicDesignNet],
+    hierarchy_bindings: &'compiled [SchematicHierarchyNetBinding],
+    state: ConnectivityState<'compiled>,
 }
 
 struct OccurrenceTerminalState {
@@ -43,14 +46,20 @@ struct TerminalInput<'a> {
     component_ref: Option<&'a str>,
     element_id: &'a str,
     hierarchical_port: bool,
+    source: Option<KiCadContactSource>,
+    point: Option<crate::SchematicPoint>,
+    /// Stable selector for a source object that has no UUID (KiCad 6 era
+    /// labels and sheet pins). KiCad gives such an object a fresh KIID on load;
+    /// the compiled graph needs a stable one, so it uses the source order.
+    source_record: String,
 }
 
-struct SubgraphContext<'a> {
+struct SubgraphContext<'a, 'compiled> {
     occurrence_index: usize,
     subgraph_index: usize,
     owner: &'a OccurrenceRefs,
     nets: &'a [SchematicDesignNet],
-    state: &'a mut ConnectivityState,
+    state: &'a mut ConnectivityState<'compiled>,
     terminal_state: &'a mut OccurrenceTerminalState,
 }
 
@@ -59,10 +68,10 @@ struct TerminalCollection {
     element_ids: HashSet<String>,
 }
 
-struct TerminalContext<'a> {
+struct TerminalContext<'a, 'compiled> {
     occurrence_index: usize,
     owner: &'a OccurrenceRefs,
-    state: &'a mut ConnectivityState,
+    state: &'a mut ConnectivityState<'compiled>,
     terminal_state: &'a mut OccurrenceTerminalState,
     collection: &'a mut TerminalCollection,
 }
@@ -76,35 +85,28 @@ struct LocalNetInput<'a> {
     terminal_indices: &'a [usize],
     terminal_refs: BTreeSet<String>,
     graphical_elements: Vec<String>,
+    subgraph_index: usize,
+    net_index: Option<usize>,
 }
 
 impl StructuralGraphBuilder<'_> {
-    pub(super) fn prepare_connectivity(
+    pub(super) fn prepare_connectivity<'compiled>(
         &self,
-    ) -> Result<ConnectivityCompilation, SourceBundleError> {
-        let SchematicCompiledDesign {
-            netlist,
-            occurrences,
-            unmaterialized_net_names,
-        } = build_schematic_compiled_design(
-            self.index,
-            1,
-            self.index.subpart_settings(),
-            self.limits.design,
-        )?;
+        compiled: &'compiled SchematicCompiledDesign,
+    ) -> Result<ConnectivityCompilation<'compiled>, SourceBundleError> {
         let mut net_by_member = HashMap::new();
-        for (net_index, net) in netlist.nets.iter().enumerate() {
+        for (net_index, net) in compiled.netlist.nets.iter().enumerate() {
             for member in &net.members {
                 net_by_member.insert((member.occurrence_index, member.subgraph_index), net_index);
             }
         }
         Ok(ConnectivityCompilation {
-            occurrences,
-            nets: netlist.nets,
-            hierarchy_bindings: netlist.hierarchy_bindings,
+            occurrences: &compiled.occurrences,
+            nets: &compiled.netlist.nets,
+            hierarchy_bindings: &compiled.netlist.hierarchy_bindings,
             state: ConnectivityState {
                 net_by_member,
-                unmaterialized_net_names,
+                unmaterialized_net_names: &compiled.unmaterialized_net_names,
                 terminal_by_source: HashMap::new(),
                 terminal_index_by_id: HashMap::new(),
                 hierarchical_port_by_name: HashMap::new(),
@@ -115,20 +117,20 @@ impl StructuralGraphBuilder<'_> {
     pub(super) fn append_compiled_occurrence_connectivity(
         &mut self,
         position: usize,
-        compilation: &mut ConnectivityCompilation,
+        compilation: &mut ConnectivityCompilation<'_>,
     ) -> Result<(), SourceBundleError> {
         let occurrence = compilation
             .occurrences
             .get(position)
             .ok_or_else(|| graph_error("compiled graph connectivity occurrence is missing"))?;
-        self.append_occurrence_connectivity(occurrence, &compilation.nets, &mut compilation.state)
+        self.append_occurrence_connectivity(occurrence, compilation.nets, &mut compilation.state)
     }
 
     pub(super) fn finish_connectivity(
         &mut self,
-        mut compilation: ConnectivityCompilation,
+        mut compilation: ConnectivityCompilation<'_>,
     ) -> Result<(), SourceBundleError> {
-        self.append_hierarchy_bindings(&compilation.hierarchy_bindings, &mut compilation.state)?;
+        self.append_hierarchy_bindings(compilation.hierarchy_bindings, &mut compilation.state)?;
         Ok(())
     }
 
@@ -136,7 +138,7 @@ impl StructuralGraphBuilder<'_> {
         &mut self,
         occurrence: &crate::schematic_design::CompiledOccurrence,
         nets: &[SchematicDesignNet],
-        state: &mut ConnectivityState,
+        state: &mut ConnectivityState<'_>,
     ) -> Result<(), SourceBundleError> {
         let occurrence_refs = self
             .occurrences
@@ -164,7 +166,7 @@ impl StructuralGraphBuilder<'_> {
     fn append_subgraph(
         &mut self,
         subgraph: &SchematicWireSubgraph,
-        context: &mut SubgraphContext<'_>,
+        context: &mut SubgraphContext<'_, '_>,
     ) -> Result<(), SourceBundleError> {
         let mut collection = TerminalCollection {
             indices: Vec::new(),
@@ -210,13 +212,19 @@ impl StructuralGraphBuilder<'_> {
             terminal_indices: &collection.indices,
             terminal_refs,
             graphical_elements,
+            subgraph_index: context.subgraph_index,
+            net_index: context
+                .state
+                .net_by_member
+                .get(&(context.occurrence_index, context.subgraph_index))
+                .copied(),
         })
     }
 
     fn append_pin_terminals(
         &mut self,
         subgraph: &SchematicWireSubgraph,
-        context: &mut TerminalContext<'_>,
+        context: &mut TerminalContext<'_, '_>,
     ) -> Result<(), SourceBundleError> {
         for pin in &subgraph.pin_drivers {
             if pin.reference.starts_with('#') {
@@ -238,6 +246,9 @@ impl StructuralGraphBuilder<'_> {
                             // symbol, not an independently rendered pin group.
                             element_id: &pin.symbol_uuid,
                             hierarchical_port: false,
+                            source: self.pin_source(context.occurrence_index, pin),
+                            point: Some(pin.at),
+                            source_record: String::new(),
                         },
                         context,
                     )?;
@@ -265,6 +276,9 @@ impl StructuralGraphBuilder<'_> {
                     component_ref: component_ref.as_deref(),
                     element_id,
                     hierarchical_port: false,
+                    source: self.pin_source(context.occurrence_index, pin),
+                    point: Some(pin.at),
+                    source_record: String::new(),
                 },
                 context,
             )?;
@@ -275,7 +289,7 @@ impl StructuralGraphBuilder<'_> {
     fn append_label_terminals(
         &mut self,
         subgraph: &SchematicWireSubgraph,
-        context: &mut TerminalContext<'_>,
+        context: &mut TerminalContext<'_, '_>,
     ) -> Result<(), SourceBundleError> {
         for label in &subgraph.label_drivers {
             let (role, hierarchical_port) = match label.kind {
@@ -299,6 +313,20 @@ impl StructuralGraphBuilder<'_> {
                     component_ref: None,
                     element_id: &label.render_id,
                     hierarchical_port,
+                    source: if self.bindings.is_some() {
+                        Some(KiCadContactSource::NamingField {
+                            occurrence_index: context.occurrence_index,
+                            field: label_field(self.index, context.occurrence_index, label)?,
+                        })
+                    } else {
+                        None
+                    },
+                    point: None,
+                    source_record: if source_uuid.is_empty() {
+                        format!("{:?}#{}", label.kind, label.source_order)
+                    } else {
+                        String::new()
+                    },
                 },
                 context,
             )?;
@@ -309,14 +337,19 @@ impl StructuralGraphBuilder<'_> {
     fn add_terminal(
         &mut self,
         input: TerminalInput<'_>,
-        context: &mut TerminalContext<'_>,
+        context: &mut TerminalContext<'_, '_>,
     ) -> Result<(), SourceBundleError> {
         let track_hierarchical_port =
             input.hierarchical_port && self.has_parent_occurrence(context.occurrence_index);
+        let source_key = if input.source_uuid.is_empty() {
+            input.source_record.clone()
+        } else {
+            input.source_uuid.to_owned()
+        };
         let semantic_key = (
             input.role,
             input.component_ref.unwrap_or_default().to_owned(),
-            input.source_uuid.to_owned(),
+            source_key,
             input.source_subobject.to_owned(),
         );
         if let Some(index) = context
@@ -334,12 +367,12 @@ impl StructuralGraphBuilder<'_> {
         &mut self,
         semantic_key: TerminalSemanticKey,
         input: TerminalInput<'_>,
-        context: &mut TerminalContext<'_>,
+        context: &mut TerminalContext<'_, '_>,
         track_hierarchical_port: bool,
     ) -> Result<(), SourceBundleError> {
         ensure_capacity(
             self.graph.terminal_occurrences.len(),
-            self.limits.max_terminal_occurrences,
+            usize::MAX,
             "compiled graph terminal-occurrence count",
         )?;
         let component_ref = input.component_ref.unwrap_or_default();
@@ -359,7 +392,7 @@ impl StructuralGraphBuilder<'_> {
                 .ok_or_else(|| graph_error("compiled graph terminal occurrence is missing"))?
                 .legacy_address,
             input.source_uuid,
-            "",
+            &input.source_record,
             input.source_subobject,
             "",
             "",
@@ -372,6 +405,7 @@ impl StructuralGraphBuilder<'_> {
             .map_err(identity_error)?;
         let diagnostics = terminal_diagnostics(input.role, input.component_ref.is_some());
         let index = self.graph.terminal_occurrences.len();
+        self.capture_contact(index, &input, context.occurrence_index)?;
         self.graph.terminal_occurrences.push(TerminalOccurrence {
             component_occurrence_ref: input.component_ref.map(str::to_owned),
             design_component_pin_ref: None,
@@ -426,15 +460,21 @@ impl StructuralGraphBuilder<'_> {
         &mut self,
         index: usize,
         input: TerminalInput<'_>,
-        context: &mut TerminalContext<'_>,
+        context: &mut TerminalContext<'_, '_>,
         track_hierarchical_port: bool,
     ) -> Result<(), SourceBundleError> {
-        let terminal = &mut self.graph.terminal_occurrences[index];
-        if terminal.local_net_occurrence_ref.is_some() {
-            return Err(graph_error(
-                "one semantic terminal source resolves to multiple local nets",
-            ));
+        if self.graph.terminal_occurrences[index]
+            .local_net_occurrence_ref
+            .is_some()
+        {
+            // Drawn pins with no saved UUID to tell them apart, on another
+            // island: the terminal keeps its first net.
+            let diagnostic = self.pin_identity_repeated(context.occurrence_index, &input);
+            self.diagnostics.push(diagnostic);
+            return Ok(());
         }
+        self.capture_contact(index, &input, context.occurrence_index)?;
+        let terminal = &mut self.graph.terminal_occurrences[index];
         if !input.name.is_empty()
             && (terminal.name.is_empty() || input.name < terminal.name.as_str())
         {
@@ -469,7 +509,7 @@ impl StructuralGraphBuilder<'_> {
     fn append_local_net(&mut self, input: LocalNetInput<'_>) -> Result<(), SourceBundleError> {
         ensure_capacity(
             self.graph.local_net_occurrences.len(),
-            self.limits.max_local_net_occurrences,
+            usize::MAX,
             "compiled graph local-net-occurrence count",
         )?;
         let display_name = input
@@ -535,6 +575,16 @@ impl StructuralGraphBuilder<'_> {
             .map_err(identity_error)?;
         let source_identity =
             source_identity(&occurrence.legacy_address, "", &source_record, "", "", "");
+        if let Some(bindings) = &mut self.bindings {
+            bindings.islands.push(KiCadIslandBinding {
+                graph_local_net_index: self.graph.local_net_occurrences.len(),
+                member: crate::SchematicDesignNetMember {
+                    occurrence_index: input.occurrence_index,
+                    subgraph_index: input.subgraph_index,
+                },
+                net_index: input.net_index,
+            });
+        }
         self.graph.local_net_occurrences.push(LocalNetOccurrence {
             aliases: aliases.into_iter().map(str::to_owned).collect(),
             design_net_ref: None,
@@ -562,7 +612,7 @@ impl StructuralGraphBuilder<'_> {
     fn append_hierarchy_bindings(
         &mut self,
         bindings: &[SchematicHierarchyNetBinding],
-        state: &mut ConnectivityState,
+        state: &mut ConnectivityState<'_>,
     ) -> Result<(), SourceBundleError> {
         let hierarchy_by_child = self
             .graph
@@ -632,7 +682,7 @@ impl StructuralGraphBuilder<'_> {
     ) -> Result<(), SourceBundleError> {
         ensure_capacity(
             self.graph.hierarchy_terminal_bindings.len(),
-            self.limits.max_hierarchy_terminal_bindings,
+            usize::MAX,
             "compiled graph hierarchy-terminal-binding count",
         )?;
         self.budget.reserve([
@@ -680,7 +730,7 @@ impl StructuralGraphBuilder<'_> {
         Ok(())
     }
 
-    fn mark_hierarchy_unresolved(&mut self, terminal_ref: &str, state: &ConnectivityState) {
+    fn mark_hierarchy_unresolved(&mut self, terminal_ref: &str, state: &ConnectivityState<'_>) {
         let Some(index) = state.terminal_index_by_id.get(terminal_ref).copied() else {
             return;
         };
@@ -692,6 +742,152 @@ impl StructuralGraphBuilder<'_> {
             terminal
                 .resolution_diagnostics
                 .push(ResolutionDiagnostic::HierarchyTerminalBindingUnresolved);
+        }
+    }
+
+    fn pin_source(
+        &self,
+        occurrence_index: usize,
+        pin: &crate::SchematicPinDriver,
+    ) -> Option<KiCadContactSource> {
+        self.bindings.as_ref().map(|_| KiCadContactSource::Pin {
+            symbol: KiCadSymbolOccurrence {
+                occurrence_index,
+                symbol_index: pin.symbol_index,
+            },
+            pin_number: pin.pin_number.clone(),
+            source_pin_uuid: (!pin.source_pin_uuid.is_empty()).then(|| pin.source_pin_uuid.clone()),
+        })
+    }
+
+    fn capture_contact(
+        &mut self,
+        graph_terminal_index: usize,
+        input: &TerminalInput<'_>,
+        occurrence_index: usize,
+    ) -> Result<(), SourceBundleError> {
+        let Some(source) = &input.source else {
+            return Ok(());
+        };
+        let no_connect = input.point.map(|point| {
+            self.index
+                .occurrence(occurrence_index)
+                .and_then(|row| self.index.definition(&row.source_path))
+                .is_some_and(|definition| {
+                    definition
+                        .no_connects
+                        .iter()
+                        .any(|marker| marker.at == point)
+                })
+        });
+        if let Some(previous) = self
+            .contact_binding_by_terminal
+            .get(&graph_terminal_index)
+            .and_then(|position| {
+                self.bindings
+                    .as_ref()
+                    .and_then(|rows| rows.contacts.get(*position))
+            })
+        {
+            if previous.source != *source || previous.no_connect != no_connect {
+                let diagnostic = self.contact_evidence_differs(occurrence_index, source);
+                self.diagnostics.push(diagnostic);
+            }
+            return Ok(());
+        }
+        if let Some(bindings) = &self.bindings {
+            ensure_capacity(
+                bindings.contacts.len(),
+                usize::MAX,
+                "retained contact source count",
+            )?;
+        }
+        let source_bytes = match source {
+            KiCadContactSource::Pin {
+                pin_number,
+                source_pin_uuid,
+                ..
+            } => pin_number
+                .len()
+                .saturating_add(source_pin_uuid.as_ref().map_or(0, String::len)),
+            KiCadContactSource::NamingField { field, .. } => match field {
+                crate::KiCadNamingField::LabelText { source_path, .. }
+                | crate::KiCadNamingField::SheetPinName { source_path, .. }
+                | crate::KiCadNamingField::SymbolProperty { source_path, .. } => source_path.len(),
+            },
+        };
+        self.budget.reserve([source_bytes])?;
+        if let Some(bindings) = &mut self.bindings {
+            self.contact_binding_by_terminal
+                .insert(graph_terminal_index, bindings.contacts.len());
+            bindings.contacts.push(KiCadContactBinding {
+                graph_terminal_index,
+                source: source.clone(),
+                physical_pin: None,
+                no_connect,
+            });
+        }
+        Ok(())
+    }
+
+    /// The first pin keeps the contact, as KiCad's netlist keeps one pin per
+    /// number; the later pin's differing evidence is reported.
+    fn contact_evidence_differs(
+        &self,
+        occurrence_index: usize,
+        source: &KiCadContactSource,
+    ) -> crate::KiCadDiagnostic {
+        let occurrence = self.index.occurrence(occurrence_index);
+        let source_path = occurrence.map_or("", |row| row.source_path.as_str());
+        let (uuid, number) = match source {
+            KiCadContactSource::Pin {
+                symbol, pin_number, ..
+            } => (
+                occurrence
+                    .and_then(|row| self.index.definition(&row.source_path))
+                    .and_then(|definition| definition.symbols.get(symbol.symbol_index))
+                    .map(|placed| placed.uuid.clone()),
+                pin_number.as_str(),
+            ),
+            KiCadContactSource::NamingField { .. } => (None, ""),
+        };
+        let diagnostic = crate::KiCadDiagnostic::new(
+            crate::KiCadDiagnosticCode::PinContactEvidenceDiffers,
+            source_path,
+            "symbol",
+            uuid,
+            format!(
+                "pins numbered {number:?} share one contact with different source or no-connect evidence; the first pin's is kept"
+            ),
+        );
+        match occurrence {
+            Some(row) => diagnostic.on_occurrence(row.occurrence_address.clone()),
+            None => diagnostic,
+        }
+    }
+
+    /// A later drawn pin that shares the terminal's source but reaches another
+    /// net. KiCad keeps both pins (`eeschema/sch_symbol.cpp:1288-1311`); the
+    /// terminal keeps the first pin's net.
+    fn pin_identity_repeated(
+        &self,
+        occurrence_index: usize,
+        input: &TerminalInput<'_>,
+    ) -> crate::KiCadDiagnostic {
+        let occurrence = self.index.occurrence(occurrence_index);
+        let diagnostic = crate::KiCadDiagnostic::new(
+            crate::KiCadDiagnosticCode::PinIdentityRepeated,
+            occurrence.map_or("", |row| row.source_path.as_str()),
+            "symbol",
+            (!input.source_uuid.is_empty()).then(|| input.source_uuid.to_owned()),
+            format!(
+                "pins numbered {:?} have no saved UUID to tell them apart and reach different nets; the terminal keeps the first pin's net",
+                input.pin_designator
+            ),
+        );
+        match occurrence {
+            Some(row) => diagnostic.on_occurrence(row.occurrence_address.clone()),
+            None => diagnostic,
         }
     }
 

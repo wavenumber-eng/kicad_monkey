@@ -25,6 +25,8 @@ from kicad_monkey.kicad_render_cache_oracle import (
 )
 from kicad_monkey.testing.corpus import get_kicad_corpus_root
 
+pytestmark = pytest.mark.release
+
 _CLI = resolve_kicad_cli(required_capability="pcb_svg")
 
 

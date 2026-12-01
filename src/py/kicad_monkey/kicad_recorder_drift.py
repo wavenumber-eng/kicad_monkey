@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from .kicad_plotter_ir import KiCadPlotterDocument, KiCadPlotterOp
+from .kicad_recorder_loader import RECORDER_NON_DRAWING_KINDS
 from .kicad_recorder_stroked_text_fold import (
     STROKED_TEXT_FOLD_KIND,
     STROKED_TEXT_FOLD_MIN_POINTS,
@@ -58,23 +59,12 @@ KICAD_RECORDER_DRIFT_SCHEMA = "kicad.recorder_drift.v1"
 # PenTo is here because it represents incremental pen movement / single-
 # segment line draw; kicad_monkey collects equivalent geometry into
 # ``PlotPoly`` ops (a future fold pass will collapse runs of PenTo into
-# PlotPoly for a stronger equivalence check).
+# PlotPoly for a stronger equivalence check). The recorder's metadata
+# calls (plot metadata, Gerber attributes, PDF pages, links and
+# bookmarks) draw nothing either.
 
 
-_RECORDER_STATE_KINDS: frozenset[str] = frozenset(
-    {
-        "SetColor",
-        "SetCurrentLineWidth",
-        "SetDash",
-        "SetViewport",
-        "SetPageSettings",
-        "StartPlot",
-        "EndPlot",
-        "StartBlock",
-        "EndBlock",
-        "PenTo",
-    }
-)
+_RECORDER_STATE_KINDS: frozenset[str] = RECORDER_NON_DRAWING_KINDS
 
 
 def _kind_str(op: KiCadPlotterOp) -> str:

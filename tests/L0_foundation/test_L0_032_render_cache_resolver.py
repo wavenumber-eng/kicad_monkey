@@ -480,10 +480,13 @@ def test_footprint_text_requests_resolve_display_text_without_claiming_angle_exa
 \t\t\t\t(polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))
 \t\t\t)
 \t\t)
+\t\t(property "Reference" "D5")
 \t)
 )
 """)
     footprint = pcb.footprints[0]
+    # The final property updates the legacy field in source order.
+    assert footprint.fp_texts[0].text == "REF**"
     resolver = RenderCacheResolver()
 
     text_request = render_cache_request_for_footprint_text(
@@ -1411,10 +1414,13 @@ def test_resolver_generates_footprint_text_and_property_caches_from_text_params(
 \t\t\t\t(justify left top)
 \t\t\t)
 \t\t)
+\t\t(property "Reference" "D5")
 \t)
 )
 """)
     footprint = pcb.footprints[0]
+    # The final property updates the legacy field in source order.
+    assert footprint.fp_texts[0].text == "REF**"
     property_request = render_cache_request_for_footprint_property(
         footprint.properties[1],
         footprint,

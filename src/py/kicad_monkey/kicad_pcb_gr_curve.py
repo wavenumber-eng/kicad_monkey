@@ -7,19 +7,17 @@ Represents a cubic Bezier curve defined by 4 control points.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     ToPolyMixin,
-    Stroke,
-    StrokeType,
     QuotedString,
-    find_element,
     find_all_elements,
-    get_value,
     unquote_string,
 )
+from .kicad_primitives import Stroke
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
 from .kicad_pcb_polygon_ops import (
     PolygonSet,
     bezier_to_polyline,
@@ -48,34 +46,39 @@ class GrCurve(ToPolyMixin):
     layer: str = FRONT_SILKSCREEN_LAYER
     stroke: Stroke = field(default_factory=Stroke)
     uuid: Optional[str] = None
+    locked: bool = field(default=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'GrCurve':
         """Parse from s-expression."""
-        pts_elem = find_element(sexp, 'pts')
+        from .kicad_graphic_source import _graphic_locked
+
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        pts_elem = reader.take_last('pts')
         points = []
         if pts_elem:
             for xy in find_all_elements(pts_elem, 'xy'):
                 if len(xy) >= 3:
                     points.append((float(xy[1]), float(xy[2])))
 
-        # Parse stroke
-        stroke_elem = find_element(sexp, 'stroke')
-        if stroke_elem:
-            width = float(get_value(stroke_elem, 'width', 0.0))
-            type_str = get_value(stroke_elem, 'type', 'default')
-            stroke_type = StrokeType(type_str) if type_str else StrokeType.DEFAULT
-            stroke = Stroke(width=width, type=stroke_type)
+        stroke_elem = reader.take_last('stroke')
+        if stroke_elem is not None:
+            stroke = Stroke.from_sexp(['gr_curve', stroke_elem])
         else:
-            width = float(get_value(sexp, 'width', 0.0))
+            width = float(reader.take_value('width', 0.0))
             stroke = Stroke(width=width)
 
         return cls(
             points=points,
-            layer=unquote_string(get_value(sexp, 'layer', FRONT_SILKSCREEN_LAYER)),
+            layer=unquote_string(reader.take_value('layer', FRONT_SILKSCREEN_LAYER)),
             stroke=stroke,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=preserve_uuid(reader.take_value('uuid')),
+            locked=locked,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -83,11 +86,12 @@ class GrCurve(ToPolyMixin):
         """Serialize to s-expression."""
         pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
         result = ['gr_curve', pts,
-                  ['stroke',
-                   ['width', self.stroke.width],
-                   ['type', self.stroke.type.value]],
-                  ['layer', QuotedString(self.layer)]]
-        if self.uuid:
+                  self.stroke.to_sexp()]
+        if self.locked:
+            result.append(['locked', 'yes'])
+        result.append(['layer', QuotedString(self.layer)])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
         return result
 

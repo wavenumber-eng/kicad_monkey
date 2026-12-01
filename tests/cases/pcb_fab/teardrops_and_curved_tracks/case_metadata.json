@@ -1,0 +1,62 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "teardrops_and_curved_tracks",
+  "origin": "authored_synthetic_project",
+  "root_project": "teardrops_and_curved_tracks.kicad_pro",
+  "purpose": "KiCad 8/9/10 teardrops on through-hole pads and vias connected by curved arc copper tracks.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "teardrops",
+    "curved_track"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/teardrops_and_curved_tracks.kicad_pcb",
+      "sha256": "6177382dbd01d88617ce598737a6435fbcfbb7f1edc785f10844e399ddd8f128"
+    },
+    {
+      "path": "input/teardrops_and_curved_tracks.kicad_pro",
+      "sha256": "ba4e18ebfef57f83aebe5348cbe56609a5836fa3223c8675baa09998b18b933a"
+    },
+    {
+      "path": "input/teardrops_and_curved_tracks.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/teardrops_and_curved_tracks-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/teardrops_and_curved_tracks kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber teardrops_and_curved_tracks.kicad_pcb",
+        "sha256": "4580d791b3915375fa4a2ca3a4eb0516ce9119d831b5daa0ad6f6b3cd779cf5d"
+      },
+      {
+        "path": "reference_output/teardrops_and_curved_tracks-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/teardrops_and_curved_tracks kicad-cli pcb export gerbers --layers B.Cu --output pcb_gerber teardrops_and_curved_tracks.kicad_pcb",
+        "sha256": "89c9c444b2672e933738cea7ffcf34c50e63bf4738d83da97b02c6d320fcbb58"
+      },
+      {
+        "path": "reference_output/teardrops_and_curved_tracks-PTH.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/teardrops_and_curved_tracks kicad-cli pcb export drill --excellon-separate-th --output pcb_drill teardrops_and_curved_tracks.kicad_pcb",
+        "sha256": "d9b0b3f24099d93a471401df899380d36bb6a167b12bbde3053cdd3255ede85c"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

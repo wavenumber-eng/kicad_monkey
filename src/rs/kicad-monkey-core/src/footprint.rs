@@ -1,24 +1,26 @@
 //! Typed, source-backed views and focused edits for standalone footprints.
 
 #[cfg(feature = "embedded-resource-zstd")]
-use crate::embedded_resource::{EmbeddedDecodeLimits, decoded_data};
+use crate::embedded_resource::decoded_data;
 use crate::embedded_resource::{EmbeddedFile, EmbeddedFileOwner, encoded_data, metadata_from_span};
 use crate::pcb::{
-    PcbFootprint, PcbGraphic, PcbLimits, PcbModelReference, PcbPad, StandaloneFootprintCounts,
-    standalone_footprint_from_span, standalone_graphic_from_span, standalone_model_from_span,
-    standalone_pad_from_span,
+    PcbFootprint, PcbGraphic, PcbLimits, PcbModelReference, PcbPad, PcbZone,
+    StandaloneFootprintCounts, standalone_footprint_from_span, standalone_graphic_from_span,
+    standalone_model_from_span, standalone_pad_from_span, standalone_zone_from_span,
 };
 use crate::sexpr::{
     Error, ErrorKind, ErrorPhase, Lexer, Patch, Position, Sexp, Token, TokenKind,
     apply_patches_with_limit, build_with_limit, decode_quoted,
 };
-use crate::sexpr_projection::{FormSpan, ProjectionLimits, Selector, scan_form_spans_with_limits};
+use crate::sexpr_projection::scan_form_spans;
+use crate::sexpr_projection::{FormSpan, Selector};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::ops::Range;
 
-/// Resource ceilings for one typed standalone-footprint read or edit.
+/// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
+/// and footprints without them (#612). Request hosts still pass caller values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FootprintLimits {
     pub max_source_bytes: usize,
@@ -38,20 +40,109 @@ pub struct FootprintLimits {
 impl Default for FootprintLimits {
     fn default() -> Self {
         Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_output_bytes: 64 * 1024 * 1024,
-            max_depth: 128,
-            max_properties: 4096,
-            max_pads: 100_000,
-            max_models: 100_000,
-            max_graphics: 100_000,
-            max_texts: 100_000,
-            max_text_boxes: 100_000,
-            max_text_carriers: 100_000,
-            max_object_nodes: 100_000,
-            max_embedded_files: 100_000,
+            max_source_bytes: usize::MAX,
+            max_output_bytes: usize::MAX,
+            max_depth: usize::MAX,
+            max_properties: usize::MAX,
+            max_pads: usize::MAX,
+            max_models: usize::MAX,
+            max_graphics: usize::MAX,
+            max_texts: usize::MAX,
+            max_text_boxes: usize::MAX,
+            max_text_carriers: usize::MAX,
+            max_object_nodes: usize::MAX,
+            max_embedded_files: usize::MAX,
         }
     }
+}
+
+/// Read the declared name of one modern `footprint` or legacy `module` form.
+///
+/// This inventory operation validates balanced source structure but does not
+/// decode child geometry, fonts, models or resources. It does not change the
+/// full [`FootprintView`] admission policy or invent a name from a filename.
+pub fn source_footprint_name(source: &str) -> Result<Cow<'_, str>, Error> {
+    let (_, token) = source_footprint_header(source)?;
+    Ok(decoded(token))
+}
+
+/// Rename only the declared root scalar of a modern footprint or legacy module.
+/// Child properties, text, geometry and resources are not decoded or rewritten.
+pub fn rename_source_footprint_name(
+    source: &str,
+    new_stored_name: &str,
+    max_output_bytes: usize,
+) -> Result<FootprintEdit, Error> {
+    let (root, token) = source_footprint_header(source)?;
+    if new_stored_name.is_empty() || new_stored_name.contains('\0') {
+        return Err(source_error(
+            "Expected a nonempty footprint name without NUL",
+            root.start,
+        ));
+    }
+    if decoded(token.clone()) == new_stored_name {
+        if source.len() > max_output_bytes {
+            return Err(Error::build(
+                ErrorKind::ResourceLimit,
+                "Renamed source exceeds max_output_bytes",
+            ));
+        }
+        return Ok(FootprintEdit {
+            source: source.to_owned(),
+            changed: false,
+        });
+    }
+    let replacement =
+        build_with_limit(&Sexp::Quoted(new_stored_name.to_owned()), max_output_bytes)?;
+    let start_offset = root.range.start + token.position.offset;
+    Ok(FootprintEdit {
+        source: apply_patches_with_limit(
+            source,
+            &[Patch::new(
+                start_offset,
+                start_offset + token.lexeme.len(),
+                replacement,
+            )],
+            max_output_bytes,
+        )?,
+        changed: true,
+    })
+}
+
+fn source_footprint_header(source: &str) -> Result<(FormSpan, Token<'_>), Error> {
+    let roots = scan_form_spans(
+        source,
+        &Selector {
+            min_depth: Some(0),
+            max_depth: Some(0),
+            ..Selector::default()
+        },
+    )?;
+    let [root]: [FormSpan; 1] = roots.try_into().map_err(|_| {
+        source_error(
+            "Expected exactly one top-level footprint or module form",
+            Position::START,
+        )
+    })?;
+    let text = root.text(source)?;
+    let token = (|| {
+        let mut lexer = Lexer::new(text);
+        expect_kind(
+            lexer.next(),
+            TokenKind::Left,
+            "Expected footprint opening parenthesis",
+        )?;
+        let head = next_value(lexer.next(), "Expected footprint or module root")?;
+        if head.kind != TokenKind::Atom || !matches!(head.lexeme, "footprint" | "module") {
+            return Err(source_error(
+                "Expected footprint or module root",
+                head.position,
+            ));
+        }
+        next_value(lexer.next(), "Expected footprint name")
+    })()
+    .map_err(|error| rebase_error(error, &root))?;
+    Ok((root, token))
 }
 
 /// One lazily decoded top-level property backed by the original source.
@@ -73,6 +164,7 @@ pub struct FootprintView<'a> {
     pads: Vec<FormSpan>,
     models: Vec<FormSpan>,
     graphics: Vec<FormSpan>,
+    zones: Vec<FormSpan>,
     embedded_files: Vec<FormSpan>,
     pad_count: usize,
     pub(crate) limits: FootprintLimits,
@@ -94,10 +186,8 @@ impl FootprintDocument {
 
     /// Read at most the configured source ceiling plus one sentinel byte.
     pub fn from_reader(mut reader: impl Read, limits: FootprintLimits) -> Result<Self, Error> {
-        let read_limit = limits
-            .max_source_bytes
-            .checked_add(1)
-            .ok_or_else(limit_error)?;
+        // The default ceiling is `usize::MAX` (#612), so the sentinel saturates.
+        let read_limit = limits.max_source_bytes.saturating_add(1);
         let mut bytes = Vec::new();
         reader
             .by_ref()
@@ -148,6 +238,7 @@ struct FootprintChildren {
     pads: Vec<FormSpan>,
     models: Vec<FormSpan>,
     graphics: Vec<FormSpan>,
+    zones: Vec<FormSpan>,
     embedded_files: Vec<FormSpan>,
     pad_count: usize,
 }
@@ -155,25 +246,12 @@ struct FootprintChildren {
 impl<'a> FootprintView<'a> {
     /// Validate and index the top-level footprint, properties, and pads.
     pub fn parse(source: &'a str, limits: FootprintLimits) -> Result<Self, Error> {
-        let child_limit = limits
-            .max_text_carriers
-            .checked_add(limits.max_pads)
-            .and_then(|value| value.checked_add(limits.max_models))
-            .and_then(|value| value.checked_add(limits.max_graphics))
-            .and_then(|value| value.checked_add(limits.max_embedded_files))
-            .ok_or_else(limit_error)?;
-        let projection_limits = |max_selected_forms| ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms,
-            ..ProjectionLimits::default()
-        };
         let root_selector = Selector {
             min_depth: Some(0),
             max_depth: Some(0),
             ..Selector::default()
         };
-        let roots = scan_form_spans_with_limits(source, &root_selector, projection_limits(2))?;
+        let roots = scan_form_spans(source, &root_selector)?;
         let [root] = roots.try_into().map_err(|_| {
             source_error(
                 "Expected exactly one top-level footprint form",
@@ -197,6 +275,7 @@ impl<'a> FootprintView<'a> {
                 vec!["footprint".to_owned(), "fp_circle".to_owned()],
                 vec!["footprint".to_owned(), "fp_poly".to_owned()],
                 vec!["footprint".to_owned(), "fp_curve".to_owned()],
+                vec!["footprint".to_owned(), "zone".to_owned()],
                 vec![
                     "footprint".to_owned(),
                     "embedded_files".to_owned(),
@@ -207,8 +286,7 @@ impl<'a> FootprintView<'a> {
             max_depth: Some(2),
             ..Selector::default()
         };
-        let spans =
-            scan_form_spans_with_limits(source, &child_selector, projection_limits(child_limit))?;
+        let spans = scan_form_spans(source, &child_selector)?;
         let children = partition_children(spans, limits)?;
         Ok(Self {
             source,
@@ -219,6 +297,7 @@ impl<'a> FootprintView<'a> {
             pads: children.pads,
             models: children.models,
             graphics: children.graphics,
+            zones: children.zones,
             embedded_files: children.embedded_files,
             pad_count: children.pad_count,
             limits,
@@ -290,6 +369,15 @@ impl<'a> FootprintView<'a> {
             .map(move |span| standalone_graphic_from_span(self.source, span, limits))
     }
 
+    /// Decode the footprint's zones and rule areas in source order, in the
+    /// footprint frame (a library footprint sits at the origin).
+    pub fn zones(&self) -> impl Iterator<Item = Result<PcbZone, Error>> + '_ {
+        let limits = self.pcb_limits();
+        self.zones
+            .iter()
+            .map(move |span| standalone_zone_from_span(self.source, span, limits))
+    }
+
     /// Inspect standalone-footprint resource declarations without decoding payloads.
     pub fn embedded_files(&self) -> impl Iterator<Item = Result<EmbeddedFile, Error>> + '_ {
         self.embedded_files.iter().map(|span| {
@@ -322,11 +410,7 @@ impl<'a> FootprintView<'a> {
 
     /// Decode and checksum-verify one zstd/base64 payload on demand.
     #[cfg(feature = "embedded-resource-zstd")]
-    pub fn decode_embedded_file(
-        &self,
-        file: &EmbeddedFile,
-        limits: EmbeddedDecodeLimits,
-    ) -> Result<Option<Vec<u8>>, Error> {
+    pub fn decode_embedded_file(&self, file: &EmbeddedFile) -> Result<Option<Vec<u8>>, Error> {
         if file.owner != EmbeddedFileOwner::StandaloneFootprint
             || !self
                 .embedded_files
@@ -341,7 +425,7 @@ impl<'a> FootprintView<'a> {
                 ),
             ));
         }
-        decoded_data(self.source, file, limits)
+        decoded_data(self.source, file)
     }
 
     /// Decode properties one at a time from their selected source ranges.
@@ -471,6 +555,7 @@ fn partition_children(
         pads: Vec::new(),
         models: Vec::new(),
         graphics: Vec::new(),
+        zones: Vec::new(),
         embedded_files: Vec::new(),
         pad_count: 0,
     };
@@ -487,6 +572,7 @@ fn partition_children(
             (1, Some("fp_line" | "fp_rect" | "fp_arc" | "fp_circle" | "fp_poly" | "fp_curve")) => {
                 children.graphics.push(span);
             }
+            (1, Some("zone")) => children.zones.push(span),
             (2, Some("file")) if span.path == ["footprint", "embedded_files", "file"] => {
                 children.embedded_files.push(span);
             }

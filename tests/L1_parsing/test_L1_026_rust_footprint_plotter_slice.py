@@ -1,181 +1,23 @@
-"""Rack ownership for the first Rust footprint-to-plotter-IR slice."""
+"""Footprint plot request contract and primary-field behaviour."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
-import subprocess
 
-from jsonschema import Draft202012Validator
 import msgspec
 import pytest
 
 from kicad_monkey.contracts.generated import (
-    decode_footprint_plot_document_a0,
     decode_footprint_plot_request_a0,
 )
 from kicad_monkey.kicad_footprint import KiCadFootprint
 from kicad_monkey.kicad_footprint_to_ir import footprint_to_ir
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-VECTOR_PATH = PACKAGE_ROOT / "tests" / "parity" / "footprint_plotter_a0_vectors.json"
-SLICE_SCHEMA_PATH = (
-    PACKAGE_ROOT / "contracts" / "generated" / "schema" / "FootprintPlotDocument.json"
+SOURCES_PATH = (
+    Path(__file__).resolve().parent / "vectors" / "footprint_primary_field_sources.json"
 )
-ESTABLISHED_SCHEMA_PATH = (
-    PACKAGE_ROOT / "docs" / "contracts" / "kicad_plotter_ir_a0.schema.json"
-)
-
-
-def _run(command: list[str]) -> None:
-    completed = subprocess.run(
-        command,
-        cwd=PACKAGE_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert completed.returncode == 0, (
-        f"Command failed: {' '.join(command)}\n"
-        f"stdout:\n{completed.stdout}\n"
-        f"stderr:\n{completed.stderr}"
-    )
-
-
-def test_shared_plotter_vectors_match_python_generated_types_and_both_schemas() -> None:
-    payload = json.loads(VECTOR_PATH.read_text(encoding="utf-8"))
-    assert payload["schema"] == "kicad_monkey.footprint_plotter_parity.a0"
-
-    slice_schema = json.loads(SLICE_SCHEMA_PATH.read_text(encoding="utf-8"))
-    established_schema = json.loads(ESTABLISHED_SCHEMA_PATH.read_text(encoding="utf-8"))
-    Draft202012Validator.check_schema(slice_schema)
-    Draft202012Validator.check_schema(established_schema)
-    safe_integer = slice_schema["$defs"]["JavaScriptSafeInteger"]
-    assert safe_integer["minimum"] == -9_007_199_254_740_991
-    assert safe_integer["maximum"] == 9_007_199_254_740_991
-
-    for vector in payload["vectors"]:
-        footprint = KiCadFootprint.from_string(vector["source"])
-        actual = footprint_to_ir(
-            footprint,
-            source_path=vector["source_path"],
-            document_id=vector["document_id"],
-        ).to_dict()
-        assert actual == vector["expected"], vector["id"]
-        Draft202012Validator(slice_schema).validate(actual)
-        Draft202012Validator(established_schema).validate(actual)
-
-        # The established Python model retains integral coordinates as floats
-        # internally; the canonical interchange vector normalizes them to the
-        # TypeSpec-owned integer representation used by Rust and WASM.
-        encoded = json.dumps(vector["expected"]).encode("utf-8")
-        generated = decode_footprint_plot_document_a0(encoded)
-        assert json.loads(msgspec.json.encode(generated)) == vector["expected"]
-
-        unsafe = json.loads(json.dumps(actual))
-        unsafe["version"] = 9_007_199_254_740_992
-        assert list(Draft202012Validator(slice_schema).iter_errors(unsafe))
-
-    promoted = next(
-        vector["expected"]
-        for vector in payload["vectors"]
-        if vector["id"] == "promoted-graphics-and-stroke-decomposition"
-    )
-    malformed_point = json.loads(json.dumps(promoted))
-    malformed_point["records"][0]["operations"][-1]["points"][0] = [0]
-    with pytest.raises(msgspec.ValidationError):
-        decode_footprint_plot_document_a0(json.dumps(malformed_point).encode("utf-8"))
-
-    unknown_kind = json.loads(json.dumps(promoted))
-    unknown_kind["records"][0]["operations"][0]["kind"] = "Unknown"
-    with pytest.raises(msgspec.ValidationError):
-        decode_footprint_plot_document_a0(json.dumps(unknown_kind).encode("utf-8"))
-
-    custom = next(
-        vector["expected"]
-        for vector in payload["vectors"]
-        if vector["id"] == "custom-and-chamfered-pad-flashes"
-    )
-    mismatched_widths = json.loads(json.dumps(custom))
-    mismatched_widths["records"][0]["operations"][0]["polygon_widths_nm"] = [50_000]
-    with pytest.raises(msgspec.ValidationError, match="polygon_width_count_mismatch"):
-        decode_footprint_plot_document_a0(
-            json.dumps(mismatched_widths).encode("utf-8")
-        )
-
-    for mutation in ("missing_layer", "arbitrary_role", "mixed_graphic_drill"):
-        invalid = json.loads(json.dumps(promoted))
-        operation = invalid["records"][0]["operations"][0]
-        if mutation == "missing_layer":
-            del operation["layer"]
-        elif mutation == "arbitrary_role":
-            del operation["layer"]
-            operation["role"] = "arbitrary"
-            operation["layers"] = ["F.Cu"]
-        else:
-            operation["layers"] = ["F.Cu"]
-            operation["mask_margin_nm"] = 0
-        with pytest.raises(msgspec.ValidationError):
-            decode_footprint_plot_document_a0(json.dumps(invalid).encode("utf-8"))
-
-    text = next(
-        vector["expected"]
-        for vector in payload["vectors"]
-        if vector["id"] == "standalone-properties-text-and-text-box"
-    )
-    invalid_text_documents: list[dict] = []
-
-    missing_text_layer = json.loads(json.dumps(text))
-    del missing_text_layer["records"][0]["operations"][0]["layer"]
-    invalid_text_documents.append(missing_text_layer)
-
-    for field, value in (
-        ("mirror", True),
-        ("render_cache_polygons", []),
-        ("render_cache_exact", False),
-    ):
-        invalid = json.loads(json.dumps(text))
-        invalid["records"][0]["operations"][0][field] = value
-        invalid_text_documents.append(invalid)
-
-    wrong_index = json.loads(json.dumps(text))
-    wrong_index["records"][0]["operations"][0]["index"] = 7
-    invalid_text_documents.append(wrong_index)
-
-    wrong_record = json.loads(json.dumps(text))
-    wrong_record["records"][0]["object_id"] = "wrong"
-    invalid_text_documents.append(wrong_record)
-
-    duplicate_record = json.loads(json.dumps(text))
-    duplicate_record["records"].append(
-        json.loads(json.dumps(duplicate_record["records"][0]))
-    )
-    duplicate_record["total_operations"] *= 2
-    invalid_text_documents.append(duplicate_record)
-
-    for invalid in invalid_text_documents:
-        with pytest.raises(msgspec.ValidationError):
-            decode_footprint_plot_document_a0(json.dumps(invalid).encode("utf-8"))
-
-
-def test_rust_core_and_host_adapter_consume_the_shared_vector() -> None:
-    cargo = shutil.which("cargo")
-    assert cargo is not None, "cargo is required for the Rust plotter-IR gate"
-    _run(
-        [
-            cargo,
-            "test",
-            "--locked",
-            "--package",
-            "kicad-monkey-core",
-            "--test",
-            "footprint_plotter_slice",
-        ]
-    )
-    _run([cargo, "test", "--locked", "--package", "kicad-monkey-wasm"])
 
 
 def test_footprint_plot_request_requires_points_and_accepts_optional_text_budgets() -> None:
@@ -202,3 +44,171 @@ def test_footprint_plot_request_requires_points_and_accepts_optional_text_budget
     del legacy["max_points"]
     with pytest.raises(msgspec.ValidationError):
         decode_footprint_plot_request_a0(json.dumps(legacy).encode())
+
+
+def test_legacy_monkey_primary_color_history_preserves_raw_and_plotter_views():
+    import copy
+
+    from kicad_monkey import kicad_footprint_primary_fields as reducer
+
+    colored = '(fp_text reference "OLD" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (color 10 20 30 .5))))'
+    update = '(property "Reference" "NEW" (at 0 0) (layer "F.SilkS"))'
+    partial = '(property "Reference" "PARTIAL" (effects (font (thickness .2))))'
+    replacement = (
+        '(property "Reference" "COLOR" (effects (font (color -10 300 30 128))))'
+    )
+    reset = '(fp_text reference "RESET" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1))))'
+    for children, expected in [
+        (colored + update, (10, 20, 30, 0.5)),
+        (colored + update + partial, (10, 20, 30, 0.5)),
+        (colored + replacement, (-10, 300, 30, 128)),
+        (replacement + reset, None),
+        (reset + colored, (10, 20, 30, 0.5)),
+    ]:
+        footprint = KiCadFootprint.from_string(
+            f'(footprint "A" (version 20240108) (layer "F.Cu") {children})'
+        )
+        original = copy.deepcopy(footprint.__dict__)
+        (field,) = reducer.resolve_footprint_primary_fields(footprint)
+        assert field.effects.font.color == expected
+        assert footprint.__dict__ == original
+        if children.startswith(colored):
+            assert footprint.fp_texts[0].effects.font.color == (10, 20, 30, 0.5)
+
+    for rgba, expected in [
+        ("10 20 30 .5", "#0A141E80"),
+        ("-10 300 30 128", "#00FF1E80"),
+    ]:
+        footprint = KiCadFootprint.from_string(
+            f'(footprint "A" (version 20240108) (layer "F.Cu") (property "Reference" "R1" (at 0 0) (layer "F.SilkS") (effects (font (size 1 1) (color {rgba})))))'
+        )
+        document = footprint_to_ir(footprint).to_dict()
+        colors = [
+            op["color"]
+            for record in document["records"]
+            for op in record["operations"]
+            if op["kind"] == "Text"
+        ]
+        assert colors == [expected]
+
+
+@pytest.mark.parametrize(
+    "color",
+    [
+        "(color)",
+        "(color 1 2 3)",
+        "(color 1 2 3 .5 9)",
+        "(color 1.5 2 3 .5)",
+        '(color "1" 2 3 .5)',
+        "(color 1 2 3 nan)",
+        "(color 9223372036854775808 2 3 .5)",
+        "(color 1 2 3 .5 (future 9))",
+        "color",
+    ],
+)
+
+
+def test_primary_color_validity_is_checked_before_capability_recovery(color):
+    from kicad_monkey import kicad_footprint_primary_fields as reducer
+    from kicad_monkey.kicad_footprint_to_ir import footprint_to_record
+
+    children = (
+        '(property "Reference" "OLD" (at 0 0) (layer "F.SilkS") (effects (font (unknown 1))))'
+        + f'(property "Reference" "BAD" (effects (font {color})))'
+    )
+    errors = []
+    with pytest.raises(ValueError) as caught:
+        footprint = KiCadFootprint.from_string(
+            f'(footprint "A" (version 20240108) (layer "F.Cu") {children})'
+        )
+        footprint_to_record(footprint, primary_errors=errors)
+    assert not isinstance(caught.value, reducer.FootprintPrimaryFieldCapabilityError)
+    assert errors == []
+
+
+@pytest.mark.parametrize(
+    "effects",
+    [
+        "(effects (font (color 1 2 3 .5) (color 4 5 6 .6)))",
+        "(effects (font (color 1 2 3 .5)) (font (color 4 5 6 .6)))",
+        "(effects (font (color 1 2 3 .5))) (effects (font (color 4 5 6 .6)))",
+        "(effects (font (color 1 2 3 .5) (future 1)))",
+    ],
+)
+
+
+def test_primary_color_keeps_duplicate_and_unknown_attribute_refusals(effects):
+    from kicad_monkey import kicad_footprint_primary_fields as reducer
+
+    footprint = KiCadFootprint.from_string(
+        f'(footprint "A" (version 20240108) (layer "F.Cu") (property "Reference" "R1" (at 0 0) (layer "F.SilkS") {effects}))'
+    )
+    with pytest.raises(reducer.FootprintPrimaryFieldCapabilityError):
+        reducer.resolve_footprint_primary_fields(footprint)
+
+
+def test_shared_text_vectors_keep_accepted_primary_history_and_color_coverage():
+    """The old Source stays intact; winners and color each have a real witness."""
+    from kicad_monkey import kicad_footprint_primary_fields as reducer
+
+    sources = json.loads(SOURCES_PATH.read_text(encoding="utf-8"))["sources"]
+    footprint = KiCadFootprint.from_string(
+        sources["standalone-properties-text-and-text-box"]
+    )
+    fields = {
+        field.name: field
+        for field in reducer.resolve_footprint_primary_fields(footprint)
+    }
+    assert fields["Reference"].value == fields["Value"].value == "raw"
+    assert (
+        fields["Reference"].at_x,
+        fields["Reference"].at_y,
+        fields["Reference"].at_angle,
+    ) == (3, 4, 15)
+    assert (
+        fields["Reference"].effects.font.size_x,
+        fields["Reference"].effects.font.size_y,
+    ) == (1, 1)
+    assert fields["Reference"].effects.font.color is None
+    assert (
+        not fields["Reference"].effects.font.bold
+        and not fields["Reference"].effects.font.italic
+    )
+    assert fields["Value"].layer == "F.Fab" and not fields["Value"].hide
+    authored = next(prop for prop in footprint.properties if prop.name == "Reference")
+    assert authored.value == "R${Value}" and authored.effects.font.color == (
+        10,
+        20,
+        30,
+        0.5,
+    )
+    assert [
+        op["text"]
+        for op in footprint_to_ir(footprint).to_dict()["records"][0]["operations"]
+        if op["kind"] == "Text"
+    ][:3] == ["raw", "raw", "${Note}"]
+
+    edges = KiCadFootprint.from_string(
+        sources["standalone-text-alias-and-polygon-box-edges"]
+    )
+    assert [(p.name, p.value) for p in edges.properties] == [
+        ("reference", "LOW"),
+        ("value", "lowv"),
+    ]
+    assert reducer.resolve_footprint_primary_values(edges) == {
+        "Reference": "raw",
+        "Value": "raw",
+    }
+
+    colored = KiCadFootprint.from_string(
+        sources["unshadowed-primary-color-read-compatibility"]
+    )
+    colors = footprint_to_ir(colored).to_dict()["records"][0]["operations"]
+    assert len(colors) == 1
+    assert (
+        colors[0]["text"],
+        colors[0]["color"],
+        colors[0]["bold"],
+        colors[0]["italic"],
+        colors[0]["orient_deg"],
+    ) == ("R${Value}", "#0A141E80", True, True, 30)

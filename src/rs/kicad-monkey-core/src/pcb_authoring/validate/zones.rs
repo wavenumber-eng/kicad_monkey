@@ -12,7 +12,7 @@ impl Validation {
             return Err(invalid("zones require at least one authored outline ring"));
         }
         for polygon in &value.outlines {
-            self.zone_points(&polygon.points, "zone outline")?;
+            self.outline(polygon, "zone outline")?;
         }
         if !value.filled_polygons.is_empty() && value.fill.is_none() {
             return Err(invalid(
@@ -29,6 +29,28 @@ impl Validation {
                 ));
             }
             self.zone_points(&polygon.points, "zone filled polygon")?;
+        }
+        Ok(())
+    }
+
+    /// An authored outline ring: three points, or two joined by an arc.
+    pub(super) fn outline(
+        &mut self,
+        value: &AuthoredZonePolygon,
+        label: &str,
+    ) -> Result<(), Error> {
+        if value.arc_mids.is_empty() || value.points.len() < 2 {
+            return self.zone_points(&value.points, label);
+        }
+        if value.arc_mids.len() != value.points.len() {
+            return Err(invalid(format!("{label} has one arc slot per edge")));
+        }
+        if value.points.len() < 3 && value.arc_mids.iter().all(Option::is_none) {
+            return Err(invalid(format!("{label} requires at least three points")));
+        }
+        self.object()?;
+        for point in value.points.iter().chain(value.arc_mids.iter().flatten()) {
+            self.point(*point)?;
         }
         Ok(())
     }
@@ -74,7 +96,7 @@ impl Validation {
             require_copper_layer(layer, Some(layers))?;
         }
         require_unique_strings(&value.layers, "zone layers")?;
-        self.identity(&value.uuid)?;
+        self.identity(&value.uuid, "zone")?;
         if let Some(name) = &value.name {
             self.text(name)?;
             if name.is_empty() {
@@ -97,6 +119,16 @@ impl Validation {
     }
     fn zone_fill(&mut self, fill: Option<&AuthoredZoneFill>) -> Result<(), Error> {
         if let Some(fill) = fill {
+            if let Some(hatch) = &fill.hatch {
+                positive(hatch.thickness_mm, "zone hatch thickness")?;
+                nonnegative(hatch.gap_mm, "zone hatch gap")?;
+                finite(hatch.orientation_deg, "zone hatch orientation")?;
+                if hatch.smoothing_level < 0 {
+                    return Err(invalid("zone hatch smoothing level must be nonnegative"));
+                }
+                nonnegative(hatch.smoothing_value, "zone hatch smoothing value")?;
+                nonnegative(hatch.min_hole_area, "zone hatch minimum hole area")?;
+            }
             positive(fill.thermal_gap_mm, "zone thermal gap")?;
             positive(fill.thermal_bridge_width_mm, "zone thermal bridge width")?;
             if let Some(mode) = fill.island_removal_mode

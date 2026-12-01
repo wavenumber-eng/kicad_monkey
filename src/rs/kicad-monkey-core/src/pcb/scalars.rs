@@ -1,5 +1,32 @@
 use super::*;
 
+/// Focused strict numeric declaration read for source evidence consumers.
+pub(super) fn exact_finite_values<const N: usize>(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+    message: &'static str,
+) -> Result<[f64; N], Error> {
+    let values = bounded_scalar_values(source, span, limits.max_object_children)?;
+    if values.len() != N
+        || values
+            .iter()
+            .any(|value| !matches!(value.kind, TokenKind::Integer | TokenKind::Float))
+        || !direct_children(source, span, limits.max_object_children, limits)?.is_empty()
+    {
+        return Err(source_error(message, span.start));
+    }
+    let mut result = [0.0; N];
+    for (index, value) in values.iter().enumerate() {
+        let value = required_f64(Some(value), message, span)?;
+        if !value.is_finite() {
+            return Err(source_error(message, span.start));
+        }
+        result[index] = value;
+    }
+    Ok(result)
+}
+
 pub(super) fn scalar_values<'a>(source: &'a str, span: &FormSpan) -> Result<Vec<Token<'a>>, Error> {
     bounded_scalar_values(source, span, usize::MAX)
 }
@@ -135,22 +162,16 @@ pub(super) fn first_two_scalar_values<'a>(
 pub(super) fn direct_children(
     source: &str,
     parent: &FormSpan,
-    max_selected_forms: usize,
-    limits: PcbLimits,
+    _max_selected_forms: usize,
+    _limits: PcbLimits,
 ) -> Result<Vec<FormSpan>, Error> {
     let text = parent.text(source)?;
-    let local = scan_form_spans_with_limits(
+    let local = crate::sexpr_projection::scan_form_spans(
         text,
         &Selector {
             min_depth: Some(1),
             max_depth: Some(1),
             ..Selector::default()
-        },
-        ProjectionLimits {
-            max_source_bytes: limits.max_source_bytes,
-            max_depth: limits.max_depth,
-            max_selected_forms,
-            ..ProjectionLimits::default()
         },
     )
     .map_err(|error| rebase_error(error, parent))?;
@@ -252,7 +273,19 @@ pub(super) fn polygon_points_from_span(
             ));
         }
         if charge == 1 {
-            let values = first_two_scalar_values(source, &form)?;
+            if !direct_children(source, &form, 1, limits)?.is_empty() {
+                return Err(source_error(
+                    "Polygon xy must be a leaf coordinate pair",
+                    form.start,
+                ));
+            }
+            let values = bounded_scalar_values(source, &form, 3)?;
+            if values.len() != 2 {
+                return Err(source_error(
+                    "Polygon xy requires exactly two coordinates",
+                    form.start,
+                ));
+            }
             output.push(PcbPolygonPoint::Xy(PcbPoint {
                 x: required_f64(values.first(), "Expected point x", &form)?,
                 y: required_f64(values.get(1), "Expected point y", &form)?,
@@ -644,15 +677,6 @@ pub(super) fn bounded_push<T>(values: &mut Vec<T>, value: T, maximum: usize) -> 
     }
     values.push(value);
     Ok(())
-}
-
-pub(super) fn projection_limits(limits: PcbLimits, max_selected_forms: usize) -> ProjectionLimits {
-    ProjectionLimits {
-        max_source_bytes: limits.max_source_bytes,
-        max_depth: limits.max_depth,
-        max_selected_forms,
-        ..ProjectionLimits::default()
-    }
 }
 
 pub(super) fn is_known_metadata(head: &str) -> bool {

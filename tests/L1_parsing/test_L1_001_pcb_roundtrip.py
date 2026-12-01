@@ -24,12 +24,11 @@ from kicad_monkey.kicad_pcb import (
     KiCadPcb, from_kicad_pcb,
 )
 from kicad_monkey.kicad_base import PadShape, find_element, get_value
-from kicad_monkey.testing.corpus import (
-    get_kicad_common_board_case_file,
-    get_kicad_topic_case_file,
-)
+from kicad_monkey.testing.corpus import get_kicad_topic_case_file
 
-from conftest import get_all_pcb_files, get_pcb_test_ids
+from conftest import get_all_pcb_files, get_pcb_test_ids, parsed_pcb, roundtrip_pcb
+
+pytestmark = pytest.mark.release
 
 
 # ============================================================================
@@ -42,7 +41,7 @@ class TestParsing:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_parse_without_error(self, pcb_path: Path):
         """Test that the PCB file parses without raising exceptions."""
-        pcb = from_kicad_pcb(pcb_path)
+        pcb = parsed_pcb(pcb_path)
 
         # Basic sanity checks
         assert pcb is not None
@@ -57,7 +56,7 @@ class TestParsing:
         sexp = parse_sexp(content)
         expected_version = get_value(sexp, 'version')
 
-        pcb = from_kicad_pcb(pcb_path)
+        pcb = parsed_pcb(pcb_path)
         assert pcb.version == expected_version
 
 
@@ -71,7 +70,7 @@ class TestSerialization:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_to_string_produces_valid_sexp(self, pcb_path: Path):
         """Test that serialized output is valid s-expression."""
-        pcb = from_kicad_pcb(pcb_path)
+        pcb = parsed_pcb(pcb_path)
         output = pcb.to_string()
 
         # Should be parseable
@@ -82,7 +81,7 @@ class TestSerialization:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_output_ends_with_newline(self, pcb_path: Path):
         """Test POSIX compliance: file ends with newline."""
-        pcb = from_kicad_pcb(pcb_path)
+        pcb = parsed_pcb(pcb_path)
         output = pcb.to_string()
         assert output.endswith('\n'), "Output must end with newline (POSIX)"
 
@@ -97,54 +96,42 @@ class TestRoundTrip:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_preserves_version(self, pcb_path: Path):
         """Test that version survives round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert pcb1.version == pcb2.version
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_preserves_layer_count(self, pcb_path: Path):
         """Test that layer count survives round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert len(pcb1.layers) == len(pcb2.layers)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_preserves_net_count(self, pcb_path: Path):
         """Test that net count survives round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert len(pcb1.nets) == len(pcb2.nets)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_preserves_footprint_count(self, pcb_path: Path):
         """Test that footprint count survives round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert len(pcb1.footprints) == len(pcb2.footprints)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_preserves_gr_text_count(self, pcb_path: Path):
         """Test that graphical text count survives round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert len(pcb1.gr_texts) == len(pcb2.gr_texts)
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_preserves_zone_count(self, pcb_path: Path):
         """Test that zone count survives round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert len(pcb1.zones) == len(pcb2.zones)
 
@@ -171,43 +158,24 @@ class TestRoundTrip:
             assert v1.free == v2.free
             assert v1.tenting == v2.tenting
 
-    def test_roundtrip_preserves_pad_and_footprint_margin_overrides(self):
+    @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
+    def test_roundtrip_preserves_pad_and_footprint_margin_overrides(self, pcb_path: Path):
         """Pad/footprint mask/paste overrides should survive parse -> serialize -> parse."""
-        board = get_kicad_common_board_case_file("speedy", "speedy.kicad_pcb")
-        if not board.exists():
-            pytest.skip(f"Input not found: {board}")
+        pcb1, _output, pcb2 = roundtrip_pcb(pcb_path)
 
-        pcb1 = from_kicad_pcb(board)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
-
-        fp1 = next((fp for fp in pcb1.footprints if fp.solder_mask_margin is not None), None)
-        fp2 = next((fp for fp in pcb2.footprints if fp.solder_mask_margin is not None), None)
-        if fp1 is not None or fp2 is not None:
-            assert fp1 is not None and fp2 is not None
-            assert fp1.solder_mask_margin == pytest.approx(fp2.solder_mask_margin)
-
-        pad1 = next(
-            (
-                pad
-                for fp in pcb1.footprints
-                for pad in fp.pads
-                if pad.solder_mask_margin is not None or pad.solder_paste_margin is not None
-            ),
-            None,
-        )
-        pad2 = next(
-            (
-                pad
-                for fp in pcb2.footprints
-                for pad in fp.pads
-                if pad.solder_mask_margin is not None or pad.solder_paste_margin is not None
-            ),
-            None,
-        )
-        assert pad1 is not None and pad2 is not None, "Expected pad margin overrides in fixture"
-        assert (pad1.solder_mask_margin or 0.0) == pytest.approx(pad2.solder_mask_margin or 0.0)
-        assert (pad1.solder_paste_margin or 0.0) == pytest.approx(pad2.solder_paste_margin or 0.0)
+        assert len(pcb1.footprints) == len(pcb2.footprints)
+        for fp1, fp2 in zip(pcb1.footprints, pcb2.footprints):
+            assert (fp1.solder_mask_margin is None) == (fp2.solder_mask_margin is None)
+            if fp1.solder_mask_margin is not None:
+                assert fp1.solder_mask_margin == pytest.approx(fp2.solder_mask_margin)
+            assert len(fp1.pads) == len(fp2.pads)
+            for pad1, pad2 in zip(fp1.pads, fp2.pads):
+                for name in ("solder_mask_margin", "solder_paste_margin"):
+                    value1 = getattr(pad1, name)
+                    value2 = getattr(pad2, name)
+                    assert (value1 is None) == (value2 is None), name
+                    if value1 is not None:
+                        assert value1 == pytest.approx(value2), name
 
     def test_roundtrip_preserves_typed_pad_via_and_footprint_modifier_metadata(self):
         """Typed pad/via machining and footprint pad-group metadata should survive round-trip."""
@@ -707,10 +675,7 @@ class TestRoundTrip:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_double_parse_stable(self, pcb_path: Path):
         """Test that parsing output twice produces identical results."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output1 = pcb1.to_string()
-
-        pcb2 = KiCadPcb.from_string(output1)
+        pcb1, output1, pcb2 = roundtrip_pcb(pcb_path)
         output2 = pcb2.to_string()
 
         # Output should be identical after first round-trip
@@ -737,7 +702,7 @@ class TestTextElements:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_gr_text_text_content_preserved(self, pcb_path: Path):
         """Test that text content of gr_text elements is preserved."""
-        pcb = from_kicad_pcb(pcb_path)
+        pcb = parsed_pcb(pcb_path)
 
         for gr_text in pcb.gr_texts:
             assert gr_text.text is not None
@@ -747,9 +712,7 @@ class TestTextElements:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_gr_text_layer_preserved(self, pcb_path: Path):
         """Test that layer of gr_text elements is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for gt1, gt2 in zip(pcb1.gr_texts, pcb2.gr_texts):
             assert gt1.layer == gt2.layer
@@ -757,9 +720,7 @@ class TestTextElements:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_gr_text_knockout_preserved(self, pcb_path: Path):
         """Test that knockout flag is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for gt1, gt2 in zip(pcb1.gr_texts, pcb2.gr_texts):
             assert gt1.knockout == gt2.knockout, f"Knockout mismatch for '{gt1.text}'"
@@ -1002,9 +963,7 @@ class TestRenderCache:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_render_cache_polygon_count_preserved(self, pcb_path: Path):
         """Test that render_cache polygon count is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for gt1, gt2 in zip(pcb1.gr_texts, pcb2.gr_texts):
             if gt1.render_cache:
@@ -1025,7 +984,7 @@ class TestEmbeddedFiles:
         content = pcb_path.read_text(encoding='utf-8')
         has_embedded = 'embedded_files' in content and '(file' in content
 
-        pcb = from_kicad_pcb(pcb_path)
+        pcb = parsed_pcb(pcb_path)
 
         if has_embedded:
             # Should have parsed some embedded files
@@ -1037,9 +996,7 @@ class TestEmbeddedFiles:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_embedded_fonts_flag_preserved(self, pcb_path: Path):
         """Test that embedded_fonts flag is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         assert pcb1.embedded_fonts == pcb2.embedded_fonts
 
@@ -1054,9 +1011,7 @@ class TestFootprints:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_footprint_library_link_preserved(self, pcb_path: Path):
         """Test that footprint library link is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for fp1, fp2 in zip(pcb1.footprints, pcb2.footprints):
             assert fp1.library_link == fp2.library_link
@@ -1064,9 +1019,7 @@ class TestFootprints:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_footprint_position_preserved(self, pcb_path: Path):
         """Test that footprint position is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for fp1, fp2 in zip(pcb1.footprints, pcb2.footprints):
             assert abs(fp1.at_x - fp2.at_x) < 0.001
@@ -1076,9 +1029,7 @@ class TestFootprints:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_footprint_pad_count_preserved(self, pcb_path: Path):
         """Test that pad count is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for fp1, fp2 in zip(pcb1.footprints, pcb2.footprints):
             assert len(fp1.pads) == len(fp2.pads)
@@ -1181,9 +1132,7 @@ class TestZones:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_zone_net_preserved(self, pcb_path: Path):
         """Test that zone net is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for z1, z2 in zip(pcb1.zones, pcb2.zones):
             assert z1.net == z2.net
@@ -1191,9 +1140,7 @@ class TestZones:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_zone_polygon_count_preserved(self, pcb_path: Path):
         """Test that zone polygon count is preserved."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
-        pcb2 = KiCadPcb.from_string(output)
+        pcb1, output, pcb2 = roundtrip_pcb(pcb_path)
 
         for z1, z2 in zip(pcb1.zones, pcb2.zones):
             assert len(z1.polygons) == len(z2.polygons)
@@ -1237,8 +1184,7 @@ class TestSemanticEquivalence:
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_sexp_roundtrip_semantic_match(self, pcb_path: Path):
         """Test that s-expression content matches after round-trip."""
-        pcb1 = from_kicad_pcb(pcb_path)
-        output = pcb1.to_string()
+        pcb1, output, _pcb2 = roundtrip_pcb(pcb_path)
 
         # Parse both original and output
         original_sexp = parse_sexp(pcb_path.read_text(encoding='utf-8'))

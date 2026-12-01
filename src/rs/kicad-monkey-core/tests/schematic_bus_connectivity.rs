@@ -2,9 +2,8 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    SchematicBundleIndex, SchematicBundleLimits, SchematicBusConnectivityLimits,
-    SchematicBusDriverKind, SchematicDriverPriority, SourceBundle, SourceBundleErrorKind,
-    SourceBundleLimits, build_schematic_bus_subgraphs,
+    SchematicBundleIndex, SchematicBusDriverKind, SchematicDriverPriority, SourceBundle,
+    build_schematic_bus_subgraphs,
 };
 
 #[test]
@@ -13,9 +12,7 @@ fn bus_subgraphs_classify_taps_choose_drivers_and_expand_members() {
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
-    let subgraphs =
-        build_schematic_bus_subgraphs(definition, SchematicBusConnectivityLimits::default())
-            .expect("bus subgraphs");
+    let subgraphs = build_schematic_bus_subgraphs(definition).expect("bus subgraphs");
 
     let physical = subgraphs
         .iter()
@@ -68,9 +65,7 @@ fn duplicate_aliases_are_last_writer_visible_once_per_build() {
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
-    let subgraphs =
-        build_schematic_bus_subgraphs(definition, SchematicBusConnectivityLimits::default())
-            .expect("bus subgraphs");
+    let subgraphs = build_schematic_bus_subgraphs(definition).expect("bus subgraphs");
     let alias = subgraphs
         .iter()
         .find(|subgraph| subgraph.chosen_name == "ALIAS")
@@ -79,120 +74,7 @@ fn duplicate_aliases_are_last_writer_visible_once_per_build() {
 }
 
 #[test]
-fn bus_compiler_structural_limits_fail_closed_before_growth() {
-    let index = index();
-    let definition = index
-        .definition("design/root.kicad_sch")
-        .expect("root definition");
-    let exact = exact_limits();
-    build_schematic_bus_subgraphs(definition, exact).expect("simultaneous exact limits");
-    assert_limit_failures(
-        definition,
-        [
-            (
-                SchematicBusConnectivityLimits {
-                    max_segments: 2,
-                    ..exact
-                },
-                "segment count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_segment_index_nodes: 1,
-                    ..exact
-                },
-                "index node count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_segment_query_work: 15,
-                    ..exact
-                },
-                "query work",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_taps: 1,
-                    ..exact
-                },
-                "tap count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_aliases: 1,
-                    ..exact
-                },
-                "alias index count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_graph_points: 3,
-                    ..exact
-                },
-                "graph point count",
-            ),
-        ],
-    );
-}
-
-#[test]
-fn bus_compiler_output_limits_fail_closed_before_growth() {
-    let index = index();
-    let definition = index
-        .definition("design/root.kicad_sch")
-        .expect("root definition");
-    let exact = exact_limits();
-    assert_limit_failures(
-        definition,
-        [
-            (
-                SchematicBusConnectivityLimits {
-                    max_drivers: 5,
-                    ..exact
-                },
-                "driver count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_subgraphs: 2,
-                    ..exact
-                },
-                "subgraph count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_retained_points: 5,
-                    ..exact
-                },
-                "retained points",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_retained_string_bytes: 127,
-                    ..exact
-                },
-                "retained string bytes",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_expanded_members: 5,
-                    ..exact
-                },
-                "member count",
-            ),
-            (
-                SchematicBusConnectivityLimits {
-                    max_expanded_member_bytes: 13,
-                    ..exact
-                },
-                "member bytes",
-            ),
-        ],
-    );
-}
-
-#[test]
-fn same_name_orphans_use_indexed_dedup_and_charge_only_unique_points() {
+fn same_name_orphans_use_indexed_dedup_and_keep_only_unique_points() {
     const DISTINCT_POINTS: usize = 2_048;
     let mut root = String::from("(kicad_sch (version 20250114) (uuid root)");
     for point in (0..DISTINCT_POINTS).rev() {
@@ -207,13 +89,7 @@ fn same_name_orphans_use_indexed_dedup_and_charge_only_unique_points() {
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
-    let limits = SchematicBusConnectivityLimits {
-        max_drivers: DISTINCT_POINTS * 2,
-        max_retained_points: DISTINCT_POINTS,
-        ..SchematicBusConnectivityLimits::default()
-    };
-    let subgraphs = build_schematic_bus_subgraphs(definition, limits)
-        .expect("exact unique orphan point allowance");
+    let subgraphs = build_schematic_bus_subgraphs(definition).expect("orphan labels compile");
     assert_eq!(subgraphs.len(), 1);
     assert_eq!(subgraphs[0].drivers.len(), DISTINCT_POINTS * 2);
     assert_eq!(subgraphs[0].coords.len(), DISTINCT_POINTS);
@@ -223,48 +99,6 @@ fn same_name_orphans_use_indexed_dedup_and_charge_only_unique_points() {
         subgraphs[0].coords[DISTINCT_POINTS - 1].x_iu,
         (DISTINCT_POINTS as i64 - 1) * 10_000
     );
-
-    let error = build_schematic_bus_subgraphs(
-        definition,
-        SchematicBusConnectivityLimits {
-            max_drivers: DISTINCT_POINTS * 2,
-            max_retained_points: DISTINCT_POINTS - 1,
-            ..SchematicBusConnectivityLimits::default()
-        },
-    )
-    .expect_err("one-under unique orphan point allowance");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("retained points"));
-}
-
-fn exact_limits() -> SchematicBusConnectivityLimits {
-    SchematicBusConnectivityLimits {
-        max_segments: 3,
-        max_segment_index_nodes: 2,
-        max_segment_query_work: 16,
-        max_subgraphs: 3,
-        max_drivers: 6,
-        max_taps: 2,
-        max_aliases: 2,
-        max_graph_points: 4,
-        max_retained_points: 6,
-        max_retained_string_bytes: 128,
-        max_expanded_members: 6,
-        max_expanded_member_bytes: 14,
-        ..SchematicBusConnectivityLimits::default()
-    }
-}
-
-fn assert_limit_failures<const N: usize>(
-    definition: &kicad_monkey_core::SchematicDefinition,
-    cases: [(SchematicBusConnectivityLimits, &str); N],
-) {
-    for (limits, expected) in cases {
-        let error = build_schematic_bus_subgraphs(definition, limits)
-            .expect_err("independent bus compiler limit");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-        assert!(error.message.contains(expected), "{}", error.message);
-    }
 }
 
 fn index() -> SchematicBundleIndex {
@@ -311,10 +145,9 @@ fn index_from_root(root: &[u8]) -> SchematicBundleIndex {
             version: "a0".to_owned(),
         },
         vec![project, root, child],
-        SourceBundleLimits::default(),
     )
     .expect("source bundle");
-    SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default()).expect("schematic index")
+    SchematicBundleIndex::build(&bundle).expect("schematic index")
 }
 
 fn descriptor(path: &str, kind: SourceKind, slot: u32, bytes: &[u8]) -> SourceBundleSource {

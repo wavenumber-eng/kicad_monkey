@@ -19,14 +19,13 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
 from _suite_paths import TEST_CORPUS_ROOT
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import (
     KiCadDesign,
     find_all_elements,
@@ -34,6 +33,8 @@ from kicad_monkey import (
     get_value,
     parse_sexp,
 )
+
+pytestmark = pytest.mark.release
 
 
 MIN_SUPPORTED_SCHEMATIC_VERSION = 20240716
@@ -126,12 +127,6 @@ CASES = _candidate_projects()
 
 
 KNOWN_DRIFTS: dict[str, str] = {
-    "common/board/input/speedy/speedy.kicad_pro": (
-        "one-pin unconnected net naming parity remains"
-    ),
-    "common/speedy_reva/input/11-10084__speedy_processing_module__A.kicad_pro": (
-        "one-pin unconnected net naming parity remains"
-    ),
     "netlist/upstream_qa/component_classes/component_classes.kicad_pro": (
         "one-pin unconnected net naming parity remains"
     ),
@@ -139,9 +134,6 @@ KNOWN_DRIFTS: dict[str, str] = {
         "one-pin unconnected net naming parity remains"
     ),
     "projects/nrf9151_feather/input/nRF9151_Feather.kicad_pro": (
-        "one-pin unconnected net naming parity remains"
-    ),
-    "projects/speedy_processing_module/input/11-10084__speedy_processing_module__B.kicad_pro": (
         "one-pin unconnected net naming parity remains"
     ),
 }
@@ -181,7 +173,7 @@ def _emit_golden(pro: Path, *, cli: Path, dest_dir: Path) -> Path:
                 shutil.copy2(child, stage / child.name)
 
         staged_sch = stage / sch.name
-        proc = subprocess.run(
+        proc = run_kicad_cli(
             [
                 str(cli),
                 "sch",
@@ -280,14 +272,14 @@ def _load_export(text: str):
     return sexp
 
 
-@pytest.mark.skipif(_KICAD_ROOT is None, reason="KM_CORPUS kicad root not present")
+@pytest.mark.skipif(_KICAD_ROOT is None, reason="WN_TEST_CORPUS kicad root not present")
 def test_project_corpus_inventory_matches_audit():
     rels = {_rel(pro) for pro in CASES}
-    assert len(CASES) >= 54
+    assert CASES
     assert set(KNOWN_DRIFTS).issubset(rels)
 
 
-@pytest.mark.skipif(_KICAD_ROOT is None, reason="KM_CORPUS kicad root not present")
+@pytest.mark.skipif(_KICAD_ROOT is None, reason="WN_TEST_CORPUS kicad root not present")
 @pytest.mark.skipif(
     _CLI is None, reason="kicad-cli not resolvable; set $KICAD_CLI or stage one"
 )

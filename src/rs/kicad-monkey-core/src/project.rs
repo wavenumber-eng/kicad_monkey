@@ -1,6 +1,8 @@
-//! Bounded `.kicad_pro` JSON source model and exact owned writer.
+//! `.kicad_pro` JSON source model and exact owned writer.
 
-mod json_preflight;
+mod fabrication_rules;
+pub(crate) mod json_preflight;
+pub use fabrication_rules::ProjectFabricationRules;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -9,49 +11,14 @@ use std::io::{Read, Write};
 
 use json_preflight::preflight_json_structure;
 
-/// Hard safety ceiling applied after the caller's project JSON depth limit.
+/// Stack-safety bound on JSON nesting. serde_json builds, clones, serializes
+/// and drops `Value` recursively, so deeper input could overflow the stack.
+/// A project file that exceeds it is unreadable; the schematic still loads.
 pub const PROJECT_MAX_JSON_DEPTH: usize = 512;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProjectLimits {
-    pub max_source_bytes: usize,
-    pub max_output_bytes: usize,
-    pub max_json_nodes: usize,
-    pub max_json_depth: usize,
-    pub max_text_variables: usize,
-    pub max_variants: usize,
-    pub max_bus_aliases: usize,
-    pub max_bus_alias_members: usize,
-    pub max_net_classes: usize,
-    pub max_netclass_assignments: usize,
-    pub max_netclass_assignment_references: usize,
-    pub max_netclass_patterns: usize,
-    pub max_net_colors: usize,
-    pub max_diff_pair_dimensions: usize,
-    pub max_typed_string_bytes: usize,
-}
-
-impl Default for ProjectLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 64 * 1024 * 1024,
-            max_output_bytes: 64 * 1024 * 1024,
-            max_json_nodes: 8_000_000,
-            max_json_depth: 256,
-            max_text_variables: 1_000_000,
-            max_variants: 1_000_000,
-            max_bus_aliases: 1_000_000,
-            max_bus_alias_members: 8_000_000,
-            max_net_classes: 1_000_000,
-            max_netclass_assignments: 1_000_000,
-            max_netclass_assignment_references: 4_000_000,
-            max_netclass_patterns: 1_000_000,
-            max_net_colors: 1_000_000,
-            max_diff_pair_dimensions: 1_000_000,
-            max_typed_string_bytes: 64 * 1024 * 1024,
-        }
-    }
-}
+/// The root sheet's name when nothing names it: KiCad's untranslated
+/// `_( "Root" )` (eeschema/eeschema_helpers.cpp:194), as kicad-cli prints it.
+pub const ROOT_SHEET_DEFAULT_NAME: &str = "Root";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectErrorKind {
@@ -168,7 +135,6 @@ pub struct ProjectBoardDesignSettings {
 #[derive(Clone, Copy, Debug)]
 pub struct ProjectView<'a> {
     root: &'a Map<String, Value>,
-    limits: ProjectLimits,
 }
 
 impl<'a> ProjectView<'a> {
@@ -177,24 +143,29 @@ impl<'a> ProjectView<'a> {
         self.root
     }
 
+    /// Exact selected schematic worksheet locator; an absent/empty value selects the default.
+    /// The caller resolves a relative locator against the explicitly selected project directory.
+    pub fn schematic_worksheet_path(&self) -> Result<Option<&'a str>, ProjectError> {
+        let Some(value) = path(self.root, &["schematic", "page_layout_descr_file"]) else {
+            return Ok(None);
+        };
+        let value = value.as_str().ok_or_else(|| {
+            ProjectError::new(
+                ProjectErrorKind::InvalidPath,
+                "schematic.page_layout_descr_file must be a string",
+            )
+        })?;
+        Ok((!value.is_empty()).then_some(value))
+    }
+
     pub fn text_variables(&self) -> Result<Vec<(String, String)>, ProjectError> {
         let Some(values) = self.root.get("text_variables").and_then(Value::as_object) else {
             return Ok(Vec::new());
         };
-        check_count(
-            values.len(),
-            self.limits.max_text_variables,
-            "text variables",
-        )?;
-        let mut budget = StringBudget::new(self.limits.max_typed_string_bytes);
-        values
+        Ok(values
             .iter()
-            .map(|(name, value)| {
-                let value = project_string(value);
-                budget.pair(name, &value)?;
-                Ok((name.clone(), value))
-            })
-            .collect()
+            .map(|(name, value)| (name.clone(), project_string(value)))
+            .collect())
     }
 
     /// Return KiCad's schematic drawing settings in the units consumed by the
@@ -223,29 +194,111 @@ impl<'a> ProjectView<'a> {
         }
     }
 
+    /// The diameter KiCad draws a junction whose own diameter is zero
+    /// (`SCHEMATIC_SETTINGS::GetJunctionSize`): the Default net class's wire
+    /// width (6 mil unless the project sets one) times the multiplier
+    /// `junction_size_choice` selects (None, Smallest, Small, Default, Large,
+    /// Largest), rounded to KiCad's 100 nm unit, nanometres.
+    #[must_use]
+    pub fn schematic_junction_diameter_nm(&self) -> i64 {
+        const MULTIPLIERS: [f64; 6] = [0.0, 1.7, 4.0, 6.0, 9.0, 12.0];
+        const DEFAULT_CHOICE: usize = 3;
+        const DEFAULT_WIRE_MILS: f64 = 6.0;
+        let drawing = path(self.root, &["schematic", "drawing"]).and_then(Value::as_object);
+        let choice = drawing
+            .and_then(|value| value.get("junction_size_choice"))
+            .and_then(Value::as_u64)
+            .and_then(|choice| usize::try_from(choice).ok())
+            .filter(|choice| *choice < MULTIPLIERS.len())
+            .unwrap_or(DEFAULT_CHOICE);
+        let wire_mils = self
+            .net_settings()
+            .ok()
+            .and_then(|settings| settings.classes.into_iter().find(|c| c.name == "Default"))
+            .and_then(|class| class.wire_width)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(DEFAULT_WIRE_MILS);
+        let wire_iu = (wire_mils * 254.0).round();
+        (wire_iu * MULTIPLIERS[choice]).round() as i64 * 100
+    }
+
+    /// `schematic.top_level_sheets`: each entry's `(filename, name)`, in order.
+    /// A field that is not a string reads as empty.
+    #[must_use]
+    pub fn top_level_sheets(&self) -> Vec<(String, String)> {
+        let text = |value: &Map<String, Value>, field: &str| {
+            value
+                .get(field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        path(self.root, &["schematic", "top_level_sheets"])
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .filter_map(Value::as_object)
+            .map(|value| (text(value, "filename"), text(value, "name")))
+            .collect()
+    }
+
+    /// The name KiCad 10.0.8 gives the root sheet when it loads
+    /// `root_schematic_file` (a `/`-separated path relative to the project
+    /// directory) with this project, as `${SHEETNAME}` shows it.
+    ///
+    /// `PROJECT_FILE::LoadFromFile` (common/project/project_file.cpp:692-755)
+    /// gives a project without top-level sheets one entry named for the
+    /// project, `<project_name>.kicad_sch`, and points an entry whose file is
+    /// missing at that file. `EESCHEMA_HELPERS::LoadSchematic`
+    /// (eeschema/eeschema_helpers.cpp:140-196) then takes the name of the
+    /// entry for the loaded file. With one entry, an empty name or no matching
+    /// entry gives "Root"; with several, the entry's name is kept as it is.
+    /// Without a project the name is "Root" (see [`ROOT_SHEET_DEFAULT_NAME`]).
+    #[must_use]
+    pub fn root_sheet_name(
+        &self,
+        project_name: &str,
+        root_schematic_file: &str,
+        file_exists: impl Fn(&str) -> bool,
+    ) -> String {
+        let project_file = format!("{project_name}.kicad_sch");
+        let mut sheets = self.top_level_sheets();
+        if sheets.is_empty() {
+            sheets.push((project_file.clone(), project_name.to_owned()));
+        }
+        for (filename, name) in &mut sheets {
+            if !file_exists(&normalized_sheet_file(filename)) && file_exists(&project_file) {
+                filename.clone_from(&project_file);
+                name.clear();
+                name.push_str(project_name);
+            }
+        }
+        let root = normalized_sheet_file(root_schematic_file);
+        let named = sheets
+            .iter()
+            .find(|(filename, _)| normalized_sheet_file(filename) == root);
+        match named {
+            Some((_, name)) if sheets.len() > 1 => name.clone(),
+            Some((_, name)) if !name.is_empty() => name.clone(),
+            _ => ROOT_SHEET_DEFAULT_NAME.to_owned(),
+        }
+    }
+
     pub fn variants(&self) -> Result<Vec<ProjectVariant>, ProjectError> {
         let values = path(self.root, &["schematic", "variants"])
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let object_count = values.iter().filter(|value| value.is_object()).count();
-        check_count(object_count, self.limits.max_variants, "variants")?;
-        let mut budget = StringBudget::new(self.limits.max_typed_string_bytes);
-        values
+        Ok(values
             .iter()
             .filter_map(Value::as_object)
-            .map(|value| {
-                let name = object_string(value, "name");
-                let description = match value.get("description") {
+            .map(|value| ProjectVariant {
+                name: object_string(value, "name"),
+                description: match value.get("description") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(project_string(value)),
-                };
-                budget.string(&name)?;
-                if let Some(description) = &description {
-                    budget.string(description)?;
-                }
-                Ok(ProjectVariant { name, description })
+                },
             })
-            .collect()
+            .collect())
     }
     pub fn bus_aliases(&self) -> Result<Vec<ProjectBusAlias>, ProjectError> {
         let Some(values) =
@@ -254,9 +307,6 @@ impl<'a> ProjectView<'a> {
             return Ok(Vec::new());
         };
         let mut aliases = Vec::<ProjectBusAlias>::new();
-        let mut accepted_alias_count = 0_usize;
-        let mut member_count = 0_usize;
-        let mut budget = StringBudget::new(self.limits.max_typed_string_bytes);
         for (raw_name, raw_members) in values {
             let Some(raw_members) = raw_members.as_array() else {
                 continue;
@@ -265,15 +315,6 @@ impl<'a> ProjectView<'a> {
             if name.is_empty() {
                 continue;
             }
-            accepted_alias_count = accepted_alias_count
-                .checked_add(1)
-                .ok_or_else(|| limit_error("project bus alias count overflows"))?;
-            check_count(
-                accepted_alias_count,
-                self.limits.max_bus_aliases,
-                "bus aliases",
-            )?;
-            budget.string(name)?;
             let mut members = Vec::new();
             for raw_member in raw_members {
                 let Some(raw_member) = raw_member.as_str() else {
@@ -283,15 +324,6 @@ impl<'a> ProjectView<'a> {
                 if member.is_empty() {
                     continue;
                 }
-                member_count = member_count
-                    .checked_add(1)
-                    .ok_or_else(|| limit_error("project bus alias member count overflows"))?;
-                check_count(
-                    member_count,
-                    self.limits.max_bus_alias_members,
-                    "bus alias members",
-                )?;
-                budget.string(member)?;
                 members.push(member.to_owned());
             }
             if let Some(position) = aliases.iter().position(|alias| alias.name == name) {
@@ -306,12 +338,11 @@ impl<'a> ProjectView<'a> {
     }
     pub fn net_settings(&self) -> Result<ProjectNetSettings, ProjectError> {
         let settings = self.root.get("net_settings").and_then(Value::as_object);
-        let mut budget = StringBudget::new(self.limits.max_typed_string_bytes);
         Ok(ProjectNetSettings {
-            classes: net_classes(settings, self.limits, &mut budget)?,
-            assignments: net_assignments(settings, self.limits, &mut budget)?,
-            patterns: net_patterns(settings, self.limits, &mut budget)?,
-            colors: net_colors(settings, self.limits, &mut budget)?,
+            classes: net_classes(settings),
+            assignments: net_assignments(settings),
+            patterns: net_patterns(settings),
+            colors: net_colors(settings),
         })
     }
 
@@ -321,12 +352,6 @@ impl<'a> ProjectView<'a> {
             .and_then(|value| value.get("diff_pair_dimensions"))
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
-        let object_count = dimensions.iter().filter(|value| value.is_object()).count();
-        check_count(
-            object_count,
-            self.limits.max_diff_pair_dimensions,
-            "differential-pair dimensions",
-        )?;
         let diff_pair_dimensions = dimensions
             .iter()
             .filter_map(Value::as_object)
@@ -368,15 +393,11 @@ impl<'a> ProjectView<'a> {
 pub struct ProjectDocument {
     source: String,
     root: Map<String, Value>,
-    limits: ProjectLimits,
 }
 
 impl ProjectDocument {
-    pub fn parse(source: String, limits: ProjectLimits) -> Result<Self, ProjectError> {
-        if source.len() > limits.max_source_bytes {
-            return Err(limit_error("project source exceeds max_source_bytes"));
-        }
-        preflight_json_structure(&source, limits)?;
+    pub fn parse(source: String) -> Result<Self, ProjectError> {
+        preflight_json_structure(&source)?;
         let value = deserialize_project(&source)?;
         let Value::Object(root) = value else {
             return Err(ProjectError::new(
@@ -384,27 +405,12 @@ impl ProjectDocument {
                 ".kicad_pro root must be a JSON object",
             ));
         };
-        Ok(Self {
-            source,
-            root,
-            limits,
-        })
+        Ok(Self { source, root })
     }
 
-    pub fn from_reader(mut reader: impl Read, limits: ProjectLimits) -> Result<Self, ProjectError> {
-        let read_limit = limits
-            .max_source_bytes
-            .checked_add(1)
-            .ok_or_else(|| limit_error("project source limit overflows"))?;
+    pub fn from_reader(mut reader: impl Read) -> Result<Self, ProjectError> {
         let mut bytes = Vec::new();
-        reader
-            .by_ref()
-            .take(read_limit as u64)
-            .read_to_end(&mut bytes)
-            .map_err(io_error)?;
-        if bytes.len() > limits.max_source_bytes {
-            return Err(limit_error("project source exceeds max_source_bytes"));
-        }
+        reader.read_to_end(&mut bytes).map_err(io_error)?;
         let source = String::from_utf8(bytes).map_err(|error| {
             ProjectError::new(
                 ProjectErrorKind::InvalidUtf8,
@@ -414,7 +420,7 @@ impl ProjectDocument {
                 ),
             )
         })?;
-        Self::parse(source, limits)
+        Self::parse(source)
     }
 
     #[must_use]
@@ -424,41 +430,28 @@ impl ProjectDocument {
 
     #[must_use]
     pub const fn view(&self) -> ProjectView<'_> {
-        ProjectView {
-            root: &self.root,
-            limits: self.limits,
-        }
+        ProjectView { root: &self.root }
     }
 
     pub fn write_to(&self, mut writer: impl Write) -> Result<(), ProjectError> {
-        self.check_output_source()?;
         writer.write_all(self.source.as_bytes()).map_err(io_error)
     }
 
     pub fn canonical_text(&self) -> Result<String, ProjectError> {
-        serialize_project(&self.root, self.limits.max_output_bytes)
+        serialize_project(&self.root)
     }
 
     pub fn set_text_variable(&mut self, name: &str, value: &str) -> Result<bool, ProjectError> {
-        self.check_output_source()?;
-        check_mutation_string(name, self.limits)?;
-        check_mutation_string(value, self.limits)?;
         let mut root = self.root.clone();
         let text_variables = object_field(&mut root, "text_variables", true)?;
         if text_variables.get(name).and_then(Value::as_str) == Some(value) {
             return Ok(false);
-        }
-        if !text_variables.contains_key(name)
-            && text_variables.len() >= self.limits.max_text_variables
-        {
-            return Err(limit_error("project text variable count exceeds its limit"));
         }
         text_variables.insert(name.to_owned(), Value::String(value.to_owned()));
         self.commit(root)
     }
 
     pub fn remove_text_variable(&mut self, name: &str) -> Result<bool, ProjectError> {
-        self.check_output_source()?;
         let mut root = self.root.clone();
         let Some(value) = root.get_mut("text_variables") else {
             return Ok(false);
@@ -477,13 +470,8 @@ impl ProjectDocument {
         name: &str,
         description: Option<&str>,
     ) -> Result<ProjectVariant, ProjectError> {
-        self.check_output_source()?;
         if name.is_empty() {
             return Err(conflict_error("project variant name must not be empty"));
-        }
-        check_mutation_string(name, self.limits)?;
-        if let Some(description) = description {
-            check_mutation_string(description, self.limits)?;
         }
         let mut root = self.root.clone();
         let variants = variants_mut(&mut root, true)?;
@@ -495,10 +483,6 @@ impl ProjectDocument {
                 == Some(name)
         }) {
             return Err(conflict_error("project variant already exists"));
-        }
-        let object_count = variants.iter().filter(|value| value.is_object()).count();
-        if object_count >= self.limits.max_variants {
-            return Err(limit_error("project variant count exceeds its limit"));
         }
         let mut entry = Map::new();
         entry.insert("name".to_owned(), Value::String(name.to_owned()));
@@ -517,7 +501,6 @@ impl ProjectDocument {
     }
 
     pub fn remove_variant(&mut self, name: &str) -> Result<Option<ProjectVariant>, ProjectError> {
-        self.check_output_source()?;
         if !variant_exists(&self.root, name)? {
             return Ok(None);
         }
@@ -538,11 +521,9 @@ impl ProjectDocument {
     }
 
     pub fn rename_variant(&mut self, old_name: &str, new_name: &str) -> Result<bool, ProjectError> {
-        self.check_output_source()?;
         if new_name.is_empty() {
             return Err(conflict_error("project variant name must not be empty"));
         }
-        check_mutation_string(new_name, self.limits)?;
         if variant_exists(&self.root, new_name)? {
             return Err(conflict_error("project variant already exists"));
         }
@@ -562,7 +543,6 @@ impl ProjectDocument {
     }
 
     pub fn set_path(&mut self, dotted_path: &str, value: Value) -> Result<bool, ProjectError> {
-        self.check_output_source()?;
         let parts = valid_path_parts(dotted_path)?;
         let mut root = self.root.clone();
         let mut current = &mut root;
@@ -583,16 +563,9 @@ impl ProjectDocument {
         self.commit(root)
     }
 
-    fn check_output_source(&self) -> Result<(), ProjectError> {
-        if self.source.len() > self.limits.max_output_bytes {
-            return Err(limit_error("project output exceeds max_output_bytes"));
-        }
-        Ok(())
-    }
-
     fn commit(&mut self, root: Map<String, Value>) -> Result<bool, ProjectError> {
-        let candidate = serialize_project(&root, self.limits.max_output_bytes)?;
-        let parsed = Self::parse(candidate, self.limits)?;
+        let candidate = serialize_project(&root)?;
+        let parsed = Self::parse(candidate)?;
         validate_promoted(&parsed)?;
         self.source = parsed.source;
         self.root = parsed.root;
@@ -600,48 +573,29 @@ impl ProjectDocument {
     }
 }
 
-fn net_classes(
-    settings: Option<&Map<String, Value>>,
-    limits: ProjectLimits,
-    budget: &mut StringBudget,
-) -> Result<Vec<ProjectNetClass>, ProjectError> {
-    let values = array_field(settings, "classes");
-    let count = values.iter().filter(|value| value.is_object()).count();
-    check_count(count, limits.max_net_classes, "net classes")?;
-    values
+fn net_classes(settings: Option<&Map<String, Value>>) -> Vec<ProjectNetClass> {
+    array_field(settings, "classes")
         .iter()
         .filter_map(Value::as_object)
-        .map(|value| {
-            let result = ProjectNetClass {
-                name: object_string(value, "name"),
-                description: object_string(value, "description"),
-                track_width: optional_number(value, "track_width"),
-                clearance: optional_number(value, "clearance"),
-                diff_pair_gap: optional_number(value, "diff_pair_gap"),
-                diff_pair_width: optional_number(value, "diff_pair_width"),
-                diff_pair_via_gap: optional_number(value, "diff_pair_via_gap"),
-                via_diameter: optional_number(value, "via_diameter"),
-                via_drill: optional_number(value, "via_drill"),
-                microvia_diameter: optional_number(value, "microvia_diameter"),
-                microvia_drill: optional_number(value, "microvia_drill"),
-                bus_width: optional_number(value, "bus_width"),
-                wire_width: optional_number(value, "wire_width"),
-                pcb_color: object_string(value, "pcb_color"),
-                schematic_color: object_string(value, "schematic_color"),
-                line_style: optional_integer(value, "line_style"),
-                priority: optional_integer(value, "priority"),
-                tuning_profile: object_string(value, "tuning_profile"),
-            };
-            for item in [
-                &result.name,
-                &result.description,
-                &result.pcb_color,
-                &result.schematic_color,
-                &result.tuning_profile,
-            ] {
-                budget.string(item)?;
-            }
-            Ok(result)
+        .map(|value| ProjectNetClass {
+            name: object_string(value, "name"),
+            description: object_string(value, "description"),
+            track_width: optional_number(value, "track_width"),
+            clearance: optional_number(value, "clearance"),
+            diff_pair_gap: optional_number(value, "diff_pair_gap"),
+            diff_pair_width: optional_number(value, "diff_pair_width"),
+            diff_pair_via_gap: optional_number(value, "diff_pair_via_gap"),
+            via_diameter: optional_number(value, "via_diameter"),
+            via_drill: optional_number(value, "via_drill"),
+            microvia_diameter: optional_number(value, "microvia_diameter"),
+            microvia_drill: optional_number(value, "microvia_drill"),
+            bus_width: optional_number(value, "bus_width"),
+            wire_width: optional_number(value, "wire_width"),
+            pcb_color: object_string(value, "pcb_color"),
+            schematic_color: object_string(value, "schematic_color"),
+            line_style: optional_integer(value, "line_style"),
+            priority: optional_integer(value, "priority"),
+            tuning_profile: object_string(value, "tuning_profile"),
         })
         .collect()
 }
@@ -656,91 +610,49 @@ fn validate_promoted(document: &ProjectDocument) -> Result<(), ProjectError> {
     Ok(())
 }
 
-fn net_assignments(
-    settings: Option<&Map<String, Value>>,
-    limits: ProjectLimits,
-    budget: &mut StringBudget,
-) -> Result<Vec<(String, Vec<String>)>, ProjectError> {
+fn net_assignments(settings: Option<&Map<String, Value>>) -> Vec<(String, Vec<String>)> {
     let Some(values) = settings
         .and_then(|value| value.get("netclass_assignments"))
         .and_then(Value::as_object)
     else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    check_count(
-        values.len(),
-        limits.max_netclass_assignments,
-        "netclass assignments",
-    )?;
-    let mut reference_count = 0usize;
-    let mut result = Vec::with_capacity(values.len());
-    for (name, classes) in values {
-        let classes = classes.as_array().map_or(&[][..], Vec::as_slice);
-        let mut typed = Vec::new();
-        for class in classes {
-            let class = project_string(class);
-            if class.is_empty() {
-                continue;
-            }
-            reference_count = reference_count
-                .checked_add(1)
-                .ok_or_else(|| limit_error("assignment reference count overflows"))?;
-            check_count(
-                reference_count,
-                limits.max_netclass_assignment_references,
-                "netclass assignment references",
-            )?;
-            budget.string(&class)?;
-            typed.push(class);
-        }
-        budget.string(name)?;
-        result.push((name.clone(), typed));
-    }
-    Ok(result)
-}
-
-fn net_patterns(
-    settings: Option<&Map<String, Value>>,
-    limits: ProjectLimits,
-    budget: &mut StringBudget,
-) -> Result<Vec<ProjectNetClassPattern>, ProjectError> {
-    let values = array_field(settings, "netclass_patterns");
-    let count = values.iter().filter(|value| value.is_object()).count();
-    check_count(count, limits.max_netclass_patterns, "netclass patterns")?;
     values
         .iter()
-        .filter_map(Value::as_object)
-        .map(|value| {
-            let pattern = object_string(value, "pattern");
-            let netclass_name = object_string(value, "netclass");
-            budget.pair(&pattern, &netclass_name)?;
-            Ok(ProjectNetClassPattern {
-                pattern,
-                netclass_name,
-            })
+        .map(|(name, classes)| {
+            let typed = classes
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(project_string)
+                .filter(|class| !class.is_empty())
+                .collect();
+            (name.clone(), typed)
         })
         .collect()
 }
 
-fn net_colors(
-    settings: Option<&Map<String, Value>>,
-    limits: ProjectLimits,
-    budget: &mut StringBudget,
-) -> Result<Vec<(String, String)>, ProjectError> {
+fn net_patterns(settings: Option<&Map<String, Value>>) -> Vec<ProjectNetClassPattern> {
+    array_field(settings, "netclass_patterns")
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|value| ProjectNetClassPattern {
+            pattern: object_string(value, "pattern"),
+            netclass_name: object_string(value, "netclass"),
+        })
+        .collect()
+}
+
+fn net_colors(settings: Option<&Map<String, Value>>) -> Vec<(String, String)> {
     let Some(values) = settings
         .and_then(|value| value.get("net_colors"))
         .and_then(Value::as_object)
     else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
-    check_count(values.len(), limits.max_net_colors, "net colors")?;
     values
         .iter()
-        .map(|(name, value)| {
-            let value = project_string(value);
-            budget.pair(name, &value)?;
-            Ok((name.clone(), value))
-        })
+        .map(|(name, value)| (name.clone(), project_string(value)))
         .collect()
 }
 
@@ -833,22 +745,16 @@ fn json_error(error: serde_json::Error) -> ProjectError {
     ProjectError::new(ProjectErrorKind::InvalidJson, error.to_string())
 }
 
-fn serialize_project(root: &Map<String, Value>, maximum: usize) -> Result<String, ProjectError> {
-    let mut writer = LimitedWriter::new(maximum);
+fn serialize_project(root: &Map<String, Value>) -> Result<String, ProjectError> {
+    let mut bytes = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(
-        &mut writer,
+        &mut bytes,
         serde_json::ser::PrettyFormatter::with_indent(b"  "),
     );
     root.serialize(&mut serializer)
-        .map_err(|error| writer_error(error, writer.exceeded))?;
-    writer.write_all(b"\n").map_err(|error| {
-        if writer.exceeded {
-            limit_error("project output exceeds max_output_bytes")
-        } else {
-            io_error(error)
-        }
-    })?;
-    String::from_utf8(writer.bytes).map_err(|_| {
+        .map_err(|error| ProjectError::new(ProjectErrorKind::InvalidJson, error.to_string()))?;
+    bytes.push(b'\n');
+    String::from_utf8(bytes).map_err(|_| {
         ProjectError::new(
             ProjectErrorKind::InvalidUtf8,
             "serialized project output is not UTF-8",
@@ -856,63 +762,14 @@ fn serialize_project(root: &Map<String, Value>, maximum: usize) -> Result<String
     })
 }
 
-struct LimitedWriter {
-    bytes: Vec<u8>,
-    maximum: usize,
-    exceeded: bool,
-}
-
-impl LimitedWriter {
-    fn new(maximum: usize) -> Self {
-        Self {
-            bytes: Vec::new(),
-            maximum,
-            exceeded: false,
-        }
-    }
-}
-
-impl Write for LimitedWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let Some(required) = self.bytes.len().checked_add(bytes.len()) else {
-            self.exceeded = true;
-            return Err(std::io::Error::other("project output size overflows"));
-        };
-        if required > self.maximum {
-            self.exceeded = true;
-            return Err(std::io::Error::other("project output exceeds limit"));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-struct StringBudget {
-    used: usize,
-    maximum: usize,
-}
-
-impl StringBudget {
-    const fn new(maximum: usize) -> Self {
-        Self { used: 0, maximum }
-    }
-
-    fn string(&mut self, value: &str) -> Result<(), ProjectError> {
-        self.used = self
-            .used
-            .checked_add(value.len())
-            .ok_or_else(|| limit_error("project typed string bytes overflow"))?;
-        check_count(self.used, self.maximum, "typed string bytes")
-    }
-
-    fn pair(&mut self, first: &str, second: &str) -> Result<(), ProjectError> {
-        self.string(first)?;
-        self.string(second)
-    }
+/// A top-level sheet file as `wxFileName` compares it once made absolute
+/// against the project directory: `/`-separated, without `./` segments.
+fn normalized_sheet_file(path: &str) -> String {
+    path.replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn path<'a>(root: &'a Map<String, Value>, parts: &[&str]) -> Option<&'a Value> {
@@ -960,31 +817,6 @@ fn valid_path_parts(dotted_path: &str) -> Result<Vec<&str>, ProjectError> {
         ));
     }
     Ok(parts)
-}
-
-fn check_mutation_string(value: &str, limits: ProjectLimits) -> Result<(), ProjectError> {
-    check_count(
-        value.len(),
-        limits.max_typed_string_bytes,
-        "mutation string bytes",
-    )
-}
-
-fn check_count(actual: usize, maximum: usize, label: &str) -> Result<(), ProjectError> {
-    if actual > maximum {
-        return Err(limit_error(format!(
-            "project {label} exceed configured limit"
-        )));
-    }
-    Ok(())
-}
-
-fn writer_error(error: serde_json::Error, exceeded: bool) -> ProjectError {
-    if exceeded {
-        limit_error("project output exceeds max_output_bytes")
-    } else {
-        ProjectError::new(ProjectErrorKind::InvalidJson, error.to_string())
-    }
 }
 
 fn limit_error(message: impl Into<String>) -> ProjectError {

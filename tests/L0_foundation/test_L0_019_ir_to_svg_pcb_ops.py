@@ -294,7 +294,7 @@ def test_render_op_flash_pad_circle(ctx: KiCadSvgRenderContext) -> None:
     assert 'r="2"' in svg
     # Pad is filled
     assert 'fill="#000000"' in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_ir_to_svg_filled_flash_pad_uses_stroke_none_bucket() -> None:
@@ -350,7 +350,7 @@ def test_render_op_flash_pad_rect_axis_aligned(
     for expected in ("8,9", "12,9", "12,11", "8,11"):
         assert expected in svg, f"missing corner {expected} in {svg!r}"
     assert 'fill="#000000"' in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_flash_pad_rect_rotated_90deg(
@@ -433,7 +433,7 @@ def test_render_op_flash_pad_roundrect_polygon(
     svg = render_op(op, ctx=ctx)
     assert svg.startswith("<polygon")
     assert 'fill="#000000"' in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_flash_pad_roundrect_zero_radius_falls_back_to_rect(
@@ -496,7 +496,7 @@ def test_render_op_flash_pad_trapez_axis_aligned(
     assert "12,9.5" in svg
     assert "12,10.5" in svg
     assert "8,11" in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_flash_pad_trapez_empty_corners_emits_nothing(
@@ -533,7 +533,7 @@ def test_render_op_flash_pad_custom_multiring(
     # Two polygon elements (one per ring)
     assert svg.count("<polygon") == 2
     assert 'fill="#000000"' in svg
-    assert svg.count('stroke-width="0"') == 2
+    assert svg.count('stroke="none"') == 2
 
 
 def test_render_op_flash_pad_custom_empty_polygons(
@@ -609,7 +609,7 @@ def test_render_op_flash_reg_polygon_hexagon(
     points_attr_end = svg.index('"', points_attr_start)
     pairs = svg[points_attr_start:points_attr_end].split(" ")
     assert len(pairs) == 6
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 # ---------------------------------------------------------------------------
@@ -882,8 +882,7 @@ def test_render_op_pad_drill_circle_white_on_copper() -> None:
     svg = render_op(op, ctx=layer_ctx("F.Cu"))
 
     assert 'fill="#FFFFFF"' in svg
-    assert 'stroke="#FFFFFF"' in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_pad_drill_circle_outline_on_non_copper_layer() -> None:

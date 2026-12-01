@@ -1,0 +1,45 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "missing_text",
+  "case": "overlapping_symbols",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "overlapping_symbols.kicad_pro",
+  "purpose": "Symbols that overlap another, whose fields and pins a KiCad 10.0.8 schematic plot draws twice, over themselves (SCH_SCREEN::Plot overplots them): two overlapping parts, a part with a ground symbol on its pin, and a part and a ground symbol that overlap nothing, each with visible fields, pin names and pin numbers.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/overlapping_symbols.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/overlapping_symbols.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg overlapping_symbols.kicad_sch",
+        "sha256": "6ed2e3809e67c5b3bf1872b09335eae7f25e4206b35b50359dc4730ad0a12694"
+      },
+      {
+        "path": "reference_output/svg_bare/overlapping_symbols.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare overlapping_symbols.kicad_sch",
+        "sha256": "a9c27e566b08708fdde8cd5a5180b792473beb37a5453496fb1ea7e959b4c9cc"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-19"
+  },
+  "files": [
+    {
+      "path": "input/overlapping_symbols.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/overlapping_symbols.kicad_pro",
+      "sha256": "13e4c05b407a2f9534ca11925aefc95978ae91d7ed216584489c2ff5a72935e0"
+    },
+    {
+      "path": "input/overlapping_symbols.kicad_sch",
+      "sha256": "655ba00227c884a887a1d113b0ced101a598996bdda0a81142f78eae090304a1"
+    }
+  ]
+}

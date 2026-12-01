@@ -1,7 +1,7 @@
-use kicad_monkey_contracts::generated::shaping_record::ShapingInput;
+use cad_text_realization::ShapingInput;
 use kicad_monkey_core::{
-    TextBlockLayoutLimits, TextBlockLayoutRequest, TextHorizontalAlignment, TextRenderCacheLimits,
-    TextVerticalAlignment, generate_text_render_cache_block_hinted_a0, write_text_render_cache_a0,
+    TextBlockLayoutRequest, TextHorizontalAlignment, TextVerticalAlignment,
+    generate_text_render_cache_block_hinted_a0, write_text_render_cache_a0,
 };
 use serde::Deserialize;
 use std::{env, fs, process::ExitCode};
@@ -91,10 +91,7 @@ fn run() -> Result<Vec<u8>, String> {
             fake_bold: request.fake_bold,
             fake_italic: request.fake_italic,
         },
-        TextBlockLayoutLimits::default(),
-        TextRenderCacheLimits::default(),
     )
     .map_err(|error| format!("generate cache: {error}"))?;
-    write_text_render_cache_a0(&cache, TextRenderCacheLimits::default())
-        .map_err(|error| format!("write cache: {error}"))
+    write_text_render_cache_a0(&cache).map_err(|error| format!("write cache: {error}"))
 }

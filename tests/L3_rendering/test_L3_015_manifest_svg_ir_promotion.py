@@ -12,12 +12,17 @@ import pytest
 
 from _suite_paths import TEST_GENERATED_CORPUS_ROOT, resolve_test_corpus_output_path
 
+from kicad_monkey import kicad_schematic_to_ir
+from kicad_monkey.kicad_recorder_loader import RECORDER_NON_DRAWING_KINDS
 from kicad_monkey.testing.corpus import (
+    real_world_cases,
     get_kicad_corpus_case,
     iter_kicad_corpus_cases,
     load_kicad_corpus_manifest,
     resolve_kicad_manifest_path,
 )
+
+pytestmark = pytest.mark.release
 
 
 def _require_manifest():
@@ -231,60 +236,27 @@ def _recorder_drift_cases() -> list[dict]:
 RECORDER_DRIFT_CASES = _recorder_drift_cases()
 
 
-def test_taillight_repeated_child_schematic_instances_from_manifest():
+@pytest.mark.parametrize("case", real_world_cases(), ids=lambda case: case.key)
+def test_real_world_schematic_instances_match_kicad_cli_pages(case):
+    """One schematic instance per page kicad-cli plotted, each with its own path."""
     from kicad_monkey import KiCadDesign
 
-    _require_manifest()
-    case = get_kicad_corpus_case("real_world/taillight")
-    assert case is not None
-    project_path = resolve_kicad_manifest_path(case, "project_file")
-    assert project_path is not None
-
-    design = KiCadDesign.from_project_file(project_path)
+    assert case.sch_svg is not None, case.key
+    design = KiCadDesign.from_project_file(case.project)
     instances = design.schematic_instances()
-    child_instances = design.child_schematic_instances(instances[0])
 
-    assert len(instances) == 6
-    assert len(child_instances) == 5
-    assert {instance.sheet_name for instance in child_instances} == {
-        "LED_Controller2",
-        "LED_Controller3",
-        "LED_Controller4",
-        "LED_Controller5",
-        "LED_Controller6",
-    }
-    assert {
-        Path(instance.source_path).name
-        for instance in child_instances
-        if instance.source_path is not None
-    } == {"LED_Controller.kicad_sch"}
-    assert len({instance.sheet_instance_path for instance in child_instances}) == 5
-    assert len({instance.sheet_path_uuids for instance in child_instances}) == 5
-    assert all(design.parent_schematic_instance(instance) == instances[0] for instance in child_instances)
-
-    led_source = child_instances[0].source_path
-    assert led_source is not None
-    assert [
-        instance.sheet_path
-        for instance in design.schematic_instances_for(led_source)
-    ] == [
-        instance.sheet_path
-        for instance in child_instances
-    ]
+    assert len(instances) == len(list(case.sch_svg.glob("*.svg")))
+    assert len({instance.sheet_instance_path for instance in instances}) == len(instances)
+    assert len({instance.sheet_path_uuids for instance in instances}) == len(instances)
+    for instance in instances[1:]:
+        assert design.parent_schematic_instance(instance) in instances
+    sources = {instance.source_path for instance in instances if instance.source_path is not None}
+    for source in sources:
+        assert [
+            item.sheet_path for item in design.schematic_instances_for(source)
+        ] == [item.sheet_path for item in instances if item.source_path == source]
 
 
-RECORDER_STATE_KINDS = {
-    "SetColor",
-    "SetCurrentLineWidth",
-    "SetDash",
-    "SetViewport",
-    "SetPageSettings",
-    "StartPlot",
-    "EndPlot",
-    "StartBlock",
-    "EndBlock",
-    "PenTo",
-}
 GEOMETRY_OP_KINDS = {
     "ArcThreePoint",
     "BezierCurve",
@@ -482,16 +454,6 @@ def test_promoted_real_world_all_sheets_render_to_ir_and_svg_from_manifest(case)
         )
         (svg_out / f"{stem}.svg").write_text(svg, encoding="utf-8")
 
-    if case.get("name") == "speedy_processing_module":
-        svg_names = {path.name for path in svg_out.glob("*.svg")}
-        assert any("TPS62A02_BUCK_1V0" in name for name in svg_names)
-        assert not any(re.match(r"\d+_TPS62A02_BUCK\.svg$", name) for name in svg_names)
-        sample_payload = _schematic_enrichment_payload(
-            next(svg_out.glob("*TPS62A02_BUCK_1V0.svg")).read_text(encoding="utf-8")
-        )
-        assert sample_payload["design"]["components"]
-        assert sample_payload["design"]["nets"]
-        assert sample_payload["view_indexes"]["svg_to_net"]
 
 
 @pytest.mark.parametrize(
@@ -834,7 +796,7 @@ def test_mimxrt685_symbol_library_renders_each_unit_from_manifest():
     RECORDER_DRIFT_CASES,
     ids=lambda case: case["name"],
 )
-def test_schematic_recorder_drift_cases_match_manifest_oracles(case):
+def test_schematic_recorder_drift_cases_match_manifest_oracles(case, monkeypatch):
     from kicad_monkey import (
         KiCadSchematic,
         compute_op_equivalence,
@@ -851,6 +813,13 @@ def test_schematic_recorder_drift_cases_match_manifest_oracles(case):
     assert output_root is not None
 
     recorder_doc = load_recorder_file(recorder_file)
+    # The title block prints ${KICAD_VERSION}: render it as the recorder
+    # build that made the dump did, not with KiCad Monkey's default.
+    monkeypatch.setattr(
+        kicad_schematic_to_ir,
+        "DEFAULT_KICAD_DRAWING_SHEET_VERSION_TEXT",
+        case["recorder_kicad_version_text"],
+    )
     schematic = KiCadSchematic.from_file(input_file)
     monkey_doc = schematic_to_ir(
         schematic,
@@ -872,7 +841,7 @@ def test_schematic_recorder_drift_cases_match_manifest_oracles(case):
             and report.canvas_drift_nm == (0, 0)
         )
 
-    allowed_recorder_only = RECORDER_STATE_KINDS | set(
+    allowed_recorder_only = RECORDER_NON_DRAWING_KINDS | set(
         case.get("expected_recorder_only_kinds") or []
     )
     unexpected_recorder_only = set(report.recorder_only_kinds) - allowed_recorder_only

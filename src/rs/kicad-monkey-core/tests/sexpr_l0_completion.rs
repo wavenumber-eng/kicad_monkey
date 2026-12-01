@@ -1,8 +1,7 @@
 use kicad_monkey_core::{
-    Error, ErrorKind, ErrorPhase, FormatOptions, ProjectionLimits, Selector, Sexp, StructuralIndex,
-    find_path, format, parse_form, read_form_bytes, remove_all_elements, remove_element,
-    replace_element, scan_form_spans, scan_form_spans_with_limits, scan_reader_form_spans,
-    set_value, transform_descendants, walk,
+    Error, ErrorKind, ErrorPhase, FormatOptions, Selector, Sexp, StructuralIndex, find_path,
+    format, parse_form, read_form_bytes, remove_all_elements, remove_element, replace_element,
+    scan_form_spans, scan_reader_form_spans, set_value, transform_descendants, walk,
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -97,12 +96,8 @@ fn structural_scanners_preserve_legacy_teardrop_dialect_boundaries() {
         ..Selector::default()
     };
     let memory = scan_form_spans(source, &selector).expect("memory scanner");
-    let streaming = scan_reader_form_spans(
-        Cursor::new(source.as_bytes()),
-        &selector,
-        ProjectionLimits::default(),
-    )
-    .expect("streaming scanner");
+    let streaming = scan_reader_form_spans(Cursor::new(source.as_bytes()), &selector)
+        .expect("streaming scanner");
     assert_eq!(streaming, memory);
 
     let pad = memory
@@ -133,12 +128,8 @@ fn structural_scanners_preserve_legacy_teardrop_dialect_boundaries() {
 
     let curve_points = source.replace("filter_ratio 0.9", "curve_points 4");
     let memory = scan_form_spans(&curve_points, &selector).expect("curve-points memory scanner");
-    let streaming = scan_reader_form_spans(
-        Cursor::new(curve_points.as_bytes()),
-        &selector,
-        ProjectionLimits::default(),
-    )
-    .expect("curve-points streaming scanner");
+    let streaming = scan_reader_form_spans(Cursor::new(curve_points.as_bytes()), &selector)
+        .expect("curve-points streaming scanner");
     assert_eq!(streaming, memory);
     assert!(
         memory
@@ -352,7 +343,7 @@ fn native_stream_scan_matches_memory_scan_across_every_small_chunk_size() {
             offset: 0,
             chunk_size,
         };
-        let actual = scan_reader_form_spans(reader, &selector, ProjectionLimits::default())
+        let actual = scan_reader_form_spans(reader, &selector)
             .unwrap_or_else(|error| panic!("chunk {chunk_size} failed: {error}"));
         assert_eq!(actual, expected, "chunk size {chunk_size}");
     }
@@ -411,17 +402,14 @@ impl ProjectionVectorSelector {
 #[test]
 fn memory_and_stream_projection_match_language_neutral_span_vectors() {
     let vectors: ProjectionVectors = serde_json::from_str(include_str!(
-        "../../../../tests/parity/sexpr_projection_vectors.a0.json"
+        "../../../../tests/L0_foundation/vectors/sexpr_projection_vectors.a0.json"
     ))
     .expect("projection vectors should decode");
     assert_eq!(vectors.schema, "kicad_monkey.sexpr_projection_vectors.a0");
     let memory = scan_form_spans(&vectors.source, &Selector::default()).expect("memory scan");
-    let streaming = scan_reader_form_spans(
-        Cursor::new(vectors.source.as_bytes()),
-        &Selector::default(),
-        ProjectionLimits::default(),
-    )
-    .expect("stream scan");
+    let streaming =
+        scan_reader_form_spans(Cursor::new(vectors.source.as_bytes()), &Selector::default())
+            .expect("stream scan");
     assert_eq!(streaming, memory);
     assert_eq!(memory.len(), vectors.spans.len());
 
@@ -442,7 +430,7 @@ fn memory_and_stream_projection_match_language_neutral_span_vectors() {
 #[test]
 fn memory_and_stream_projection_match_across_selector_combinations() {
     let vectors: ProjectionVectors = serde_json::from_str(include_str!(
-        "../../../../tests/parity/sexpr_projection_vectors.a0.json"
+        "../../../../tests/L0_foundation/vectors/sexpr_projection_vectors.a0.json"
     ))
     .expect("projection vectors should decode");
     let all = scan_form_spans(&vectors.source, &Selector::default()).expect("all spans");
@@ -455,12 +443,8 @@ fn memory_and_stream_projection_match_across_selector_combinations() {
             .map(|index| &all[*index])
             .collect::<Vec<_>>();
         let memory = scan_form_spans(&vectors.source, &selector).expect("memory scan");
-        let streaming = scan_reader_form_spans(
-            Cursor::new(vectors.source.as_bytes()),
-            &selector,
-            ProjectionLimits::default(),
-        )
-        .expect("stream scan");
+        let streaming = scan_reader_form_spans(Cursor::new(vectors.source.as_bytes()), &selector)
+            .expect("stream scan");
         assert_eq!(
             memory.iter().collect::<Vec<_>>(),
             expected,
@@ -488,12 +472,8 @@ fn memory_and_stream_projection_match_across_selector_combinations() {
     };
     assert_eq!(
         scan_form_spans(malformed, &selector).expect_err("memory must still validate lexing"),
-        scan_reader_form_spans(
-            Cursor::new(malformed.as_bytes()),
-            &selector,
-            ProjectionLimits::default(),
-        )
-        .expect_err("stream must still validate lexing")
+        scan_reader_form_spans(Cursor::new(malformed.as_bytes()), &selector,)
+            .expect_err("stream must still validate lexing")
     );
 }
 
@@ -506,12 +486,8 @@ fn native_stream_scan_preserves_tokens_split_at_internal_buffer_boundary() {
     ];
     for source in boundary_sources {
         let expected = scan_form_spans(&source, &Selector::default()).expect("memory scan");
-        let actual = scan_reader_form_spans(
-            Cursor::new(source.as_bytes()),
-            &Selector::default(),
-            ProjectionLimits::default(),
-        )
-        .expect("stream scan");
+        let actual = scan_reader_form_spans(Cursor::new(source.as_bytes()), &Selector::default())
+            .expect("stream scan");
         assert_eq!(actual, expected);
     }
 }
@@ -522,14 +498,10 @@ fn native_stream_index_supports_seeked_partial_form_reads() {
         heads: Some(BTreeSet::from(["model".to_owned()])),
         ..Selector::default()
     };
-    let [span] = scan_reader_form_spans(
-        Cursor::new(PCB.as_bytes()),
-        &selector,
-        ProjectionLimits::default(),
-    )
-    .expect("stream should scan")
-    .try_into()
-    .expect("one model span");
+    let [span] = scan_reader_form_spans(Cursor::new(PCB.as_bytes()), &selector)
+        .expect("stream should scan")
+        .try_into()
+        .expect("one model span");
     let mut source = Cursor::new(PCB.as_bytes());
     let selected = read_form_bytes(&mut source, &span, 1024).expect("partial read should pass");
 
@@ -564,140 +536,57 @@ fn partial_read_rejects_an_inverted_public_span() {
 }
 
 #[test]
-fn projection_limits_and_stream_utf8_validation_fail_closed() {
-    let limits = ProjectionLimits {
-        max_source_bytes: 64,
-        max_depth: 0,
-        max_selected_forms: 1,
-        max_head_bytes: 4,
-    };
-    assert_eq!(
-        scan_form_spans_with_limits("(root (child 1))", &Selector::default(), limits)
-            .expect_err("depth must be limited")
-            .kind,
-        ErrorKind::ResourceLimit
-    );
-
+fn stream_projection_validates_utf8() {
     let invalid = scan_reader_form_spans(
         Cursor::new(b"(root \xf0\x28\x8c\x28)"),
         &Selector::default(),
-        ProjectionLimits::default(),
     )
     .expect_err("invalid UTF-8 must fail");
     assert_eq!(invalid.kind, ErrorKind::InvalidUtf8);
     assert_eq!(invalid.position.expect("position").offset, 7);
 }
 
-fn scan_both_with_limits(
+fn scan_both(
     source: &str,
-    limits: ProjectionLimits,
 ) -> (
     Result<Vec<kicad_monkey_core::FormSpan>, Error>,
     Result<Vec<kicad_monkey_core::FormSpan>, Error>,
 ) {
     (
-        scan_form_spans_with_limits(source, &Selector::default(), limits),
-        scan_reader_form_spans(Cursor::new(source.as_bytes()), &Selector::default(), limits),
+        scan_form_spans(source, &Selector::default()),
+        scan_reader_form_spans(Cursor::new(source.as_bytes()), &Selector::default()),
     )
 }
 
+/// The projection keeps an explicit stack, so nesting has no ceiling; the
+/// memory and stream scanners agree on a deep source.
 #[test]
-fn memory_and_stream_projection_enforce_exact_source_boundary() {
-    let defaults = ProjectionLimits::default();
-    let source = "(root (child 1))";
-    for max_source_bytes in [source.len(), source.len() - 1] {
-        let limits = ProjectionLimits {
-            max_source_bytes,
-            ..defaults
-        };
-        let (memory, stream) = scan_both_with_limits(source, limits);
-        if max_source_bytes == source.len() {
-            assert_eq!(
-                memory.expect("exact source limit"),
-                stream.expect("exact source limit")
-            );
-        } else {
-            assert_eq!(
-                memory.expect_err("source limit").kind,
-                ErrorKind::ResourceLimit
-            );
-            assert_eq!(
-                stream.expect_err("source limit").kind,
-                ErrorKind::ResourceLimit
-            );
-        }
+fn memory_and_stream_projection_agree_without_a_depth_ceiling() {
+    let mut source = String::from("(root ");
+    // Above the former 512-level ceiling. Every form is selected here, so
+    // each span carries its ancestor path; the schematic readers select only
+    // the top levels.
+    for _ in 0..2_000 {
+        source.push_str("(n ");
     }
+    source.push('1');
+    for _ in 0..2_000 {
+        source.push(')');
+    }
+    source.push(')');
+    let (memory, stream) = scan_both(&source);
+    assert_eq!(memory.expect("memory scan"), stream.expect("stream scan"));
 }
 
+/// Form heads have no length ceiling (it was 1 MiB).
 #[test]
-fn memory_and_stream_projection_enforce_exact_depth_boundary() {
-    let defaults = ProjectionLimits::default();
-    let source = "(root (child 1))";
-    for max_depth in [1, 0] {
-        let limits = ProjectionLimits {
-            max_depth,
-            ..defaults
-        };
-        let (memory, stream) = scan_both_with_limits(source, limits);
-        if max_depth == 1 {
-            assert_eq!(
-                memory.expect("exact depth limit"),
-                stream.expect("exact depth limit")
-            );
-        } else {
-            assert_eq!(
-                memory.expect_err("depth limit"),
-                stream.expect_err("depth limit")
-            );
-        }
-    }
-}
-
-#[test]
-fn memory_and_stream_projection_enforce_exact_selection_boundary() {
-    let defaults = ProjectionLimits::default();
-    let source = "(root (child 1))";
-    for max_selected_forms in [2, 1] {
-        let limits = ProjectionLimits {
-            max_selected_forms,
-            ..defaults
-        };
-        let (memory, stream) = scan_both_with_limits(source, limits);
-        if max_selected_forms == 2 {
-            assert_eq!(
-                memory.expect("exact selection limit"),
-                stream.expect("exact selection limit")
-            );
-        } else {
-            assert_eq!(
-                memory.expect_err("selection limit"),
-                stream.expect_err("selection limit")
-            );
-        }
-    }
-}
-
-#[test]
-fn memory_and_stream_projection_enforce_exact_raw_head_boundaries() {
-    let defaults = ProjectionLimits::default();
-    for (source, raw_head_bytes) in [("(root)", 4), (r#"("a\x42")"#, 7), ("(\"µ\")", 4)] {
-        for max_head_bytes in [raw_head_bytes, raw_head_bytes - 1] {
-            let limits = ProjectionLimits {
-                max_head_bytes,
-                ..defaults
-            };
-            let (memory, stream) = scan_both_with_limits(source, limits);
-            if max_head_bytes == raw_head_bytes {
-                assert_eq!(
-                    memory.expect("exact head limit"),
-                    stream.expect("exact head limit")
-                );
-            } else {
-                assert_eq!(
-                    memory.expect_err("head limit"),
-                    stream.expect_err("head limit")
-                );
-            }
-        }
-    }
+fn memory_and_stream_projection_agree_on_long_heads() {
+    let source = format!("({} (child 1))", "h".repeat(2 * 1024 * 1024));
+    let (memory, stream) = scan_both(&source);
+    let memory = memory.expect("memory scan");
+    assert_eq!(
+        memory[0].head.as_deref().map(str::len),
+        Some(2 * 1024 * 1024)
+    );
+    assert_eq!(memory, stream.expect("stream scan"));
 }

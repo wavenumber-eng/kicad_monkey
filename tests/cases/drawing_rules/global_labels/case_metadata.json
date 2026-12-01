@@ -1,0 +1,46 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "drawing_rules",
+  "case": "global_labels",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "global_labels.kicad_pro",
+  "purpose": "KiCad 10.0.8 plots a global label's text past its flag and its outline round the shown text: one global label of each flag shape, at each spin, one turned 180 degrees and justified right, one of a larger size, one with an overbar, and one global and one local label whose stored names hold the {slash} escape KiCad shows as /.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "Each global label's Intersheetrefs field is hidden.",
+    "input/global_labels.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object, as in drawing_rules/no_connect_pins."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/global_labels.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg global_labels.kicad_sch",
+        "sha256": "fc3b36c7f78c8f461138eaa0e9ac54650a597a29c9318096673b22c89545d5e3"
+      },
+      {
+        "path": "reference_output/svg_bare/global_labels.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare global_labels.kicad_sch",
+        "sha256": "164b5ca26321bdf50d26b85e24ac65078ee32e3d6733c4e116da6fa1aae41fd1"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-20"
+  },
+  "files": [
+    {
+      "path": "input/global_labels.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/global_labels.kicad_pro",
+      "sha256": "6b4ddab7407f47159745c1c7eae96f1a12c0f8023124e763474524343c4ba868"
+    },
+    {
+      "path": "input/global_labels.kicad_sch",
+      "sha256": "f8dae7194cdbbb01fa7f3f65f8c349e61209555576977589501ff54feaddc4fb"
+    }
+  ]
+}

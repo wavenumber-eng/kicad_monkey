@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Protocol, cast
 
-from kicad_monkey import KiCadPcb
+from kicad_monkey import KiCadFootprint, KiCadPcb
 
 from kicad_cruncher.config_json import load_json_config, render_commented_jsonc
 
@@ -17,8 +20,8 @@ PCB_CLEAN_CONFIG_SCHEMA = "kicad_cruncher.pcb.clean.config.a0"
 PCB_CLEAN_PLAN_SCHEMA = "kicad_cruncher.pcb.clean.plan.a0"
 PCB_CLEAN_MUTATION_REQUEST_SCHEMA = "kicad_cruncher.pcb.clean.mutation_request.a0"
 
-_DEFAULT_INCLUDE_LAYERS = ("*.User", "User.*", "*.Fab", "*.CrtYd")
-_DEFAULT_EXCLUDE_LAYERS = ("F.Cu", "B.Cu", "Edge.Cuts")
+_DEFAULT_INCLUDE_LAYERS = ("*.User", "User.*", "*.Fab")
+_DEFAULT_EXCLUDE_LAYERS = ("F.Cu", "B.Cu", "In*.Cu", "Edge.Cuts")
 _BOARD_GRAPHIC_COLLECTIONS = (
     ("gr_texts", "gr_text"),
     ("gr_lines", "gr_line"),
@@ -43,8 +46,8 @@ _PCB_CLEAN_CONFIG_HEADER = (
     "KiCad Cruncher PCB Clean config.",
     "",
     "This file is JSONC. Comments and trailing commas are accepted.",
-    "Apply removes configured documentation-layer graphics and hides visible Value fields.",
-    "Copper, pads, models, routing, and Edge.Cuts stay protected.",
+    "Apply removes configured documentation-layer graphics and hides visible Reference/Value fields.",
+    "Copper, pads, models, routing, courtyards, and Edge.Cuts stay protected by default.",
     "Protection is enforced through layer exclusion and object selection.",
     "Daemon/plugin usage shares this planner but returns a KiCad IPC mutation request.",
     "Daemon/plugin usage does not edit a board file behind the editor.",
@@ -62,7 +65,12 @@ _PCB_CLEAN_CONFIG_COMMENTS = {
         "targets",
         "board_graphics",
     ): "Remove matching board-level documentation graphics; disabled by default.",
-    ("targets", "value_fields"): "Hide visible footprint Value fields on selected layers.",
+    ("targets", "reference_fields"): (
+        "Hide visible footprint Reference fields on selected layers without deleting them."
+    ),
+    ("targets", "value_fields"): (
+        "Hide visible footprint Value fields on selected layers without deleting them."
+    ),
     ("safety",): "Safety gates that prevent cleanup from touching electrical or required objects.",
     ("safety", "protect_pads"): "Never remove pads.",
     ("safety", "protect_models"): "Never remove 3D models.",
@@ -117,7 +125,18 @@ class _MutationReport:
     footprint_graphics_removed: _SelectionTally = field(default_factory=_SelectionTally)
     board_graphics_removed: _SelectionTally = field(default_factory=_SelectionTally)
     generated_items_removed: _SelectionTally = field(default_factory=_SelectionTally)
+    reference_fields_hidden: _SelectionTally = field(default_factory=_SelectionTally)
     value_fields_hidden: _SelectionTally = field(default_factory=_SelectionTally)
+
+    def total_mutations(self) -> int:
+        return (
+            self.layer_user_names_reset
+            + self.footprint_graphics_removed.total
+            + self.board_graphics_removed.total
+            + self.generated_items_removed.total
+            + self.reference_fields_hidden.total
+            + self.value_fields_hidden.total
+        )
 
     def to_json(self, saved_board: Path) -> dict[str, object]:
         return {
@@ -126,6 +145,7 @@ class _MutationReport:
             "footprint_graphics_removed": self.footprint_graphics_removed.to_json(),
             "board_graphics_removed": self.board_graphics_removed.to_json(),
             "generated_items_removed": self.generated_items_removed.to_json(),
+            "reference_fields_hidden": self.reference_fields_hidden.to_json(),
             "value_fields_hidden": self.value_fields_hidden.to_json(),
         }
 
@@ -139,6 +159,7 @@ def default_pcb_clean_config() -> dict[str, object]:
             "generated_graphics": True,
             "footprint_graphics": True,
             "board_graphics": False,
+            "reference_fields": True,
             "value_fields": True,
         },
         "safety": {
@@ -158,6 +179,34 @@ def default_pcb_clean_config() -> dict[str, object]:
     }
 
 
+def build_pcb_clean_config(
+    *,
+    include_layers: list[str] | tuple[str, ...] = _DEFAULT_INCLUDE_LAYERS,
+    exclude_layers: list[str] | tuple[str, ...] = _DEFAULT_EXCLUDE_LAYERS,
+    user_layers: bool = True,
+    footprint_graphics: bool = True,
+    board_graphics: bool = True,
+    generated_graphics: bool = True,
+    reference_fields: bool = True,
+    value_fields: bool = True,
+) -> dict[str, object]:
+    """Build a standard ``kicad_cruncher.pcb.clean.config.a0`` dictionary for shared callers."""
+    cfg = default_pcb_clean_config()
+    cfg["targets"] = {
+        "user_layers": bool(user_layers),
+        "generated_graphics": bool(generated_graphics),
+        "footprint_graphics": bool(footprint_graphics),
+        "board_graphics": bool(board_graphics),
+        "reference_fields": bool(reference_fields),
+        "value_fields": bool(value_fields),
+    }
+    cfg["layers"] = {
+        "include": [str(pat) for pat in include_layers if str(pat).strip()],
+        "exclude": [str(pat) for pat in exclude_layers if str(pat).strip()],
+    }
+    return cfg
+
+
 def write_default_pcb_clean_config(path: Path) -> None:
     """Write the default PCB cleanup JSONC config."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,19 +222,248 @@ def load_pcb_clean_config(path: Path) -> dict[str, object]:
     return config
 
 
+def discover_footprint_files(
+    target: Path,
+    *,
+    name_filter: str | None = None,
+) -> list[Path]:
+    """Return sorted ``.kicad_mod`` files for a ``.kicad_mod``, ``.pretty`` folder, or library root."""
+    resolved = target.resolve()
+    files: list[Path] = []
+    if resolved.is_file():
+        if resolved.suffix.lower() == ".kicad_mod":
+            files = [resolved]
+    elif resolved.is_dir():
+        if resolved.suffix.lower() == ".pretty":
+            files = sorted(p for p in resolved.iterdir() if p.is_file() and p.suffix.lower() == ".kicad_mod")
+        else:
+            direct = sorted(
+                p for p in resolved.iterdir() if p.is_file() and p.suffix.lower() == ".kicad_mod"
+            )
+            pretty_dirs = sorted(
+                d for d in resolved.iterdir() if d.is_dir() and d.suffix.lower() == ".pretty"
+            )
+            nested: list[Path] = []
+            for pdir in pretty_dirs:
+                nested.extend(
+                    sorted(p for p in pdir.iterdir() if p.is_file() and p.suffix.lower() == ".kicad_mod")
+                )
+            files = [*direct, *nested]
+    if name_filter:
+        pat = name_filter.strip()
+        if pat:
+            files = [
+                p
+                for p in files
+                if fnmatchcase(p.stem, pat) or fnmatchcase(p.name, pat)
+            ]
+    return files
+
+
+def _atomic_save_footprint_text(fp_path: Path, text: str) -> None:
+    """Atomically write ``text`` to ``fp_path`` via temp file + fsync + os.replace."""
+    existing_mode: int | None = None
+    if fp_path.is_file():
+        try:
+            existing_mode = fp_path.stat().st_mode & 0o777
+        except OSError:
+            existing_mode = None
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{fp_path.stem}-clean-",
+        suffix=".tmp",
+        dir=str(fp_path.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if existing_mode is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, fp_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def is_footprint_library_target(path: Path) -> bool:
+    """True when ``path`` is a ``.kicad_mod`` file, ``.pretty`` folder, or footprint-only library root.
+
+    Directories containing ``.kicad_pro`` or ``.kicad_pcb`` files remain board/project
+    targets so explicit project directories never hijack project-local ``.pretty`` folders.
+    """
+    if path.is_file():
+        return path.suffix.lower() == ".kicad_mod"
+    if path.is_dir():
+        if path.suffix.lower() == ".pretty":
+            return True
+        if any(path.glob("*.kicad_pro")) or any(path.glob("*.kicad_pcb")):
+            return False
+        return bool(discover_footprint_files(path))
+    return False
+
+
+def apply_pcb_clean_to_footprint(
+    footprint: object,
+    config: dict[str, object],
+) -> _MutationReport:
+    """Apply configured doc-layer cleanup directly onto one ``KiCadFootprint`` or ``Footprint``."""
+    report = _MutationReport()
+    targets = _section(config, "targets")
+    if _bool_value(targets, "footprint_graphics", True):
+        _apply_single_footprint_graphic_removals(footprint, config, report.footprint_graphics_removed)
+    if _bool_value(targets, "reference_fields", True):
+        _apply_single_footprint_named_field_hides(
+            footprint, config, report.reference_fields_hidden, field_name="Reference"
+        )
+    if _bool_value(targets, "value_fields", True):
+        _apply_single_footprint_named_field_hides(
+            footprint, config, report.value_fields_hidden, field_name="Value"
+        )
+    return report
+
+
+def _plan_single_footprint(footprint: object, config: dict[str, object]) -> dict[str, object]:
+    targets = _section(config, "targets")
+    gfx = _SelectionTally()
+    if _bool_value(targets, "footprint_graphics", True):
+        for collection_name, item_type in _FOOTPRINT_GRAPHIC_COLLECTIONS:
+            for item in getattr(footprint, collection_name, ()) or ():
+                if _is_mandatory_field_text(item, item_type):
+                    continue
+                _count_layer_item(gfx, item=item, item_type=item_type, config=config)
+    ref_tally = _SelectionTally()
+    if _bool_value(targets, "reference_fields", True):
+        for item in getattr(footprint, "properties", ()) or ():
+            _count_named_field(ref_tally, item=item, item_type="property", field_name="Reference", config=config)
+        for item in getattr(footprint, "fp_texts", ()) or ():
+            _count_named_field(ref_tally, item=item, item_type="fp_text", field_name="Reference", config=config)
+    val_tally = _SelectionTally()
+    if _bool_value(targets, "value_fields", True):
+        for item in getattr(footprint, "properties", ()) or ():
+            _count_named_field(val_tally, item=item, item_type="property", field_name="Value", config=config)
+        for item in getattr(footprint, "fp_texts", ()) or ():
+            _count_named_field(val_tally, item=item, item_type="fp_text", field_name="Value", config=config)
+    return {
+        "footprint_graphics": gfx.to_json(),
+        "reference_fields": ref_tally.to_json(),
+        "value_fields": val_tally.to_json(),
+        "total_candidates": gfx.total + ref_tally.total + val_tally.total,
+    }
+
+
+def _plan_footprint_library_cleanup(target: Path, config: dict[str, object]) -> dict[str, object]:
+    files = discover_footprint_files(target)
+    if not files:
+        return {
+            "status": "not_loaded",
+            "reason": "no .kicad_mod footprint files found",
+            "input": str(target),
+        }
+    entries: list[dict[str, object]] = []
+    total_candidates = 0
+    failed = 0
+    for fp_path in files:
+        try:
+            fp = KiCadFootprint.from_file(fp_path)
+            fp_report = _plan_single_footprint(fp, config)
+            total_candidates += int(fp_report["total_candidates"])
+            entries.append({"file": str(fp_path), "name": fp.name, "error": None, **fp_report})
+        except Exception as exc:
+            failed += 1
+            entries.append(
+                {
+                    "file": str(fp_path),
+                    "name": fp_path.stem,
+                    "error": str(exc),
+                    "total_candidates": 0,
+                }
+            )
+    return {
+        "status": "loaded" if failed < len(files) else "not_loaded",
+        "scope": "footprint_library",
+        "input": str(target),
+        "footprint_count": len(files),
+        "failed": failed,
+        "total_candidates": total_candidates,
+        "footprints": entries,
+    }
+
+
+def _apply_footprint_library_cleanup(target: Path, config: dict[str, object]) -> dict[str, object]:
+    files = discover_footprint_files(target)
+    if not files:
+        return {
+            "status": "not_loaded",
+            "reason": "no .kicad_mod footprint files found",
+            "input": str(target),
+        }
+    entries: list[dict[str, object]] = []
+    total_mutations = 0
+    files_modified = 0
+    failed = 0
+    for fp_path in files:
+        try:
+            fp = KiCadFootprint.from_file(fp_path)
+            report = apply_pcb_clean_to_footprint(fp, config)
+            count = report.total_mutations()
+            if count > 0:
+                _atomic_save_footprint_text(fp_path, fp.to_string())
+                files_modified += 1
+            total_mutations += count
+            entries.append(
+                {
+                    "file": str(fp_path),
+                    "name": fp.name,
+                    "modified": count > 0,
+                    "total_mutations": count,
+                    "footprint_graphics_removed": report.footprint_graphics_removed.to_json(),
+                    "reference_fields_hidden": report.reference_fields_hidden.to_json(),
+                    "value_fields_hidden": report.value_fields_hidden.to_json(),
+                    "error": None,
+                }
+            )
+        except Exception as exc:
+            failed += 1
+            entries.append(
+                {
+                    "file": str(fp_path),
+                    "name": fp_path.stem,
+                    "modified": False,
+                    "total_mutations": 0,
+                    "error": str(exc),
+                }
+            )
+    return {
+        "status": "applied" if failed == 0 else "partial_failure",
+        "scope": "footprint_library",
+        "input": str(target),
+        "footprint_count": len(files),
+        "files_modified": files_modified,
+        "failed": failed,
+        "total_mutations": total_mutations,
+        "footprints": entries,
+    }
+
+
 def plan_pcb_clean(
     *,
     board_path: Path | None,
     config_path: Path | None,
     dry_run: bool,
 ) -> dict[str, object]:
-    """Return a deterministic PCB cleanup plan report."""
+    """Return a deterministic PCB or footprint-library cleanup plan report."""
     config = (
         load_pcb_clean_config(config_path)
         if config_path is not None
         else default_pcb_clean_config()
     )
-    board_report = _plan_board_cleanup(board_path, config) if board_path is not None else {}
+    if board_path is not None and is_footprint_library_target(board_path):
+        board_report = _plan_footprint_library_cleanup(board_path, config)
+    else:
+        board_report = _plan_board_cleanup(board_path, config) if board_path is not None else {}
     return {
         "schema": PCB_CLEAN_PLAN_SCHEMA,
         "status": "planned",
@@ -206,18 +484,27 @@ def apply_pcb_clean(
     board_path: Path | None,
     config_path: Path | None,
 ) -> dict[str, object]:
-    """Apply configured PCB cleanup mutations and return a deterministic report."""
+    """Apply configured PCB or footprint-library cleanup mutations and return a deterministic report."""
     config = (
         load_pcb_clean_config(config_path)
         if config_path is not None
         else default_pcb_clean_config()
     )
-    mutation_report = (
-        _apply_board_cleanup(board_path, config) if board_path is not None else {}
+    if board_path is not None and is_footprint_library_target(board_path):
+        mutation_report = _apply_footprint_library_cleanup(board_path, config)
+    else:
+        mutation_report = (
+            _apply_board_cleanup(board_path, config) if board_path is not None else {}
+        )
+    mutation_status = mutation_report.get("status")
+    top_status = (
+        mutation_status
+        if mutation_status in ("applied", "partial_failure")
+        else "not_applied"
     )
     return {
         "schema": PCB_CLEAN_PLAN_SCHEMA,
-        "status": "applied" if mutation_report.get("status") == "applied" else "not_applied",
+        "status": top_status,
         "dry_run": False,
         "board": str(board_path) if board_path is not None else None,
         "config": str(config_path) if config_path is not None else None,
@@ -276,16 +563,14 @@ def _default_pcb_clean_config_text() -> str:
     )
 
 
-def _plan_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[str, object]:
-    resolved_path = _resolve_board_path(board_path)
-    if resolved_path is None:
-        return {
-            "status": "not_loaded",
-            "reason": "board file was not found",
-            "input": str(board_path),
-        }
-
-    pcb = KiCadPcb(resolved_path)
+def plan_pcb_clean_on_board(
+    pcb: KiCadPcb,
+    config: dict[str, object],
+    *,
+    board_path: Path | None = None,
+    resolved_path: Path | None = None,
+) -> dict[str, object]:
+    """Compute a non-mutating cleanup plan directly against an already-loaded ``KiCadPcb``."""
     targets = _section(config, "targets")
     layer_user_resets = _layer_user_reset_candidates(pcb, config)
     footprint_tally = _footprint_graphics_tally(pcb, config)
@@ -302,8 +587,8 @@ def _plan_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[str
 
     return {
         "status": "loaded",
-        "input": str(board_path),
-        "resolved_board": str(resolved_path),
+        "input": str(board_path) if board_path is not None else None,
+        "resolved_board": str(resolved_path) if resolved_path is not None else None,
         "inventory": {
             "layers": len(pcb.layers),
             "footprints": len(pcb.footprints),
@@ -316,12 +601,35 @@ def _plan_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[str
         "generated_items": (
             generated_tally.to_json() if generated_tally is not None else _disabled_tally()
         ),
+        "reference_fields": (
+            _reference_field_tally(pcb, config).to_json()
+            if _bool_value(targets, "reference_fields", True)
+            else _disabled_tally()
+        ),
         "value_fields": (
             _value_field_tally(pcb, config).to_json()
             if _bool_value(targets, "value_fields", True)
             else _disabled_tally()
         ),
     }
+
+
+def _plan_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[str, object]:
+    resolved_path = _resolve_board_path(board_path)
+    if resolved_path is None:
+        return {
+            "status": "not_loaded",
+            "reason": "board file was not found",
+            "input": str(board_path),
+        }
+
+    pcb = KiCadPcb(resolved_path)
+    return plan_pcb_clean_on_board(
+        pcb,
+        config,
+        board_path=board_path,
+        resolved_path=resolved_path,
+    )
 
 
 def _resolve_board_path(input_path: Path) -> Path | None:
@@ -376,7 +684,7 @@ def _footprint_graphics_tally(pcb: KiCadPcb, config: dict[str, object]) -> _Sele
     for footprint in pcb.footprints:
         for collection_name, item_type in _FOOTPRINT_GRAPHIC_COLLECTIONS:
             for item in getattr(footprint, collection_name, ()) or ():
-                if _is_value_text(item, item_type):
+                if _is_mandatory_field_text(item, item_type):
                     continue
                 _count_layer_item(tally, item=item, item_type=item_type, config=config)
     return tally
@@ -412,34 +720,67 @@ def _count_layer_item(
     tally.add_candidate(item_type=item_type, layer=layer)
 
 
+def _reference_field_tally(pcb: KiCadPcb, config: dict[str, object]) -> _SelectionTally:
+    tally = _SelectionTally()
+    for footprint in pcb.footprints:
+        for item in getattr(footprint, "properties", ()) or ():
+            _count_named_field(tally, item=item, item_type="property", field_name="Reference", config=config)
+        for item in getattr(footprint, "fp_texts", ()) or ():
+            _count_named_field(tally, item=item, item_type="fp_text", field_name="Reference", config=config)
+    return tally
+
+
 def _value_field_tally(pcb: KiCadPcb, config: dict[str, object]) -> _SelectionTally:
     tally = _SelectionTally()
     for footprint in pcb.footprints:
         for item in getattr(footprint, "properties", ()) or ():
-            _count_value_field(tally, item=item, item_type="property", config=config)
+            _count_named_field(tally, item=item, item_type="property", field_name="Value", config=config)
         for item in getattr(footprint, "fp_texts", ()) or ():
-            _count_value_field(tally, item=item, item_type="fp_text", config=config)
+            _count_named_field(tally, item=item, item_type="fp_text", field_name="Value", config=config)
     return tally
 
 
-def _count_value_field(
+def _count_named_field(
     tally: _SelectionTally,
     *,
     item: object,
     item_type: str,
+    field_name: str,
     config: dict[str, object],
 ) -> None:
-    if not _is_value_field(item, item_type):
+    if not _is_named_field(item, item_type, field_name):
         return
     layer = _item_layer(item)
     if not _layer_allowed(layer, config):
         return
-    if not _is_graphical_value_field(item, item_type):
+    if not _is_graphical_field(item, item_type):
         return
     if bool(getattr(item, "hide", False)):
         tally.add_protected(reason="already_hidden")
         return
     tally.add_candidate(item_type=item_type, layer=layer)
+
+
+def apply_pcb_clean_to_board(
+    pcb: KiCadPcb,
+    config: dict[str, object],
+) -> _MutationReport:
+    """Apply configured PCB cleanup mutations directly onto an in-memory ``KiCadPcb``."""
+    report = _MutationReport()
+    targets = _section(config, "targets")
+    if _bool_value(targets, "user_layers", True):
+        report.layer_user_names_reset = _apply_layer_user_name_resets(pcb, config)
+    if _bool_value(targets, "footprint_graphics", True):
+        _apply_footprint_graphic_removals(pcb, config, report.footprint_graphics_removed)
+    if _bool_value(targets, "board_graphics", False):
+        _apply_board_graphic_removals(pcb, config, report.board_graphics_removed)
+    if _bool_value(targets, "generated_graphics", True):
+        _apply_generated_item_removals(pcb, config, report.generated_items_removed)
+    if _bool_value(targets, "reference_fields", True):
+        _apply_named_field_hides(pcb, config, report.reference_fields_hidden, field_name="Reference")
+    if _bool_value(targets, "value_fields", True):
+        _apply_named_field_hides(pcb, config, report.value_fields_hidden, field_name="Value")
+    return report
 
 
 def _apply_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[str, object]:
@@ -452,19 +793,7 @@ def _apply_board_cleanup(board_path: Path, config: dict[str, object]) -> dict[st
         }
 
     pcb = KiCadPcb(resolved_path)
-    report = _MutationReport()
-    targets = _section(config, "targets")
-    if _bool_value(targets, "user_layers", True):
-        report.layer_user_names_reset = _apply_layer_user_name_resets(pcb, config)
-    if _bool_value(targets, "footprint_graphics", True):
-        _apply_footprint_graphic_removals(pcb, config, report.footprint_graphics_removed)
-    if _bool_value(targets, "board_graphics", False):
-        _apply_board_graphic_removals(pcb, config, report.board_graphics_removed)
-    if _bool_value(targets, "generated_graphics", True):
-        _apply_generated_item_removals(pcb, config, report.generated_items_removed)
-    if _bool_value(targets, "value_fields", True):
-        _apply_value_field_hides(pcb, config, report.value_fields_hidden)
-
+    report = apply_pcb_clean_to_board(pcb, config)
     pcb.save(resolved_path)
     payload = report.to_json(resolved_path)
     payload["status"] = "applied"
@@ -483,21 +812,31 @@ def _apply_layer_user_name_resets(pcb: KiCadPcb, config: dict[str, object]) -> i
     return reset_count
 
 
+def _apply_single_footprint_graphic_removals(
+    footprint: object,
+    config: dict[str, object],
+    tally: _SelectionTally,
+) -> None:
+    for collection_name, item_type in _FOOTPRINT_GRAPHIC_COLLECTIONS:
+        collection = getattr(footprint, collection_name, None)
+        if not isinstance(collection, list):
+            continue
+        for item in list(collection):
+            if _is_mandatory_field_text(item, item_type) or not _layer_allowed(
+                _item_layer(item), config
+            ):
+                continue
+            collection.remove(item)
+            tally.add_candidate(item_type=item_type, layer=_item_layer(item))
+
+
 def _apply_footprint_graphic_removals(
     pcb: KiCadPcb,
     config: dict[str, object],
     tally: _SelectionTally,
 ) -> None:
     for footprint in pcb.footprints:
-        for collection_name, item_type in _FOOTPRINT_GRAPHIC_COLLECTIONS:
-            collection = getattr(footprint, collection_name, None)
-            if not isinstance(collection, list):
-                continue
-            for item in list(collection):
-                if _is_value_text(item, item_type) or not _layer_allowed(_item_layer(item), config):
-                    continue
-                collection.remove(item)
-                tally.add_candidate(item_type=item_type, layer=_item_layer(item))
+        _apply_single_footprint_graphic_removals(footprint, config, tally)
 
 
 def _apply_board_graphic_removals(
@@ -505,6 +844,7 @@ def _apply_board_graphic_removals(
     config: dict[str, object],
     tally: _SelectionTally,
 ) -> None:
+    removed_uuids: set[str] = set()
     for collection_name, item_type in _BOARD_GRAPHIC_COLLECTIONS:
         collection = getattr(pcb, collection_name, None)
         if not isinstance(collection, list):
@@ -512,8 +852,21 @@ def _apply_board_graphic_removals(
         for item in list(collection):
             if not _layer_allowed(_item_layer(item), config):
                 continue
+            uid = str(getattr(item, "uuid", "") or "")
+            if uid:
+                removed_uuids.add(uid)
             collection.remove(item)
             tally.add_candidate(item_type=item_type, layer=_item_layer(item))
+    if removed_uuids and getattr(pcb, "groups", None):
+        kept_groups = []
+        for grp in pcb.groups:
+            members = getattr(grp, "members", None)
+            if isinstance(members, list):
+                grp.members = [m for m in members if str(m) not in removed_uuids]
+                if not grp.members and str(getattr(grp, "name", "") or "").startswith("Virtual_"):
+                    continue
+            kept_groups.append(grp)
+        pcb.groups = kept_groups
 
 
 def _apply_generated_item_removals(
@@ -527,29 +880,48 @@ def _apply_generated_item_removals(
             tally.add_candidate(item_type="generated", layer=layer)
 
 
-def _apply_value_field_hides(
+def _apply_single_footprint_named_field_hides(
+    footprint: object,
+    config: dict[str, object],
+    tally: _SelectionTally,
+    *,
+    field_name: str,
+) -> None:
+    for item in getattr(footprint, "properties", ()) or ():
+        _apply_named_field_hide(
+            tally, item=item, item_type="property", field_name=field_name, config=config
+        )
+    for item in getattr(footprint, "fp_texts", ()) or ():
+        _apply_named_field_hide(
+            tally, item=item, item_type="fp_text", field_name=field_name, config=config
+        )
+
+
+def _apply_named_field_hides(
     pcb: KiCadPcb,
     config: dict[str, object],
     tally: _SelectionTally,
+    *,
+    field_name: str,
 ) -> None:
     for footprint in pcb.footprints:
-        for item in getattr(footprint, "properties", ()) or ():
-            _apply_value_field_hide(tally, item=item, item_type="property", config=config)
-        for item in getattr(footprint, "fp_texts", ()) or ():
-            _apply_value_field_hide(tally, item=item, item_type="fp_text", config=config)
+        _apply_single_footprint_named_field_hides(
+            footprint, config, tally, field_name=field_name
+        )
 
 
-def _apply_value_field_hide(
+def _apply_named_field_hide(
     tally: _SelectionTally,
     *,
     item: object,
     item_type: str,
+    field_name: str,
     config: dict[str, object],
 ) -> None:
-    if not _is_value_field(item, item_type):
+    if not _is_named_field(item, item_type, field_name):
         return
     layer = _item_layer(item)
-    if not _layer_allowed(layer, config) or not _is_graphical_value_field(item, item_type):
+    if not _layer_allowed(layer, config) or not _is_graphical_field(item, item_type):
         return
     if bool(getattr(item, "hide", False)):
         tally.add_protected(reason="already_hidden")
@@ -577,8 +949,10 @@ def _board_cleanup_operations(
         operations.extend(_board_graphic_removal_operations(pcb, config))
     if _bool_value(targets, "generated_graphics", True):
         operations.extend(_generated_item_removal_operations(pcb, config))
+    if _bool_value(targets, "reference_fields", True):
+        operations.extend(_named_field_hide_operations(pcb, config, field_name="Reference"))
     if _bool_value(targets, "value_fields", True):
-        operations.extend(_value_field_hide_operations(pcb, config))
+        operations.extend(_named_field_hide_operations(pcb, config, field_name="Value"))
     return operations
 
 
@@ -609,7 +983,9 @@ def _footprint_graphic_removal_operations(
         footprint_payload = _footprint_selector(footprint, footprint_index)
         for collection_name, item_type in _FOOTPRINT_GRAPHIC_COLLECTIONS:
             for item_index, item in enumerate(getattr(footprint, collection_name, ()) or ()):
-                if _is_value_text(item, item_type) or not _layer_allowed(_item_layer(item), config):
+                if _is_mandatory_field_text(item, item_type) or not _layer_allowed(
+                    _item_layer(item), config
+                ):
                     continue
                 operations.append(
                     {
@@ -672,29 +1048,33 @@ def _generated_item_removal_operations(
     return operations
 
 
-def _value_field_hide_operations(
+def _named_field_hide_operations(
     pcb: KiCadPcb,
     config: dict[str, object],
+    *,
+    field_name: str,
 ) -> list[dict[str, object]]:
     operations: list[dict[str, object]] = []
     for footprint_index, footprint in enumerate(pcb.footprints):
         footprint_payload = _footprint_selector(footprint, footprint_index)
         for item_index, item in enumerate(getattr(footprint, "properties", ()) or ()):
-            operation = _value_field_hide_operation(
+            operation = _named_field_hide_operation(
                 item=item,
                 item_type="property",
                 collection_name="properties",
                 item_index=item_index,
+                field_name=field_name,
                 config=config,
             )
             if operation:
                 operations.append({**operation, **footprint_payload})
         for item_index, item in enumerate(getattr(footprint, "fp_texts", ()) or ()):
-            operation = _value_field_hide_operation(
+            operation = _named_field_hide_operation(
                 item=item,
                 item_type="fp_text",
                 collection_name="fp_texts",
                 item_index=item_index,
+                field_name=field_name,
                 config=config,
             )
             if operation:
@@ -702,27 +1082,33 @@ def _value_field_hide_operations(
     return operations
 
 
-def _value_field_hide_operation(
+def _named_field_hide_operation(
     *,
     item: object,
     item_type: str,
     collection_name: str,
     item_index: int,
+    field_name: str,
     config: dict[str, object],
 ) -> dict[str, object] | None:
-    if not _is_value_field(item, item_type):
+    if not _is_named_field(item, item_type, field_name):
         return None
     layer = _item_layer(item)
-    if not _layer_allowed(layer, config) or not _is_graphical_value_field(item, item_type):
+    if not _layer_allowed(layer, config) or not _is_graphical_field(item, item_type):
         return None
     if bool(getattr(item, "hide", False)):
         return None
+    op_name = (
+        "hide_footprint_reference_field"
+        if field_name == "Reference"
+        else "hide_footprint_value_field"
+    )
     return {
-        "op": "hide_footprint_value_field",
+        "op": op_name,
         "target": "footprint.field",
         "collection": collection_name,
         "field_type": item_type,
-        "field_name": "Value",
+        "field_name": field_name,
         "item_index": item_index,
         "item_uuid": _optional_text(getattr(item, "uuid", None)),
         "layer": layer,
@@ -765,13 +1151,25 @@ def _is_value_text(item: object, item_type: str) -> bool:
     return item_type == "fp_text" and str(getattr(item, "text_type", "") or "") == "value"
 
 
-def _is_value_field(item: object, item_type: str) -> bool:
+def _is_reference_text(item: object, item_type: str) -> bool:
+    return item_type == "fp_text" and str(getattr(item, "text_type", "") or "") == "reference"
+
+
+def _is_mandatory_field_text(item: object, item_type: str) -> bool:
+    return _is_value_text(item, item_type) or _is_reference_text(item, item_type)
+
+
+def _is_named_field(item: object, item_type: str, field_name: str) -> bool:
     if item_type == "property":
-        return str(getattr(item, "name", "") or "") == "Value"
-    return _is_value_text(item, item_type)
+        return str(getattr(item, "name", "") or "") == field_name
+    if field_name == "Value":
+        return _is_value_text(item, item_type)
+    if field_name == "Reference":
+        return _is_reference_text(item, item_type)
+    return False
 
 
-def _is_graphical_value_field(item: object, item_type: str) -> bool:
+def _is_graphical_field(item: object, item_type: str) -> bool:
     if item_type == "property":
         return bool(getattr(item, "graphical", True))
     return True
@@ -822,9 +1220,9 @@ def _disabled_tally() -> dict[str, object]:
 def _planned_operations(board_report: dict[str, object]) -> list[str]:
     operations = [
         "select configured PCB cleanup layers",
-        "protect copper, pads, models, routing, and excluded layers",
+        "protect copper, pads, models, routing, courtyards, and excluded layers",
         "remove configured documentation-layer graphics",
-        "hide visible Value fields on configured documentation layers",
+        "hide visible Reference and Value fields on configured documentation layers",
     ]
     if board_report:
         operations.append("load board and summarize cleanup candidates")
@@ -843,10 +1241,11 @@ def _apply_policy() -> dict[str, object]:
             "generated board items on selected layers when generated_graphics is enabled",
             "custom user names from selected layer definitions",
         ],
-        "hides": ["visible Value fields on selected layers"],
+        "hides": ["visible Reference and Value fields on selected layers"],
         "never_removes_by_default": [
             "copper",
             "Edge.Cuts",
+            "courtyards",
             "pads",
             "models",
             "routing",

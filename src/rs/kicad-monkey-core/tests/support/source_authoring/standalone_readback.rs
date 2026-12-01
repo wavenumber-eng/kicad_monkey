@@ -113,7 +113,7 @@ pub(super) fn assert_cut_model_and_resource(view: &kicad_monkey_core::FootprintV
         Some(resource.name.as_str())
     );
     assert_eq!(
-        view.decode_embedded_file(&resource, Default::default())
+        view.decode_embedded_file(&resource)
             .expect("resource decode")
             .expect("resource bytes"),
         b"tiny synthetic model bytes"

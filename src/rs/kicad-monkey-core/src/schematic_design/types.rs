@@ -1,68 +1,6 @@
 use crate::{
-    SchematicDriverPriority, SchematicGraphicalIds, SchematicOccurrenceConnectivityLimits,
-    SchematicPoint, SchematicWireDriverKind,
+    SchematicDriverPriority, SchematicGraphicalIds, SchematicPoint, SchematicWireDriverKind,
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SchematicDesignNetLimits {
-    pub connectivity: SchematicOccurrenceConnectivityLimits,
-    pub max_subgraphs: usize,
-    pub max_indexed_coords: usize,
-    pub max_union_work: usize,
-    pub max_merge_keys: usize,
-    pub max_design_bus_aliases: usize,
-    pub max_bus_subgraphs: usize,
-    pub max_bus_members: usize,
-    pub max_bus_indexed_coords: usize,
-    pub max_bus_mapping_work_bytes: usize,
-    pub max_bus_member_union_work: usize,
-    pub max_bus_overrides: usize,
-    pub max_bus_override_refs: usize,
-    pub max_bus_override_string_bytes: usize,
-    pub max_sheet_pin_targets: usize,
-    pub max_target_index_bytes: usize,
-    pub max_hierarchy_bindings: usize,
-    pub max_drivers_per_net: usize,
-    pub max_nets: usize,
-    pub max_net_members: usize,
-    pub max_terminals: usize,
-    pub max_name_bytes: usize,
-    pub max_retained_string_bytes: usize,
-    pub max_work_string_bytes: usize,
-    pub max_merged_driver_bytes: usize,
-}
-
-impl Default for SchematicDesignNetLimits {
-    fn default() -> Self {
-        Self {
-            connectivity: SchematicOccurrenceConnectivityLimits::default(),
-            max_subgraphs: 16_000_000,
-            max_indexed_coords: 32_000_000,
-            max_union_work: 128_000_000,
-            max_merge_keys: 16_000_000,
-            max_design_bus_aliases: 1_000_000,
-            max_bus_subgraphs: 8_000_000,
-            max_bus_members: 16_000_000,
-            max_bus_indexed_coords: 32_000_000,
-            max_bus_mapping_work_bytes: 1024 * 1024 * 1024,
-            max_bus_member_union_work: 128_000_000,
-            max_bus_overrides: 8_000_000,
-            max_bus_override_refs: 16_000_000,
-            max_bus_override_string_bytes: 1024 * 1024 * 1024,
-            max_sheet_pin_targets: 8_000_000,
-            max_target_index_bytes: 1024 * 1024 * 1024,
-            max_hierarchy_bindings: 8_000_000,
-            max_drivers_per_net: 16_000_000,
-            max_nets: 8_000_000,
-            max_net_members: 16_000_000,
-            max_terminals: 16_000_000,
-            max_name_bytes: 512 * 1024 * 1024,
-            max_retained_string_bytes: 1024 * 1024 * 1024,
-            max_work_string_bytes: 1024 * 1024 * 1024,
-            max_merged_driver_bytes: 1024 * 1024 * 1024,
-        }
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchematicDesignNetMember {

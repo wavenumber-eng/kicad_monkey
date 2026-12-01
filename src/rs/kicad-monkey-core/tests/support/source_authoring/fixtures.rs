@@ -1,3 +1,8 @@
+#![allow(
+    dead_code,
+    reason = "shared integration test fixture module is compiled per integration test binary"
+)]
+
 use super::*;
 
 pub(super) fn point(x_mm: f64, y_mm: f64) -> AuthoredPoint {
@@ -172,6 +177,8 @@ fn profile_line(base: u64, start: (f64, f64), end: (f64, f64)) -> AuthoredGraphi
 fn add_embedded_model(occurrence: &mut AuthoredFootprintOccurrence) {
     occurrence.footprint.models.push(AuthoredModel {
         path: "kicad-embed://footprint.step".to_owned(),
+        hidden: true,
+        opacity: Some(0.25),
         offset_mm: [0.5, 1.0, 1.5],
         scale: [1.0, 2.0, 1.0],
         rotate_degrees: [0.0, 45.0, 90.0],
@@ -198,6 +205,7 @@ fn authored_stackup() -> AuthoredStackup {
                 epsilon_r: None,
                 loss_tangent: None,
                 color: None,
+                sublayers: Vec::new(),
             },
             AuthoredStackupLayer {
                 name: "dielectric 1".to_owned(),
@@ -208,6 +216,7 @@ fn authored_stackup() -> AuthoredStackup {
                 epsilon_r: Some(4.5),
                 loss_tangent: Some(0.02),
                 color: None,
+                sublayers: Vec::new(),
             },
             AuthoredStackupLayer {
                 name: "B.Cu".to_owned(),
@@ -218,6 +227,7 @@ fn authored_stackup() -> AuthoredStackup {
                 epsilon_r: None,
                 loss_tangent: None,
                 color: None,
+                sublayers: Vec::new(),
             },
         ],
         copper_finish: Some("ENIG".to_owned()),
@@ -277,12 +287,14 @@ pub(super) fn authored_board() -> AuthoredPcb {
         setup: AuthoredSetup {
             aux_axis_origin: point(5.0, 6.0),
             grid_origin: point(1.0, 2.0),
+            emit_grid_origin: None,
             pad_to_mask_clearance_mm: 0.01,
             pad_to_paste_clearance_mm: -0.005,
             pad_to_paste_clearance_ratio: -0.02,
             allow_soldermask_bridges_in_footprints: true,
             tenting_front: true,
             tenting_back: false,
+            tenting_declaration: None,
             stackup: Some(authored_stackup()),
         },
         nets: vec![AuthoredNet {
@@ -302,6 +314,8 @@ pub(super) fn authored_board() -> AuthoredPcb {
             end: point(20.0, 20.0),
             width_mm: 0.25,
             layer: "F.Cu".to_owned(),
+            solder_mask_layer: None,
+            solder_mask_margin_mm: None,
             net_code: 1,
             uuid: uuid(300),
         }],
@@ -311,6 +325,8 @@ pub(super) fn authored_board() -> AuthoredPcb {
             end: point(30.0, 20.0),
             width_mm: 0.25,
             layer: "F.Cu".to_owned(),
+            solder_mask_layer: None,
+            solder_mask_margin_mm: None,
             net_code: 1,
             uuid: uuid(301),
         }],
@@ -412,6 +428,8 @@ pub(super) fn standalone_footprint() -> AuthoredStandaloneFootprint {
     footprint.pads.push(cut_only);
     footprint.models.push(AuthoredModel {
         path: "kicad-embed://native.step".to_owned(),
+        hidden: false,
+        opacity: None,
         offset_mm: [1.0, 2.0, 3.0],
         scale: [1.0, 1.0, 1.0],
         rotate_degrees: [0.0, 0.0, 90.0],

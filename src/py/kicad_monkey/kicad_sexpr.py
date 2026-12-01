@@ -6,8 +6,9 @@ from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+import math
 import re
-from typing import Any, cast
+from typing import Any, Self, cast
 
 from ._api_markers import public_api
 
@@ -105,6 +106,16 @@ def _escape_kicad_string(s: str) -> str:
         else:
             out.append(c)
     return ''.join(out)
+
+
+class _RoundTripFloat(float):
+    """Internal numeric source transport for off-grid render-cache points."""
+
+    def __new__(cls, value: float) -> Self:
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError("render-cache coordinates must be finite")
+        return super().__new__(cls, value)
 
 
 class QuotedString(str):
@@ -283,25 +294,82 @@ TOKEN_NUMBER = "number"
 _NUMBER_TOKEN_PATTERN = (
     r"[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eE][+-]?[0-9]+)?"
 )
+_STRING_BODY_PATTERN = r'(?:\\(?:\r\n|[\s\S])|[^"\\])*'
 _NEWLINE_RE = re.compile(r"\r\n|\r|\n")
-_SEXPR_TOKEN_RE = re.compile(
-    rf"(?P<space>\s+)"
-    rf"|(?P<left>\()"
-    rf"|(?P<right>\))"
-    rf"|(?P<string>\"(?:\\(?:\r\n|[\s\S])|[^\"\\])*\")"
-    rf"|(?P<unterminated_string>\"(?:\\(?:\r\n|[\s\S])|[^\"\\])*)"
-    rf"|(?P<number>{_NUMBER_TOKEN_PATTERN})(?=$|[\s()])"
-    rf"|(?P<atom>[^\s()]+)"
-)
-_SEXPR_TOKEN_RE_KNOWS_BAR = re.compile(
-    rf"(?P<space>\s+)"
-    rf"|(?P<left>\()"
-    rf"|(?P<right>\))"
-    rf"|(?P<string>\"(?:\\(?:\r\n|[\s\S])|[^\"\\])*\")"
-    rf"|(?P<unterminated_string>\"(?:\\(?:\r\n|[\s\S])|[^\"\\])*)"
-    rf"|(?P<number>{_NUMBER_TOKEN_PATTERN})(?=$|[\s()|])"
-    rf"|(?P<atom>[^\s()|]+)"
-)
+_LINE_END_RE = re.compile(r"[\r\n]")
+_SPACE_RE = re.compile(r"\s+")
+
+# Each token match is group 1, the whitespace before a token, and then one
+# token, so ``match.lastindex`` names the token and whitespace needs no match
+# of its own:
+#
+# - an opening paren, with the atom that names the list (its head) when one
+#   follows directly and cannot be a number, so a list opens in one match;
+# - a closing paren;
+# - a string (the group is the text between the quotes) or an unterminated
+#   string;
+# - an integer or a real, which picks the number's conversion;
+# - an atom, where one that starts with ``#`` has its own group: it is a
+#   whole-line comment when only whitespace precedes it on its line.
+_GROUP_LEFT = 2
+_GROUP_HEAD = 3
+_GROUP_RIGHT = 4
+_GROUP_STRING = 5
+_GROUP_INTEGER = 7
+_GROUP_REAL = 8
+_GROUP_ATOM = 9
+_GROUP_HASH_ATOM = 10
+
+
+def _token_pattern(separators: str) -> re.Pattern[str]:
+    """Return the token pattern; ``separators`` end atoms besides space and parens."""
+    ends = rf"(?=$|[\s(){separators}])"
+    return re.compile(
+        r"(\s*)(?:"
+        rf"(\()([^\s()\"#0-9+.\-{separators}][^\s(){separators}]*)?"
+        r"|(\))"
+        rf'|"({_STRING_BODY_PATTERN})"'
+        rf'|("{_STRING_BODY_PATTERN})'
+        rf"|([+-]?[0-9]+){ends}"
+        rf"|({_NUMBER_TOKEN_PATTERN}){ends}"
+        rf"|([^\s()#{separators}][^\s(){separators}]*)"
+        rf"|(#[^\s(){separators}]*)"
+        r")"
+    )
+
+
+_SEXPR_TOKEN_RE = _token_pattern("")
+_SEXPR_TOKEN_RE_KNOWS_BAR = _token_pattern("|")
+
+
+def _quoted_string(body: str) -> QuotedString:
+    """Decode the text between a string token's quotes."""
+    if "\r" in body:
+        body = _NEWLINE_RE.sub("\n", body)
+    if "\\" in body:
+        body = _unescape_kicad_string(body)
+    return QuotedString(body)
+
+
+def _is_whole_line_comment(text: str, offset: int) -> bool:
+    """Whether only whitespace precedes ``offset`` on its line."""
+    line_start = max(text.rfind("\n", 0, offset), text.rfind("\r", 0, offset)) + 1
+    return not text[line_start:offset].strip()
+
+
+def _line_end(text: str, offset: int) -> int:
+    """Return the offset of the first CR or LF at or after ``offset``."""
+    match = _LINE_END_RE.search(text, offset)
+    return match.start() if match is not None else len(text)
+
+
+def _unexpected_token(source: _SexpSource, offset: int) -> SexprLexError:
+    """Report the first character no token can start, at or after ``offset``."""
+    space = _SPACE_RE.match(source.text, offset)
+    if space is not None:
+        offset = space.end()
+    line, column = source.line_column(offset)
+    return SexprLexError("Unexpected token", offset=offset, line=line, column=column)
 
 
 class _SexpSource:
@@ -329,7 +397,7 @@ class _SexpSource:
         return index + 1, offset - starts[index] + 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SexpToken:
     """A KiCad DSN-style lexical token with source location metadata.
 
@@ -388,6 +456,37 @@ class SexpToken:
             f"line={self.line!r}, column={self.column!r}, "
             f"separator={self.separator!r})"
         )
+
+
+class _LexedToken:
+    """A writable twin of :class:`SexpToken`, used only inside the lexer.
+
+    A frozen class can only be filled through ``object.__setattr__``, one call
+    per field, and a large board lexes into millions of tokens. The lexer
+    fills this class with plain slot stores instead and then sets its
+    ``__class__`` to ``SexpToken``, which the identical slot layout permits.
+    Keep ``__slots__`` naming exactly ``SexpToken``'s fields.
+    """
+
+    __slots__ = ("_column", "_line", "_source", "kind", "offset", "separator", "text", "value")
+
+    def __init__(
+        self,
+        kind: str,
+        text: str,
+        value: Any,
+        offset: int,
+        separator: str,
+        source: _SexpSource,
+    ) -> None:
+        self.kind = kind
+        self.text = text
+        self.value = value
+        self.offset = offset
+        self.separator = separator
+        self._line = 1
+        self._column = 1
+        self._source = source
 
 
 @public_api
@@ -853,187 +952,102 @@ class KicadSexprLexer:
     def tokens(self) -> list[SexpToken]:
         """Lex the whole source in one pass.
 
-        The previous implementation restarted ``token_re.match`` at every
-        token boundary and tracked line/column eagerly per token. Driving a
-        single ``finditer`` keeps the scan loop inside the regex engine and
-        leaves position resolution to ``_SexpSource``, which only pays for
-        the tokens something actually inspects.
+        One ``finditer`` drives the scan, and each match is one token (or an
+        opening paren and its head) with the whitespace before it. Position
+        resolution is left to ``_SexpSource``, which only pays for the tokens
+        something actually inspects.
         """
-        result: list[SexpToken] = []
+        result: list[Any] = []
         append = result.append
         token_re = _SEXPR_TOKEN_RE_KNOWS_BAR if self.knows_bar else _SEXPR_TOKEN_RE
         text = self.text
-        text_len = len(text)
         source = _SexpSource(text)
-        quoted_value = self._quoted_value
-        number_value = self._number_value
-        separator_text = self._separator_text
-        pending_separator = ""
+        lexed = _LexedToken
+        frozen = SexpToken
+        new_quoted = str.__new__
+        # Whitespace before a skipped whole-line comment stays pending, so the
+        # next real token keeps the historical spacing.
+        pending = ""
         pos = 0
 
-        while pos < text_len:
-            restart = -1
+        while True:
             expected = pos
             for match in token_re.finditer(text, pos):
                 start = match.start()
                 # `finditer` walks past anything the pattern cannot match,
-                # where the old anchored `match` call raised. Under
-                # `knows_bar` a bare `|` is exactly such a character, so a
-                # gap has to be reported rather than skipped.
+                # where an anchored match would fail. Under `knows_bar` a bare
+                # `|` is exactly such a character, so a gap is reported rather
+                # than skipped.
                 if start != expected:
-                    line, column = source.line_column(expected)
-                    raise SexprLexError(
-                        "Unexpected token",
-                        offset=expected,
-                        line=line,
-                        column=column,
-                    )
+                    raise _unexpected_token(source, expected)
                 expected = match.end()
 
-                kind = match.lastgroup
-                if kind == "space":
-                    pending_separator += separator_text(match.group())
-                    continue
+                group = match.lastindex
+                space = match[1]
+                offset = start + len(space)
+                if "\r" in space:
+                    space = _NEWLINE_RE.sub("\n", space)
+                if pending:
+                    space = pending + space
+                    pending = ""
 
-                token_text = match.group()
-                separator = pending_separator
-                pending_separator = ""
-
-                if kind == "atom":
+                if group == _GROUP_HEAD:
+                    token = lexed(TOKEN_LEFT, "(", "(", offset, space, source)
+                    token.__class__ = frozen  # pyright: ignore[reportAttributeAccessIssue]
+                    append(token)
+                    token_text = match[group]
+                    token = lexed(TOKEN_ATOM, token_text, token_text, offset + 1, "", source)
+                elif group == _GROUP_RIGHT:
+                    token = lexed(TOKEN_RIGHT, ")", ")", offset, space, source)
+                elif group == _GROUP_REAL:
+                    token_text = match[group]
+                    token = lexed(TOKEN_NUMBER, token_text, float(token_text), offset, space, source)
+                elif group == _GROUP_STRING:
+                    body = match[group]
+                    if "\\" in body or "\r" in body:
+                        value = _quoted_string(body)
+                    else:
+                        value = new_quoted(QuotedString, body)
+                    token = lexed(TOKEN_STRING, text[offset:expected], value, offset, space, source)
+                elif group == _GROUP_ATOM:
+                    token_text = match[group]
+                    token = lexed(TOKEN_ATOM, token_text, token_text, offset, space, source)
+                elif group == _GROUP_INTEGER:
+                    token_text = match[group]
+                    token = lexed(TOKEN_NUMBER, token_text, int(token_text), offset, space, source)
+                elif group == _GROUP_LEFT:
+                    token = lexed(TOKEN_LEFT, "(", "(", offset, space, source)
+                elif group == _GROUP_HASH_ATOM:
                     # A comment is only a comment when `#` is the first
                     # nonblank character on its line; `#PWR01`-style atoms
                     # in the middle of a form are ordinary tokens.
-                    if token_text[0] == "#":
-                        line_start = max(
-                            text.rfind("\n", 0, start),
-                            text.rfind("\r", 0, start),
-                        ) + 1
-                        if not text[line_start:start].strip():
-                            # Whole-line comments are skipped, but any
-                            # whitespace already accumulated stays pending so
-                            # the next real token keeps historical spacing.
-                            pending_separator = separator
-                            # Leave the newline for the next scan iteration,
-                            # matching CR / LF / CRLF whole-line comments.
-                            end = start
-                            while end < text_len and text[end] not in "\r\n":
-                                end += 1
-                            restart = end
-                            break
-                    append(
-                        SexpToken(
-                            TOKEN_ATOM,
-                            token_text,
-                            token_text,
-                            start,
-                            separator=separator,
-                            source=source,
-                        )
-                    )
-                    continue
-
-                if kind == "left":
-                    append(
-                        SexpToken(
-                            TOKEN_LEFT,
-                            token_text,
-                            token_text,
-                            start,
-                            separator=separator,
-                            source=source,
-                        )
-                    )
-                    continue
-
-                if kind == "right":
-                    append(
-                        SexpToken(
-                            TOKEN_RIGHT,
-                            token_text,
-                            token_text,
-                            start,
-                            separator=separator,
-                            source=source,
-                        )
-                    )
-                    continue
-
-                if kind == "string":
-                    append(
-                        SexpToken(
-                            TOKEN_STRING,
-                            token_text,
-                            quoted_value(token_text),
-                            start,
-                            separator=separator,
-                            source=source,
-                        )
-                    )
-                    continue
-
-                if kind == "number":
-                    append(
-                        SexpToken(
-                            TOKEN_NUMBER,
-                            token_text,
-                            number_value(token_text),
-                            start,
-                            separator=separator,
-                            source=source,
-                        )
-                    )
-                    continue
-
-                if kind == "unterminated_string":
-                    line, column = source.line_column(start)
+                    if _is_whole_line_comment(text, offset):
+                        pending = space
+                        # Leave the line break for the next scan, matching
+                        # CR / LF / CRLF whole-line comments.
+                        pos = _line_end(text, offset)
+                        break
+                    token_text = match[group]
+                    token = lexed(TOKEN_ATOM, token_text, token_text, offset, space, source)
+                else:
+                    line, column = source.line_column(offset)
                     raise SexprLexError(
                         "Unterminated delimited string",
-                        offset=start,
+                        offset=offset,
                         line=line,
                         column=column,
                     )
-
-                raise AssertionError(f"unhandled token kind {kind!r}")
+                token.__class__ = frozen  # pyright: ignore[reportAttributeAccessIssue]
+                append(token)
             else:
-                # finditer ran out without hitting a comment. Anything left
-                # over is a trailing run the pattern could not match.
-                if expected < text_len:
-                    line, column = source.line_column(expected)
-                    raise SexprLexError(
-                        "Unexpected token",
-                        offset=expected,
-                        line=line,
-                        column=column,
-                    )
+                # finditer ran out without hitting a comment. Anything but
+                # whitespace left over is a run the pattern could not match.
+                if text[expected:].strip():
+                    raise _unexpected_token(source, expected)
                 break
 
-            if restart < 0:
-                break
-            pos = restart
-
-        self.pos = text_len
+        self.pos = len(text)
         return result
-
-    @staticmethod
-    def _separator_text(token_text: str) -> str:
-        if "\r" not in token_text:
-            return token_text
-        return _NEWLINE_RE.sub("\n", token_text)
-
-    @staticmethod
-    def _quoted_value(token_text: str) -> QuotedString:
-        body = token_text[1:-1]
-        if "\\" not in body:
-            if "\r" in body:
-                body = _NEWLINE_RE.sub("\n", body)
-            return QuotedString(body)
-        return QuotedString(_unescape_kicad_string(_NEWLINE_RE.sub("\n", body)))
-
-    @staticmethod
-    def _number_value(token_text: str) -> int | float:
-        if "." in token_text or "e" in token_text.lower():
-            return float(token_text)
-        return int(token_text)
 
 
 _TEARDROP_VALUE_TOKENS = {
@@ -1512,6 +1526,135 @@ def string_to_sexp(value: Any) -> str:
     else:
         raise SexprError(f"Expected string type, got {type(value)}")
 
+
+# A ``teardrops`` atom anywhere sends the token parser down recursive descent,
+# two Python frames per nesting level. Deeper sources go to that parser, so
+# they meet its recursion limit as they always have.
+_PLAIN_TREE_MAX_RECURSIVE_DEPTH = 100
+
+
+def _teardrops_read_as_plain_lists(forms: list[list[Any]]) -> bool:
+    """Whether every ``teardrops`` form parses the same as a plain list.
+
+    ``KicadSexprParser._parse_teardrops_body`` accepts a field key that
+    follows a closed field without its own ``(`` (the KiCad 10 dialect) and
+    rejects malformed fields. A form whose children are all well-formed
+    fields or ordinary lists reads identically either way.
+    """
+    for form in forms:
+        for child in form[1:]:
+            if type(child) is not list or not child:
+                return False
+            key = child[0]
+            if type(key) is list:
+                return False
+            if type(key) is not str or key not in _TEARDROP_TOKENS:
+                continue
+            if key in _TEARDROP_BOOL_TOKENS:
+                if len(child) == 1:
+                    continue
+                value = child[1]
+                if (
+                    len(child) == 2
+                    and type(value) is str
+                    and value.lower() in _BOOL_VALUE_TOKENS
+                ):
+                    continue
+                return False
+            if len(child) != 2:
+                return False
+    return True
+
+
+def _parse_tree(text: str) -> list[Any] | None:
+    """Build the list tree straight from the token matches.
+
+    This is :func:`parse_sexp`'s fast path; it makes no token objects. It
+    returns ``None`` whenever :class:`KicadSexprParser` must decide: on any
+    lex or tree error, and when that parser's ``teardrops`` dialect could
+    read the source differently. The caller then runs the token parser, so
+    results and errors stay exactly that parser's.
+    """
+    holder: list[Any] = []
+    top = holder
+    stack: list[list[Any]] = []
+    push = stack.append
+    pop = stack.pop
+    # Lists that start with "teardrops", and whether a `teardrops` atom
+    # (which selects the token parser's dialect path) appears at all.
+    teardrops: list[list[Any]] = []
+    dialect = False
+    deep = False
+    new_quoted = str.__new__
+    finditer = _SEXPR_TOKEN_RE.finditer
+    pos = 0
+
+    try:
+        while True:
+            for match in finditer(text, pos):
+                group = match.lastindex
+                if group == _GROUP_HEAD:
+                    head = match[group]
+                    node: list[Any] = [head]
+                    top.append(node)
+                    push(top)
+                    top = node
+                    if head == "teardrops":
+                        dialect = True
+                        teardrops.append(node)
+                    if len(stack) > _PLAIN_TREE_MAX_RECURSIVE_DEPTH:
+                        deep = True
+                elif group == _GROUP_RIGHT:
+                    top = pop()
+                elif group == _GROUP_REAL:
+                    top.append(float(match[group]))
+                elif group == _GROUP_STRING:
+                    body = match[group]
+                    if "\\" in body or "\r" in body:
+                        quoted = _quoted_string(body)
+                    else:
+                        quoted = new_quoted(QuotedString, body)
+                    if not top and quoted == "teardrops":
+                        teardrops.append(top)
+                    top.append(quoted)
+                elif group == _GROUP_ATOM:
+                    value = match[group]
+                    if value == "teardrops":
+                        dialect = True
+                        if not top:
+                            teardrops.append(top)
+                    top.append(value)
+                elif group == _GROUP_INTEGER:
+                    top.append(int(match[group]))
+                elif group == _GROUP_LEFT:
+                    node = []
+                    top.append(node)
+                    push(top)
+                    top = node
+                    if len(stack) > _PLAIN_TREE_MAX_RECURSIVE_DEPTH:
+                        deep = True
+                elif group == _GROUP_HASH_ATOM:
+                    offset = match.start(group)
+                    if _is_whole_line_comment(text, offset):
+                        pos = _line_end(text, offset)
+                        break
+                    top.append(match[group])
+                else:
+                    return None
+            else:
+                break
+    except (IndexError, ValueError):
+        # An unbalanced `)` pops an empty stack, and an integer past Python's
+        # digit limit fails to convert. The token parser reports both.
+        return None
+
+    if stack or len(holder) != 1 or type(holder[0]) is not list:
+        return None
+    if dialect and (deep or not _teardrops_read_as_plain_lists(teardrops)):
+        return None
+    return holder[0]
+
+
 def parse_sexp(sexp: str, *, source_path: Any = None) -> Any:
     """Parse one KiCad S-expression into the existing list-tree representation.
 
@@ -1519,6 +1662,9 @@ def parse_sexp(sexp: str, *, source_path: Any = None) -> Any:
     out of this call carries the path so callers can surface
     ``file:line:col`` diagnostics without wrapping the call themselves.
     """
+    tree = _parse_tree(sexp)
+    if tree is not None:
+        return tree
     try:
         return KicadSexprParser(lex_sexp(sexp)).parse()
     except SexprError as exc:
@@ -2013,12 +2159,18 @@ class SexpWriter:
             return f'"{_escape_kicad_string(str(value))}"'
         elif isinstance(value, str):
             return quote_string(value)
+        elif isinstance(value, _RoundTripFloat):
+            # Retain the usual integer spelling while keeping negative zero
+            # and every finite f64 coordinate round-trippable.
+            if value.is_integer() and (value != 0 or math.copysign(1, value) > 0):
+                return str(int(value))
+            return repr(float(value))
         elif isinstance(value, float):
             return format_float(value)
-        elif isinstance(value, int):
-            return str(value)
         elif isinstance(value, bool):
             return 'yes' if value else 'no'
+        elif isinstance(value, int):
+            return str(value)
         elif value is None:
             return '""'
         else:
@@ -2053,6 +2205,11 @@ class SexpWriter:
 
                 self._write_simple_list(item)
                 self.column += len(str(item))
+            elif isinstance(item, list):
+                self._newline_indent()
+                self.parts.append(INDENT_CHAR)
+                self._write_simple_list(item)
+                self.column = XY_COLUMN_LIMIT
             else:
                 self.parts.append(' ')
                 self.parts.append(self._format_value(item))
@@ -2092,9 +2249,9 @@ class SexpWriter:
 
         # Handle pts specially
         if is_pts:
-            # Write all xy elements compactly
+            # Write all xy/arc elements compactly without corrupting nested lists
             for item in elem[1:]:
-                if self._is_xy(item):
+                if self._is_xy(item) or isinstance(item, list):
                     self.parts.append(' ')
                     self._write_simple_list(item)
                 else:

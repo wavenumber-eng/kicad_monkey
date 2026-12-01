@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Optional, Tuple, TYPE_CHECKING
+from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kicad_footprint import KiCadFootprint
@@ -16,11 +16,11 @@ if TYPE_CHECKING:
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     find_element,
-    get_value,
     parse_maybe_absent_bool,
     unquote_string,
 )
 from .kicad_primitives import Effects, RenderCache, Stroke
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_sexpr import QuotedString
 
 
@@ -44,15 +44,19 @@ class FpTextBox:
     knockout: Optional[bool] = None
     render_cache: Optional[RenderCache] = None
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "FpTextBox":
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        start = find_element(sexp, "start")
-        end = find_element(sexp, "end")
-        polygon_points = cls._parse_pts(sexp)
+        start = reader.take_last("start")
+        end = reader.take_last("end")
+        pts_elem = reader.take_last("pts")
+        polygon_points = cls._parse_pts(["fp_text_box", pts_elem]) if pts_elem is not None else []
         start_x = float(start[1]) if start and len(start) > 1 else 0.0
         start_y = float(start[2]) if start and len(start) > 2 else 0.0
         end_x = float(end[1]) if end and len(end) > 1 else 0.0
@@ -65,7 +69,7 @@ class FpTextBox:
             end_x = max(xs)
             end_y = max(ys)
 
-        margins_elem = find_element(sexp, "margins")
+        margins_elem = reader.take_last("margins")
         margins = (0.0, 0.0, 0.0, 0.0)
         if margins_elem and len(margins_elem) >= 5:
             margins = (
@@ -76,9 +80,16 @@ class FpTextBox:
             )
 
         locked = parse_maybe_absent_bool(sexp, "locked")
+        reader.take_flag("locked")
         border = parse_maybe_absent_bool(sexp, "border")
+        reader.take_flag("border")
         knockout = parse_maybe_absent_bool(sexp, "knockout")
-        render_cache = RenderCache.from_sexp(sexp)
+        reader.take_flag("knockout")
+        rc_elem = reader.take_last("render_cache")
+        render_cache = RenderCache.from_sexp(["fp_text_box", rc_elem]) if rc_elem is not None else None
+        effects_elem = reader.take_last("effects")
+        stroke_elem = reader.take_last("stroke")
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value("uuid"))
 
         return cls(
             text=text,
@@ -87,16 +98,18 @@ class FpTextBox:
             end_x=end_x,
             end_y=end_y,
             margins=margins,
-            angle=float(get_value(sexp, "angle", 0.0)),
+            angle=float(reader.take_value("angle", 0.0)),
             polygon_points=polygon_points or None,
-            layer=unquote_string(get_value(sexp, "layer", FRONT_SILKSCREEN_LAYER)),
+            layer=unquote_string(reader.take_value("layer", FRONT_SILKSCREEN_LAYER)),
             locked=bool(locked),
-            effects=Effects.from_sexp(sexp) if find_element(sexp, "effects") else None,
-            stroke=Stroke.from_sexp(sexp) if find_element(sexp, "stroke") else None,
+            effects=Effects.from_sexp(["fp_text_box", effects_elem]) if effects_elem is not None else None,
+            stroke=Stroke.from_sexp(["fp_text_box", stroke_elem]) if stroke_elem is not None else None,
             border=border,
             knockout=knockout,
             render_cache=render_cache,
-            uuid=unquote_string(get_value(sexp, "uuid")),
+            uuid=uuid,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
@@ -124,8 +137,8 @@ class FpTextBox:
         if self.angle != 0.0:
             result.append(["angle", self.angle])
         result.append(["layer", QuotedString(self.layer)])
-        if self.uuid:
-            result.append(["uuid", QuotedString(self.uuid)])
+        if self.uuid or self._has_empty_uuid:
+            result.append(["uuid", QuotedString(self.uuid or "")])
         if self.effects:
             result.append(self.effects.to_sexp())
         if self.border is not None:
@@ -136,6 +149,7 @@ class FpTextBox:
             result.append(["knockout", "yes" if self.knockout else "no"])
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     @staticmethod

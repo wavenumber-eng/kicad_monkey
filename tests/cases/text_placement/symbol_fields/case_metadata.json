@@ -1,0 +1,46 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "text_placement",
+  "case": "symbol_fields",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "symbol_fields.kicad_pro",
+  "purpose": "Placed-symbol fields where a KiCad 10.0.8 schematic plot puts them: a reference justified left and bottom, a value justified right and top and a centred custom field, stored horizontal and stored vertical, on a symbol placed at every quarter turn, both mirrors and a quarter turn with each mirror.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "Pin names and numbers are hidden so that the page holds only fields and the drawing sheet.",
+    "input/symbol_fields.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "files": [
+    {
+      "path": "input/symbol_fields.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/symbol_fields.kicad_pro",
+      "sha256": "2e3effe717c57aa47f6b4e2f19c9fb561ccf52f1c0a749654b7cba8cc8e24088"
+    },
+    {
+      "path": "input/symbol_fields.kicad_sch",
+      "sha256": "0bdc12414261e721e057118cc99b00395712ad5f9e07dc8cfa2f45e0eb9dc70b"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/symbol_fields.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg symbol_fields.kicad_sch",
+        "sha256": "2fb0f58c086b6d1789fd5397b4339c670140fdb909984fc2f6e4be5f0b5910e5"
+      },
+      {
+        "path": "reference_output/svg_bare/symbol_fields.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare symbol_fields.kicad_sch",
+        "sha256": "4e783c674b25b912ec65d20752c6042c1327e44351114fdaab07e7aa3cc63060"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-20"
+  }
+}

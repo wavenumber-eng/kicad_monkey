@@ -201,11 +201,18 @@ def _append_footprint_file_body(result: list, footprint: "KiCadFootprint") -> No
 
 
 def _append_footprint_file_embedded_data(result: list, footprint: "KiCadFootprint") -> None:
+    from .kicad_sexp_preserve import append_unclaimed
+
     result.append(['embedded_fonts', 'yes' if footprint.embedded_fonts else 'no'])
 
-    if footprint.embedded_files:
-        ef_elem = ['embedded_files']
+    if (
+        footprint.embedded_files
+        or getattr(footprint, '_has_embedded_files', False)
+        or getattr(footprint, '_embedded_files_unknown', None)
+    ):
+        ef_elem: list = ['embedded_files']
         _append_serialized_objects(ef_elem, footprint.embedded_files)
+        append_unclaimed(ef_elem, getattr(footprint, '_embedded_files_unknown', ()))
         result.append(ef_elem)
 
     _append_serialized_objects(result, footprint.models)
@@ -288,6 +295,10 @@ class KiCadFootprint:
         self.clearance = None
         self.zone_connect = None
 
+        self.unknown_elements: list = []
+        self._unknown_atoms: list = []
+        self._has_embedded_files: bool = False
+        self._embedded_files_unknown: list = []
         self._raw_sexp = None
 
         if path is not None:
@@ -334,9 +345,12 @@ class KiCadFootprint:
         fp.descr = unquote_string(get_value(sexp, 'descr'))
         fp.tags = unquote_string(get_value(sexp, 'tags'))
 
-        # Attributes
-        attr_elem = find_element(sexp, 'attr')
-        fp.attr = list(attr_elem[1:]) if attr_elem else []
+        # Attributes (accumulate across all attr stanzas)
+        fp.attr = [
+            value
+            for elem in find_all_elements(sexp, 'attr')
+            for value in elem[1:]
+        ]
 
         # Properties
         fp.properties = [Property.from_sexp(p) for p in find_all_elements(sexp, 'property')]
@@ -387,9 +401,14 @@ class KiCadFootprint:
         fp.embedded_fonts = get_value(sexp, 'embedded_fonts') == 'yes'
 
         embedded_files_elem = find_element(sexp, 'embedded_files')
+        fp._has_embedded_files = embedded_files_elem is not None
+        fp._embedded_files_unknown = []
         if embedded_files_elem:
-            for file_elem in find_all_elements(embedded_files_elem, 'file'):
-                fp.embedded_files.append(EmbeddedFile.from_sexp(file_elem))
+            for child in embedded_files_elem[1:]:
+                if isinstance(child, list) and child and child[0] == 'file':
+                    fp.embedded_files.append(EmbeddedFile.from_sexp(child))
+                else:
+                    fp._embedded_files_unknown.append(child)
 
         # Design rule overrides
         fp.solder_mask_margin = _get_float_value(sexp, 'solder_mask_margin')
@@ -399,6 +418,32 @@ class KiCadFootprint:
         zone_connect_val = get_value(sexp, 'zone_connect')
         fp.zone_connect = int(zone_connect_val) if zone_connect_val is not None else None
 
+        # Preserve any unrecognized top-level children / bare atoms (KiCad 10/11 forward-compat)
+        known_fp_tags = {
+            "version", "generator", "generator_version", "locked", "placed",
+            "layer", "uuid", "descr", "tags", "attr", "property",
+            "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly",
+            "fp_text", "fp_text_box", "pad", "zone", "net_tie_pad_groups",
+            "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups",
+            "model", "embedded_fonts", "embedded_files",
+            "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio",
+            "clearance", "zone_connect",
+        }
+        from .kicad_pcb_other import UnknownElement
+
+        fp.unknown_elements = [
+            UnknownElement(name=elem[0], raw_sexp=elem)
+            for elem in sexp[2:]
+            if isinstance(elem, list) and len(elem) > 0 and elem[0] not in known_fp_tags
+        ]
+        fp._unknown_atoms = [
+            elem for elem in sexp[2:]
+            if type(elem) is str and elem not in ("locked", "placed")
+        ]
+
+        from .kicad_footprint_primary_fields import _capture_primary_source_snapshot
+
+        _capture_primary_source_snapshot(fp, file_version=int(get_value(sexp, 'version', 0)))
         return fp
 
     def to_sexp(self) -> list:
@@ -430,6 +475,9 @@ class KiCadFootprint:
         _append_footprint_file_rule_overrides(result, self)
         _append_footprint_file_body(result, self)
         _append_footprint_file_embedded_data(result, self)
+        _append_serialized_objects(result, getattr(self, 'unknown_elements', ()))
+        for atom in getattr(self, '_unknown_atoms', ()):
+            result.append(atom)
         return result
 
     def to_string(self) -> str:

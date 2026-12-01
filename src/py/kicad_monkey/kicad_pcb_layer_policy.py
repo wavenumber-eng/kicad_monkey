@@ -8,7 +8,7 @@ drills must use the former; copper renderers and exporters must use the latter.
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any, Iterable, Sequence
 
@@ -441,6 +441,56 @@ def _conditional_layers(item: Any, physical_layers: Sequence[str]) -> frozenset[
     return frozenset(layer for layer in physical_layers if layer not in retained_ends)
 
 
+# A candidate list shorter than this is scanned; longer ones get an index.
+_INDEX_MIN_CANDIDATES = 16
+
+
+class _BoundsIndex:
+    """Bounding-box prefilter over a fixed candidate tuple, in source order.
+
+    ``near(bounds)`` returns, in their original order, every candidate whose
+    box may lie within the geometry tolerance of ``bounds``: a superset of
+    those ``_bounds_overlap`` accepts, so callers keep their exact tests and
+    get the same answers without scanning the whole net.
+    """
+
+    __slots__ = ("_boxes", "_tree")
+
+    def __init__(self, boxes: Sequence[_GeometryBounds | None]) -> None:
+        from shapely import STRtree
+
+        self._boxes = tuple(boxes)
+        self._tree = STRtree(
+            [box(*b) if b is not None else Point() for b in self._boxes]
+        )
+
+    def near(self, bounds: _GeometryBounds | None) -> list[int]:
+        if bounds is None:
+            return []
+        # Twice the tolerance keeps rounding in the envelope test conservative.
+        margin = 2 * _GEOMETRY_TOLERANCE_MM
+        query = box(
+            bounds[0] - margin,
+            bounds[1] - margin,
+            bounds[2] + margin,
+            bounds[3] + margin,
+        )
+        return sorted(int(index) for index in self._tree.query(query))
+
+
+def _item_index_bounds(item: _ConnectedItem) -> _GeometryBounds | None:
+    """One box holding both the item's full and hole geometry."""
+    boxes = [b for b in (item.full_bounds, item.hole_bounds) if b is not None]
+    if not boxes:
+        return None
+    return (
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    )
+
+
 @dataclass(frozen=True)
 class PcbLayerFlashResolver:
     """Board-scoped direct-connectivity evidence for PTH flash resolution.
@@ -455,12 +505,43 @@ class PcbLayerFlashResolver:
     copper_stack: tuple[str, ...]
     _routing_shapes: dict[
         tuple[tuple[str, object], str], tuple[_GeometryCandidate, ...]
-    ]
-    _items_by_net: dict[tuple[str, object], tuple[_ConnectedItem, ...]]
+    ] = field(default_factory=dict)
+    _items_by_net: dict[tuple[str, object], tuple[_ConnectedItem, ...]] = field(
+        default_factory=dict
+    )
+    # Optional lazy source board; connectivity geometry is built only when a pad
+    # or via actually enables remove_unused_layers and calls _connected_layers().
+    _lazy_board: Any = field(default=None, compare=False, repr=False)
+    _connectivity_built: list[bool] = field(
+        default_factory=lambda: [True], compare=False, repr=False
+    )
+    # Bounds indexes per (net, layer) and per net, built on first use.
+    _routing_index: dict[tuple[tuple[str, object], str], _BoundsIndex] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+    _item_index: dict[tuple[str, object], _BoundsIndex] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     @classmethod
     def from_board(cls, board: Any) -> "PcbLayerFlashResolver":
         stack = copper_layer_stack(board)
+        return cls(
+            copper_stack=stack,
+            _routing_shapes={},
+            _items_by_net={},
+            _lazy_board=board,
+            _connectivity_built=[False],
+        )
+
+    def _ensure_connectivity_built(self) -> None:
+        if self._connectivity_built[0]:
+            return
+        self._connectivity_built[0] = True
+        board = self._lazy_board
+        if board is None:
+            return
+        stack = self.copper_stack
         routing: dict[tuple[tuple[str, object], str], list[_GeometryCandidate]] = (
             defaultdict(list)
         )
@@ -520,11 +601,10 @@ class PcbLayerFlashResolver:
                     )
                 )
 
-        return cls(
-            copper_stack=stack,
-            _routing_shapes={key: tuple(value) for key, value in routing.items()},
-            _items_by_net={key: tuple(value) for key, value in items_by_net.items()},
-        )
+        for key, value in routing.items():
+            self._routing_shapes[key] = tuple(value)
+        for key, value in items_by_net.items():
+            self._items_by_net[key] = tuple(value)
 
     def _connected_layers(
         self,
@@ -533,6 +613,7 @@ class PcbLayerFlashResolver:
         *,
         footprint_owner: int | None = None,
     ) -> set[str]:
+        self._ensure_connectivity_built()
         net = _net_key(item)
         if net is None:
             return set()
@@ -544,7 +625,7 @@ class PcbLayerFlashResolver:
             if any(
                 _bounds_overlap(target_bounds, route.bounds)
                 and geometry.distance(route.geometry) <= _GEOMETRY_TOLERANCE_MM
-                for route in self._routing_shapes.get((net, layer), ())
+                for route in self._near_routes((net, layer), target_bounds)
             )
         }
         conditional_pad = (
@@ -552,7 +633,7 @@ class PcbLayerFlashResolver:
             and _pad_policy_applies(item)
             and bool(getattr(item, "remove_unused_layers", False))
         )
-        for other in self._items_by_net.get(net, ()):
+        for other in self._near_items(net, target_bounds):
             if other.source is item:
                 continue
             if footprint_owner is not None and other.footprint_owner == footprint_owner:
@@ -577,6 +658,30 @@ class PcbLayerFlashResolver:
                 ):
                     connected.add(layer)
         return connected
+
+    def _near_routes(
+        self, key: tuple[tuple[str, object], str], bounds: _GeometryBounds | None
+    ) -> Sequence[_GeometryCandidate]:
+        routes = self._routing_shapes.get(key, ())
+        if len(routes) < _INDEX_MIN_CANDIDATES:
+            return routes
+        index = self._routing_index.get(key)
+        if index is None:
+            index = self._routing_index[key] = _BoundsIndex([r.bounds for r in routes])
+        return [routes[i] for i in index.near(bounds)]
+
+    def _near_items(
+        self, net: tuple[str, object], bounds: _GeometryBounds | None
+    ) -> Sequence[_ConnectedItem]:
+        items = self._items_by_net.get(net, ())
+        if len(items) < _INDEX_MIN_CANDIDATES:
+            return items
+        index = self._item_index.get(net)
+        if index is None:
+            index = self._item_index[net] = _BoundsIndex(
+                [_item_index_bounds(item) for item in items]
+            )
+        return [items[i] for i in index.near(bounds)]
 
     def via_flash_layers(self, via: Any) -> tuple[str, ...]:
         if not self.copper_stack:
@@ -607,6 +712,40 @@ class PcbLayerFlashResolver:
             self.copper_stack,
             connected_layers=connected,
         )
+
+    def via_flashes_layer(self, via: Any, layer: str) -> bool:
+        """Return whether ``via`` flashes copper on ``layer`` without unnecessary connectivity work."""
+        if not self.copper_stack:
+            return layer in tuple(str(entry) for entry in getattr(via, "layers", ()) or ())
+        physical = copper_span_layers(getattr(via, "layers", ()) or (), self.copper_stack)
+        if layer not in physical:
+            return False
+        if not bool(getattr(via, "remove_unused_layers", False)) or bool(
+            getattr(via, "start_end_only", False)
+        ):
+            return layer in effective_copper_flash_layers(
+                via,
+                self.copper_stack,
+                connected_layers=(),
+            )
+        if layer not in _conditional_layers(via, physical):
+            return True
+        return layer in self.via_flash_layers(via)
+
+    def pad_flashes_layer(self, pad: Any, footprint: Any, layer: str) -> bool:
+        """Return whether ``pad`` is present on ``layer`` without unnecessary connectivity work."""
+        if not self.copper_stack:
+            return layer in tuple(str(entry) for entry in getattr(pad, "layers", ()) or ())
+        if not layer.endswith(".Cu"):
+            return layer in effective_item_layers(pad, self.copper_stack, connected_layers=())
+        physical = pad_copper_layers(getattr(pad, "layers", ()) or (), self.copper_stack)
+        if layer not in physical:
+            return False
+        if not (_pad_policy_applies(pad) and bool(getattr(pad, "remove_unused_layers", False))):
+            return True
+        if layer not in _conditional_layers(pad, physical):
+            return True
+        return layer in self.pad_item_layers(pad, footprint)
 
     def pad_item_layers(self, pad: Any, footprint: Any) -> tuple[str, ...]:
         if not self.copper_stack:

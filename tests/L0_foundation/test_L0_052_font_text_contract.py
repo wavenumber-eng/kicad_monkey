@@ -5,7 +5,6 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
-import subprocess
 from typing import Any
 
 import msgspec
@@ -27,7 +26,7 @@ from kicad_monkey.contracts.generated import (
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-VECTORS = PACKAGE_ROOT / "tests/parity/font_text_a0_vectors.json"
+VECTORS = Path(__file__).resolve().parent / "vectors" / "font_text_a0_vectors.json"
 SCHEMA_ROOT = PACKAGE_ROOT / "contracts/generated/schema"
 
 
@@ -361,23 +360,3 @@ def test_text_safe_integer_vectors_match_schema_and_python() -> None:
         else:
             with pytest.raises(msgspec.ValidationError):
                 decode_shaping_record_a0(json.dumps(candidate).encode())
-
-
-def test_focused_native_contract_suite_passes() -> None:
-    completed = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--locked",
-            "--package",
-            "kicad-monkey-contracts",
-            "--test",
-            "font_text_contracts",
-        ],
-        cwd=PACKAGE_ROOT,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr

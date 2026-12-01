@@ -199,6 +199,31 @@ def iter_symbol_pins(
             yield (pin.number, wx, wy, pin)
 
 
+def _placed_pin_uuids(symbol: SchSymbol, lib_symbol: LibSymbol) -> dict[int, str]:
+    """Each library pin's own saved pin UUID on a placed symbol, by ``id(pin)``.
+
+    KiCad gives every library pin its own placed pin. ``SCH_SYMBOL::updatePins``
+    (eeschema/sch_symbol.cpp:1201-1286) hands the saved ``(pin "N" (uuid ..))``
+    entries of one number, in saved order, to the library pins of that number,
+    over every unit of the placed body style. Pins that share a number keep
+    separate UUIDs; a pin left without a saved entry gets none.
+    """
+    saved: dict[str, list[str]] = {}
+    for pin in getattr(symbol, "pins", ()) or ():
+        number = str(getattr(pin, "number", "") or "")
+        saved.setdefault(number, []).append(str(getattr(pin, "uuid", "") or ""))
+    convert = int(getattr(symbol, "convert", 0) or 0)
+    found: dict[int, str] = {}
+    for sub in lib_symbol.subsymbols:
+        if convert and sub.style and sub.style != convert:
+            continue
+        for pin in sub.pins:
+            queue = saved.get(str(pin.number or ""))
+            if queue:
+                found[id(pin)] = queue.pop(0)
+    return found
+
+
 # ---------------------------------------------------------------------------
 # CoordinateIndex — spatial hash with grid snapping
 # ---------------------------------------------------------------------------

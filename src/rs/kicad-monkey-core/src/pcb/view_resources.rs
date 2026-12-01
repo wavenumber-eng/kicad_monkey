@@ -42,7 +42,9 @@ impl PcbView<'_> {
                 PcbEmbeddedFileOwner::EmbeddedFootprint { .. } => {
                     self.selection.contains(PcbFamily::FootprintEmbeddedFiles)
                 }
-                PcbEmbeddedFileOwner::StandaloneFootprint => false,
+                PcbEmbeddedFileOwner::StandaloneFootprint | PcbEmbeddedFileOwner::Schematic => {
+                    false
+                }
             })
             .map(|indexed| embedded_file_from_span(self.source, indexed, self.limits))
     }
@@ -74,11 +76,7 @@ impl PcbView<'_> {
 
     /// Decode and checksum-verify one zstd/base64 payload on demand.
     #[cfg(feature = "embedded-resource-zstd")]
-    pub fn decode_embedded_file(
-        &self,
-        file: &PcbEmbeddedFile,
-        limits: PcbEmbeddedDecodeLimits,
-    ) -> Result<Option<Vec<u8>>, Error> {
+    pub fn decode_embedded_file(&self, file: &PcbEmbeddedFile) -> Result<Option<Vec<u8>>, Error> {
         if !self
             .embedded_files
             .iter()
@@ -92,6 +90,6 @@ impl PcbView<'_> {
                 ),
             ));
         }
-        decoded_data(self.source, file, limits)
+        decoded_data(self.source, file)
     }
 }

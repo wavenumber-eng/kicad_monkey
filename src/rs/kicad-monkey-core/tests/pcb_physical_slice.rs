@@ -116,22 +116,6 @@ fn physical_views_are_selective_and_limits_fail_closed() {
         .kind,
         ErrorKind::ResourceLimit
     );
-    let view = PcbView::parse(
-        PHYSICAL,
-        PcbLimits {
-            max_pad_children: 2,
-            ..PcbLimits::default()
-        },
-    )
-    .expect("hole decode remains lazy");
-    assert_eq!(
-        view.holes()
-            .next()
-            .expect("hole")
-            .expect_err("pad child limit")
-            .kind,
-        ErrorKind::ResourceLimit
-    );
 }
 
 #[test]

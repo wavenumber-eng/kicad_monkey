@@ -32,6 +32,8 @@ from kicad_monkey.kicad_sexpr import parse_sexp
 
 from conftest import get_schematic_files, get_schematic_test_ids
 
+pytestmark = pytest.mark.release
+
 SCHEMATIC_FILES = get_schematic_files()
 
 

@@ -33,6 +33,8 @@ pub enum PcbFamily {
     Profile,
     /// Embedded resource declarations owned by board footprints.
     FootprintEmbeddedFiles,
+    /// Zones and rule areas owned by board footprints.
+    FootprintZones,
 }
 
 /// A compact, allocation-free set of requested PCB families.
@@ -40,7 +42,7 @@ pub enum PcbFamily {
 pub struct PcbSelection(u32);
 
 impl PcbSelection {
-    const FAMILY_COUNT: u32 = PcbFamily::FootprintEmbeddedFiles as u32 + 1;
+    const FAMILY_COUNT: u32 = PcbFamily::FootprintZones as u32 + 1;
     const ALL_MASK: u32 = (1 << Self::FAMILY_COUNT) - 1;
 
     pub const fn none() -> Self {
@@ -91,6 +93,7 @@ impl PcbSelection {
             | family_mask(PcbFamily::Holes)
             | family_mask(PcbFamily::FootprintTransforms)
             | family_mask(PcbFamily::FootprintEmbeddedFiles)
+            | family_mask(PcbFamily::FootprintZones)
             | family_mask(PcbFamily::Profile),
     );
 
@@ -99,6 +102,7 @@ impl PcbSelection {
             | family_mask(PcbFamily::Segments)
             | family_mask(PcbFamily::Vias)
             | family_mask(PcbFamily::Zones)
+            | family_mask(PcbFamily::FootprintZones)
             | family_mask(PcbFamily::Arcs),
     );
 

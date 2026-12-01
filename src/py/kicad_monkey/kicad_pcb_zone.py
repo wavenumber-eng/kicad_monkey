@@ -6,13 +6,16 @@ Zone elements including copper pours, keepout areas, and placement rule areas.
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
 
 from .kicad_sexpr import QuotedString, SexpList
+from .kicad_sexp_preserve import SexpReader, _clone_item, append_unclaimed, preserve_uuid
 from .kicad_base import (
     PlacementSourceType,
     find_element,
@@ -37,6 +40,9 @@ class ZonePlacement:
     enabled: bool = False
     source_type: PlacementSourceType = PlacementSourceType.SHEETNAME
     source: str = ""
+    # Constructed records are resolved authored inputs. Parsed absence is kept
+    # separately so consumers cannot mistake the effective false for a declaration.
+    has_enabled: bool = field(default=True, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> Optional['ZonePlacement']:
@@ -47,36 +53,44 @@ class ZonePlacement:
                 (placement (enabled yes/no) (component_class "value"))
                 (placement (enabled yes/no) (group "value"))
         """
-        placement_elem = find_element(sexp, 'placement')
+        declarations = find_all_elements(sexp, 'placement')
+        if len(declarations) > 1:
+            raise ValueError('zone placement repeated stanzas require qualified ordered interpretation')
+        placement_elem = declarations[0] if declarations else None
         if not placement_elem:
             return None
 
-        enabled = get_value(placement_elem, 'enabled', 'no') == 'yes'
-
-        # Determine source type and value
+        enabled = False
+        has_enabled = False
         source_type = PlacementSourceType.SHEETNAME
         source = ""
-
-        sheetname_elem = find_element(placement_elem, 'sheetname')
-        if sheetname_elem and len(sheetname_elem) > 1:
-            source_type = PlacementSourceType.SHEETNAME
-            source = unquote_string(sheetname_elem[1])
-        else:
-            component_class_elem = find_element(placement_elem, 'component_class')
-            if component_class_elem and len(component_class_elem) > 1:
-                source_type = PlacementSourceType.COMPONENT_CLASS
-                source = unquote_string(component_class_elem[1])
+        source_types = {'sheetname': PlacementSourceType.SHEETNAME,
+                        'component_class': PlacementSourceType.COMPONENT_CLASS,
+                        'group': PlacementSourceType.GROUP_PLACEMENT}
+        # Pinned parseZONE validates each declaration and updates in source order.
+        for row in placement_elem[1:]:
+            if not isinstance(row, list) or len(row) != 2:
+                raise ValueError("zone placement declaration requires one value")
+            key, value = row
+            if not isinstance(key, str) or isinstance(key, QuotedString):
+                raise ValueError("zone placement declaration requires a Source keyword")
+            if key == 'enabled':
+                if not isinstance(value, str) or isinstance(value, QuotedString) or value not in {'yes', 'no'}:
+                    raise ValueError("zone placement enabled requires unquoted yes or no")
+                enabled, has_enabled = value == 'yes', True
+            elif key in source_types:
+                if not isinstance(value, str):
+                    raise ValueError("zone placement selector requires a Source string")
+                source_type, source = source_types[key], unquote_string(value)
             else:
-                group_elem = find_element(placement_elem, 'group')
-                if group_elem and len(group_elem) > 1:
-                    source_type = PlacementSourceType.GROUP_PLACEMENT
-                    source = unquote_string(group_elem[1])
-
-        return cls(enabled=enabled, source_type=source_type, source=source)
+                raise ValueError("unknown zone placement declaration")
+        return cls(enabled=enabled, has_enabled=has_enabled, source_type=source_type, source=source)
 
     def to_sexp(self) -> list:
         """Serialize to KiCad s-expression format."""
-        result: SexpList = ['placement', ['enabled', 'yes' if self.enabled else 'no']]
+        result: SexpList = ['placement']
+        if self.has_enabled:
+            result.append(['enabled', 'yes' if self.enabled else 'no'])
 
         # Output appropriate source type element
         if self.source_type == PlacementSourceType.SHEETNAME:
@@ -100,17 +114,24 @@ class Keepout:
 
     @classmethod
     def from_sexp(cls, sexp: list) -> Optional['Keepout']:
-        keepout_elem = find_element(sexp, 'keepout')
-        if not keepout_elem:
+        declarations = find_all_elements(sexp, 'keepout')
+        if not declarations:
             return None
-
-        return cls(
-            tracks=str(get_value(keepout_elem, 'tracks', 'not_allowed')),
-            vias=str(get_value(keepout_elem, 'vias', 'not_allowed')),
-            pads=str(get_value(keepout_elem, 'pads', 'not_allowed')),
-            copperpour=str(get_value(keepout_elem, 'copperpour', 'not_allowed')),
-            footprints=str(get_value(keepout_elem, 'footprints', 'not_allowed'))
-        )
+        values = dict(tracks='not_allowed', vias='not_allowed', pads='allowed',
+                      copperpour='not_allowed', footprints='allowed')
+        # Pinned parseZONE resets the two newer defaults at each keepout
+        # stanza, then updates every authored restriction in source order.
+        for declaration in declarations:
+            values.update(pads='allowed', footprints='allowed')
+            for row in declaration[1:]:
+                if (not isinstance(row, list) or len(row) != 2
+                    or not isinstance(row[0], str) or isinstance(row[0], QuotedString)
+                    or row[0] not in values or not isinstance(row[1], str)
+                    or isinstance(row[1], QuotedString)
+                    or row[1] not in {'allowed', 'not_allowed'}):
+                    raise ValueError('keepout requires known restriction and allowed/not_allowed atom')
+                values[row[0]] = row[1]
+        return cls(**values)
 
     def to_sexp(self) -> list:
         return ['keepout',
@@ -121,24 +142,54 @@ class Keepout:
                 ['footprints', self.footprints]]
 
 
+def _parse_zone_pts(pts_elem: Optional[list]) -> Tuple[List[Tuple[float, float]], List[list]]:
+    """Parse ``(pts ...)`` returning ``(xy_points, pts_segments)``.
+
+    When the polygon contains only ``(xy x y)`` children, ``pts_segments`` is
+    left empty for zero overhead. When ``(arc ...)`` or other non-``xy``
+    children appear, ``pts_segments`` retains the exact ordered child list so
+    round-trip preserves curved edges verbatim.
+    """
+    points: List[Tuple[float, float]] = []
+    if not pts_elem:
+        return points, []
+    pts_segments: List[list] = []
+    has_non_xy = False
+    for child in pts_elem[1:]:
+        if not isinstance(child, list) or not child:
+            has_non_xy = True
+            pts_segments.append(_clone_item(child))
+            continue
+        if child[0] == 'xy' and len(child) >= 3:
+            points.append((float(child[1]), float(child[2])))
+        else:
+            has_non_xy = True
+        pts_segments.append(_clone_item(child))
+    return points, (pts_segments if has_non_xy else [])
+
+
 @dataclass
 class ZonePolygon:
     """A polygon within a zone."""
     points: List[Tuple[float, float]] = field(default_factory=list)
+    pts_segments: List[list] = field(default_factory=list, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'ZonePolygon':
-        pts_elem = find_element(sexp, 'pts')
-        points = []
-        if pts_elem:
-            for xy in find_all_elements(pts_elem, 'xy'):
-                if len(xy) >= 3:
-                    points.append((float(xy[1]), float(xy[2])))
-        return cls(points=points)
+        reader = SexpReader(sexp)
+        pts_elem = reader.take_last('pts')
+        points, pts_segments = _parse_zone_pts(pts_elem)
+        return cls(points=points, pts_segments=pts_segments, _unknown_sexp=reader.remaining())
 
     def to_sexp(self) -> list:
-        pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
-        return ['polygon', pts]
+        if self.pts_segments:
+            pts = ['pts'] + [_clone_item(seg) for seg in self.pts_segments]
+        else:
+            pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
+        result: SexpList = ['polygon', pts]
+        append_unclaimed(result, self._unknown_sexp)
+        return result
 
 
 @dataclass
@@ -147,30 +198,49 @@ class FilledPolygon:
     layer: str
     island: bool = False
     points: List[Tuple[float, float]] = field(default_factory=list)
+    pts_segments: List[list] = field(default_factory=list, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'FilledPolygon':
-        layer = unquote_string(get_value(sexp, 'layer', ''))
-        # `(island)` parses as a sub-list ['island'] not a bare token, so
-        # has_flag() (which checks `name in sexp`) misses it. Use
-        # find_element instead.
-        island = find_element(sexp, 'island') is not None
-        pts_elem = find_element(sexp, 'pts')
-        points = []
-        if pts_elem:
-            for xy in find_all_elements(pts_elem, 'xy'):
-                if len(xy) >= 3:
-                    points.append((float(xy[1]), float(xy[2])))
-        return cls(layer=layer, island=island, points=points)
+        reader = SexpReader(sexp)
+        layer = unquote_string(reader.take_value('layer', ''))
+        declarations = reader.take_all('island')
+        if len(declarations) > 1:
+            raise ValueError('filled polygon repeated island forms are not qualified Source grammar')
+        island = False
+        if declarations:
+            declaration = declarations[0]
+            if len(declaration) == 1:
+                island = True
+            elif (len(declaration) == 2 and isinstance(declaration[1], str)
+                and not isinstance(declaration[1], QuotedString)
+                and declaration[1] in {'yes', 'no', 'true', 'false'}):
+                island = declaration[1] in {'yes', 'true'}
+            else:
+                raise ValueError('filled polygon island requires one known boolean atom or bare form')
+        pts_elem = reader.take_last('pts')
+        points, pts_segments = _parse_zone_pts(pts_elem)
+        return cls(
+            layer=layer,
+            island=island,
+            points=points,
+            pts_segments=pts_segments,
+            _unknown_sexp=reader.remaining(),
+        )
 
     def to_sexp(self) -> list:
-        pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
-        result = ['filled_polygon', ['layer', QuotedString(self.layer)]]
+        if self.pts_segments:
+            pts = ['pts'] + [_clone_item(seg) for seg in self.pts_segments]
+        else:
+            pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
+        result: SexpList = ['filled_polygon', ['layer', QuotedString(self.layer)]]
         if self.island:
             # KiCad emits `(island)` as a single-element sub-list, NOT
             # a bare `island` token (the latter would confuse the parser).
             result.append(['island'])
         result.append(pts)
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -220,6 +290,24 @@ class Zone:
     layer_properties: List[Tuple[str, Tuple[float, float]]] = field(default_factory=list)
     polygons: List[ZonePolygon] = field(default_factory=list)
     filled_polygons: List[FilledPolygon] = field(default_factory=list)
+    connect_pads_mode: Optional[str] = field(default=None, kw_only=True)
+    # KiCad 9/10 zone fill options (Issue #95: corner smoothing + hatch fill)
+    fill_mode: Optional[str] = field(default=None, kw_only=True)
+    fill_smoothing: Optional[str] = field(default=None, kw_only=True)
+    fill_smoothing_radius: Optional[float] = field(default=None, kw_only=True)
+    hatch_thickness: Optional[float] = field(default=None, kw_only=True)
+    hatch_gap: Optional[float] = field(default=None, kw_only=True)
+    hatch_orientation: Optional[float] = field(default=None, kw_only=True)
+    hatch_smoothing_level: Optional[int] = field(default=None, kw_only=True)
+    hatch_smoothing_value: Optional[float] = field(default=None, kw_only=True)
+    hatch_border_algorithm: Optional[str] = field(default=None, kw_only=True)
+    hatch_min_hole_area: Optional[float] = field(default=None, kw_only=True)
+    # Teardrop zone attribute: (attr (teardrop (type padvia|track_end)))
+    attr_teardrop_type: Optional[str] = field(default=None, kw_only=True)
+    _has_net: bool = field(default=True, repr=False, compare=False, kw_only=True)
+    _has_filled_areas_thickness: bool = field(default=True, repr=False, compare=False, kw_only=True)
+    _fill_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @property
@@ -235,63 +323,179 @@ class Zone:
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Zone':
-        hatch = find_element(sexp, 'hatch')
-        connect_pads = find_element(sexp, 'connect_pads')
-        fill = find_element(sexp, 'fill')
-        raw_net = get_value(sexp, 'net', 0)
+        reader = SexpReader(sexp)
+        hatch = reader.take_last('hatch')
+        connect_pads_mode = None
+        connect_pads_clearance = 0.5
+        for declaration in reader.take_all('connect_pads'):
+            for value in declaration[1:]:
+                if isinstance(value, str) and not isinstance(value, QuotedString):
+                    if value not in {'yes', 'no', 'thru_hole_only'}:
+                        raise ValueError('zone connect_pads requires a known mode atom')
+                    connect_pads_mode = value
+                elif (isinstance(value, list) and len(value) == 2
+                    and value[0] == 'clearance' and not isinstance(value[0], QuotedString)
+                    and isinstance(value[1], (int, float)) and not isinstance(value[1], bool)
+                    and math.isfinite(value[1])):
+                    connect_pads_clearance = float(value[1])
+                else:
+                    raise ValueError('zone connect_pads requires a finite numeric clearance child')
 
-        explicit_net_name_raw = find_element(sexp, 'net_name')
-        explicit_net_name = unquote_string(get_value(sexp, 'net_name', ''))
+        net_elem = reader.take_last('net')
+        has_net = net_elem is not None
+        raw_net = net_elem[1] if net_elem and len(net_elem) > 1 else 0
+
+        explicit_net_name_raw = reader.take_last('net_name')
+        explicit_net_name = unquote_string(explicit_net_name_raw[1]) if explicit_net_name_raw and len(explicit_net_name_raw) > 1 else ''
         has_net_name = explicit_net_name_raw is not None
         net = NetRef.from_raw_token(raw_net, explicit_name=explicit_net_name)
 
         # Layer assignment: try plural `(layers "A" "B" ...)` first, then
         # fall back to singular `(layer "X")`. Multi-layer / wildcard zones
         # use the plural form; round-tripping requires preserving it.
-        layers_elem = find_element(sexp, 'layers')
+        layers_elem = reader.take_last('layers')
+        single_layer_elem = reader.take_last('layer')
         if layers_elem and len(layers_elem) > 1:
             layers_list = [unquote_string(tok) for tok in layers_elem[1:]]
             layers_plural = True
         else:
-            single = unquote_string(get_value(sexp, 'layer', ''))
+            single = unquote_string(single_layer_elem[1]) if single_layer_elem and len(single_layer_elem) > 1 else ''
             layers_list = [single] if single else []
             layers_plural = False
 
-        polygons = [ZonePolygon.from_sexp(p) for p in find_all_elements(sexp, 'polygon')]
-        filled_polygons = [FilledPolygon.from_sexp(p) for p in find_all_elements(sexp, 'filled_polygon')]
+        polygons = [ZonePolygon.from_sexp(p) for p in reader.take_all('polygon')]
+        filled_polygons = [FilledPolygon.from_sexp(p) for p in reader.take_all('filled_polygon')]
 
-        # Parse keepout settings
+        # Parse keepout settings (strict validation preserved)
         keepout = Keepout.from_sexp(sexp)
+        reader.take_all('keepout')
 
-        # Parse placement rule area settings
+        # Parse placement rule area settings (strict validation preserved)
         placement = ZonePlacement.from_sexp(sexp)
+        reader.take_all('placement')
 
-        # Optional fill metadata: island_removal_mode / island_area_min.
-        island_mode_raw = get_value(fill, 'island_removal_mode', None) if fill else None
-        island_min_raw = get_value(fill, 'island_area_min', None) if fill else None
+        # Parse (fill ...) via nested SexpReader so corner smoothing, hatch
+        # parameters, and any future KiCad 11 fill children survive round-trip.
+        fill_r = reader.take_reader('fill')
+        fill_enabled = False
+        thermal_gap = 0.5
+        thermal_bridge_width = 0.5
+        island_removal_mode: Optional[int] = None
+        island_area_min: Optional[float] = None
+        fill_mode: Optional[str] = None
+        fill_smoothing: Optional[str] = None
+        fill_smoothing_radius: Optional[float] = None
+        hatch_thickness: Optional[float] = None
+        hatch_gap: Optional[float] = None
+        hatch_orientation: Optional[float] = None
+        hatch_smoothing_level: Optional[int] = None
+        hatch_smoothing_value: Optional[float] = None
+        hatch_border_algorithm: Optional[str] = None
+        hatch_min_hole_area: Optional[float] = None
+        fill_unknown: List[Any] = []
+        if fill_r is not None:
+            fill_enabled = fill_r.take_bare_atom('yes')
+            # Legacy invalid `(fill no ...)` must normalize away `'no'`
+            # (pcb_io_kicad_sexpr_parser.cpp rejects bare `no`).
+            fill_r.take_bare_atom('no')
+            mode_raw = fill_r.take_value('mode')
+            if mode_raw is not None:
+                fill_mode = unquote_string(mode_raw)
+            thermal_gap = float(fill_r.take_value('thermal_gap', 0.5))
+            thermal_bridge_width = float(fill_r.take_value('thermal_bridge_width', 0.5))
+            island_mode_raw = fill_r.take_value('island_removal_mode')
+            if island_mode_raw is not None:
+                island_removal_mode = int(island_mode_raw)
+            island_min_raw = fill_r.take_value('island_area_min')
+            if island_min_raw is not None:
+                island_area_min = float(island_min_raw)
+            smoothing_raw = fill_r.take_value('smoothing')
+            if smoothing_raw is not None:
+                fill_smoothing = unquote_string(smoothing_raw)
+            radius_raw = fill_r.take_value('radius')
+            if radius_raw is not None:
+                fill_smoothing_radius = float(radius_raw)
+            ht_raw = fill_r.take_value('hatch_thickness')
+            if ht_raw is not None:
+                hatch_thickness = float(ht_raw)
+            hg_raw = fill_r.take_value('hatch_gap')
+            if hg_raw is not None:
+                hatch_gap = float(hg_raw)
+            ho_raw = fill_r.take_value('hatch_orientation')
+            if ho_raw is not None:
+                hatch_orientation = float(ho_raw)
+            hsl_raw = fill_r.take_value('hatch_smoothing_level')
+            if hsl_raw is not None:
+                hatch_smoothing_level = int(hsl_raw)
+            hsv_raw = fill_r.take_value('hatch_smoothing_value')
+            if hsv_raw is not None:
+                hatch_smoothing_value = float(hsv_raw)
+            hba_raw = fill_r.take_value('hatch_border_algorithm')
+            if hba_raw is not None:
+                hatch_border_algorithm = unquote_string(hba_raw)
+            hmha_raw = fill_r.take_value('hatch_min_hole_area')
+            if hmha_raw is not None:
+                hatch_min_hole_area = float(hmha_raw)
+            fill_unknown = fill_r.remaining()
 
-        # Per-layer (property ...) blocks. Walk top-level children so we
-        # don't accidentally pick up (property ...) elements nested in
-        # placement / keepout sub-trees.
+        # Parse (attr (teardrop (type padvia|track_end))) when present; leave
+        # any unrecognized (attr ...) forms unclaimed for lossless round-trip.
+        attr_teardrop_type: Optional[str] = None
+        for idx in range(1, len(sexp)):
+            elem = sexp[idx]
+            if (
+                not reader.is_claimed(idx)
+                and isinstance(elem, list)
+                and len(elem) == 2
+                and elem[0] == 'attr'
+                and isinstance(elem[1], list)
+                and len(elem[1]) == 2
+                and elem[1][0] == 'teardrop'
+                and isinstance(elem[1][1], list)
+                and len(elem[1][1]) == 2
+                and elem[1][1][0] == 'type'
+            ):
+                attr_teardrop_type = unquote_string(elem[1][1][1])
+                reader.claim(idx)
+
+        # Per-layer (property ...) blocks with (hatch_position (xy ...)).
+        # Only claim property elements we actually model; other property forms
+        # remain in `_unknown_sexp`.
         layer_properties: List[Tuple[str, Tuple[float, float]]] = []
-        for prop_elem in find_all_elements(sexp, 'property'):
-            layer_name = unquote_string(get_value(prop_elem, 'layer', ''))
-            hp_elem = find_element(prop_elem, 'hatch_position')
-            if hp_elem:
-                xy_elem = find_element(hp_elem, 'xy')
-                if xy_elem and len(xy_elem) >= 3:
-                    layer_properties.append(
-                        (layer_name, (float(xy_elem[1]), float(xy_elem[2])))
-                    )
+        for idx in range(1, len(sexp)):
+            if reader.is_claimed(idx):
+                continue
+            prop_elem = sexp[idx]
+            if isinstance(prop_elem, list) and prop_elem and prop_elem[0] == 'property':
+                hp_elem = find_element(prop_elem, 'hatch_position')
+                if hp_elem:
+                    xy_elem = find_element(hp_elem, 'xy')
+                    if xy_elem and len(xy_elem) >= 3:
+                        layer_name = unquote_string(get_value(prop_elem, 'layer', ''))
+                        layer_properties.append(
+                            (layer_name, (float(xy_elem[1]), float(xy_elem[2])))
+                        )
+                        reader.claim(idx)
 
-        locked_elem = find_element(sexp, 'locked')
-        locked = bool(locked_elem) and (
-            len(locked_elem) <= 1
-            or unquote_string(locked_elem[1]).lower() in ('yes', 'true', '1')
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
+
+        zone_name_raw = reader.take_value('name')
+        zone_name = unquote_string(zone_name_raw) if zone_name_raw is not None else None
+        if zone_name == '':
+            zone_name = None
+
+        fat_elem = reader.take_last('filled_areas_thickness')
+        has_fat = fat_elem is not None
+        filled_areas_thickness = (
+            unquote_string(fat_elem[1]).lower() == 'yes'
+            if fat_elem and len(fat_elem) > 1
+            else False
         )
 
-        zone_name_raw = unquote_string(get_value(sexp, 'name'))
-        zone_name = zone_name_raw if zone_name_raw else None
+        priority = int(reader.take_value('priority', 0))
+        min_thickness = float(reader.take_value('min_thickness', 0.25))
+        uuid = preserve_uuid(reader.take_value('uuid'))
 
         instance = cls(
             net=net,
@@ -299,33 +503,50 @@ class Zone:
             layers=layers_list,
             layers_plural=layers_plural,
             locked=locked,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=uuid,
             name=zone_name,
             hatch_style=hatch[1] if hatch and len(hatch) > 1 else 'edge',
             hatch_pitch=float(hatch[2]) if hatch and len(hatch) > 2 else 0.5,
-            priority=int(get_value(sexp, 'priority', 0)),
-            connect_pads_clearance=float(get_value(connect_pads, 'clearance', 0.5)) if connect_pads else 0.5,
-            min_thickness=float(get_value(sexp, 'min_thickness', 0.25)),
-            filled_areas_thickness=get_value(sexp, 'filled_areas_thickness') == 'yes',
-            fill_enabled=fill[1] == 'yes' if fill and len(fill) > 1 else False,
-            thermal_gap=float(get_value(fill, 'thermal_gap', 0.5)) if fill else 0.5,
-            thermal_bridge_width=float(get_value(fill, 'thermal_bridge_width', 0.5)) if fill else 0.5,
-            island_removal_mode=int(island_mode_raw) if island_mode_raw is not None else None,
-            island_area_min=float(island_min_raw) if island_min_raw is not None else None,
+            priority=priority,
+            connect_pads_clearance=connect_pads_clearance,
+            connect_pads_mode=connect_pads_mode,
+            min_thickness=min_thickness,
+            filled_areas_thickness=filled_areas_thickness,
+            fill_enabled=fill_enabled,
+            thermal_gap=thermal_gap,
+            thermal_bridge_width=thermal_bridge_width,
+            island_removal_mode=island_removal_mode,
+            island_area_min=island_area_min,
             keepout=keepout,
             placement=placement,
             layer_properties=layer_properties,
             polygons=polygons,
             filled_polygons=filled_polygons,
+            fill_mode=fill_mode,
+            fill_smoothing=fill_smoothing,
+            fill_smoothing_radius=fill_smoothing_radius,
+            hatch_thickness=hatch_thickness,
+            hatch_gap=hatch_gap,
+            hatch_orientation=hatch_orientation,
+            hatch_smoothing_level=hatch_smoothing_level,
+            hatch_smoothing_value=hatch_smoothing_value,
+            hatch_border_algorithm=hatch_border_algorithm,
+            hatch_min_hole_area=hatch_min_hole_area,
+            attr_teardrop_type=attr_teardrop_type,
+            _has_net=has_net,
+            _has_filled_areas_thickness=has_fat,
+            _fill_unknown=fill_unknown,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
         return instance
 
     def to_sexp(self) -> list:
         result: SexpList = ['zone']
-        net_elem = self.net.to_inline_net_sexp()
-        if net_elem:
-            result.append(net_elem)
+        if self._has_net or (self.net.ordinal is not None and self.net.ordinal != 0) or self.net.name:
+            net_elem = self.net.to_inline_net_sexp()
+            if net_elem:
+                result.append(net_elem)
         # Preserve `(net_name "")` even when the name is empty — KiCad
         # emits the empty form when the source had it.
         if self.has_explicit_net_name:
@@ -340,7 +561,7 @@ class Zone:
             result.append(['layers'] + [QuotedString(layer) for layer in self.layers])
         else:
             result.append(['layer', QuotedString(self.layer)])
-        if self.uuid:
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
         # Per pcb_io_kicad_sexpr.cpp:2935-2936, (name "...") sits between
         # uuid and hatch (zone names are typically used by keepout areas).
@@ -351,6 +572,10 @@ class Zone:
         if self.priority > 0:
             result.append(['priority', self.priority])
 
+        # Teardrop zone attribute
+        if self.attr_teardrop_type is not None:
+            result.append(['attr', ['teardrop', ['type', self.attr_teardrop_type]]])
+
         # Add keepout settings if present
         if self.keepout:
             result.append(self.keepout.to_sexp())
@@ -359,9 +584,16 @@ class Zone:
         if self.placement:
             result.append(self.placement.to_sexp())
 
-        result.append(['connect_pads', ['clearance', self.connect_pads_clearance]])
+        connect_pads: SexpList = ['connect_pads']
+        if self.connect_pads_mode is not None:
+            if self.connect_pads_mode not in {'yes', 'no', 'thru_hole_only'}:
+                raise ValueError('zone connect_pads requires a known mode atom')
+            connect_pads.append(self.connect_pads_mode)
+        connect_pads.append(['clearance', self.connect_pads_clearance])
+        result.append(connect_pads)
         result.append(['min_thickness', self.min_thickness])
-        result.append(['filled_areas_thickness', 'yes' if self.filled_areas_thickness else 'no'])
+        if self._has_filled_areas_thickness or self.filled_areas_thickness:
+            result.append(['filled_areas_thickness', 'yes' if self.filled_areas_thickness else 'no'])
 
         # Per pcb_io_kicad_sexpr.cpp:3247-3251, KiCad prints "(fill" and
         # appends a bare "yes" token only when the zone is filled. The parser
@@ -370,12 +602,33 @@ class Zone:
         fill_elem: SexpList = ['fill']
         if not self.keepout and self.fill_enabled:
             fill_elem.append('yes')
+        if self.fill_mode is not None:
+            fill_elem.append(['mode', self.fill_mode])
         if self.island_removal_mode is not None:
             fill_elem.append(['island_removal_mode', self.island_removal_mode])
         if self.island_area_min is not None:
             fill_elem.append(['island_area_min', self.island_area_min])
         fill_elem.append(['thermal_gap', self.thermal_gap])
         fill_elem.append(['thermal_bridge_width', self.thermal_bridge_width])
+        if self.fill_smoothing is not None:
+            fill_elem.append(['smoothing', self.fill_smoothing])
+        if self.fill_smoothing_radius is not None:
+            fill_elem.append(['radius', self.fill_smoothing_radius])
+        if self.hatch_thickness is not None:
+            fill_elem.append(['hatch_thickness', self.hatch_thickness])
+        if self.hatch_gap is not None:
+            fill_elem.append(['hatch_gap', self.hatch_gap])
+        if self.hatch_orientation is not None:
+            fill_elem.append(['hatch_orientation', self.hatch_orientation])
+        if self.hatch_smoothing_level is not None:
+            fill_elem.append(['hatch_smoothing_level', self.hatch_smoothing_level])
+        if self.hatch_smoothing_value is not None:
+            fill_elem.append(['hatch_smoothing_value', self.hatch_smoothing_value])
+        if self.hatch_border_algorithm is not None:
+            fill_elem.append(['hatch_border_algorithm', self.hatch_border_algorithm])
+        if self.hatch_min_hole_area is not None:
+            fill_elem.append(['hatch_min_hole_area', self.hatch_min_hole_area])
+        append_unclaimed(fill_elem, self._fill_unknown)
         result.append(fill_elem)
 
         # Per-layer (property (layer "X") (hatch_position (xy A B))) blocks.
@@ -393,6 +646,7 @@ class Zone:
         for fpoly in self.filled_polygons:
             result.append(fpoly.to_sexp())
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

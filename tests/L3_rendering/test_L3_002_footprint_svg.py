@@ -25,7 +25,8 @@ log = logging.getLogger(__name__)
 # Test case directories
 INPUT_DIR = FOOTPRINT_SVG_DIR / "input"
 REFERENCE_DIR = FOOTPRINT_SVG_DIR / "reference_output"
-OUTPUT_DIR = FOOTPRINT_SVG_DIR / "output"
+# Generated SVGs stay in the stratum's ignored output tree; the corpus is read-only.
+OUTPUT_DIR = Path(__file__).parent / "output" / "footprint_svg"
 
 # Layers to test
 TEST_LAYERS = ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS", "F.Fab", "B.Fab", "F.Mask", "B.Mask"]

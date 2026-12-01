@@ -65,6 +65,7 @@ from .kicad_stroke_decompose import (
 )
 from .kicad_primitives import Stroke
 from .kicad_text_variables import (
+    substitute_footprint_text_variables,
     object_property_text_variables,
     substitute_text_variables,
 )
@@ -236,7 +237,7 @@ def _resolved_fp_text_value(
         raw = lookup.get("Reference", lookup.get("REFERENCE", raw))
     elif kind == "value":
         raw = lookup.get("Value", lookup.get("VALUE", raw))
-    return substitute_text_variables(raw, lookup)
+    return substitute_footprint_text_variables(raw, lookup)
 
 
 def fp_text_to_op(
@@ -799,7 +800,7 @@ def pad_drill_to_ops(
 # ---------------------------------------------------------------------------
 
 
-def footprint_to_record(footprint: "KiCadFootprint") -> KiCadPlotterRecord:
+def footprint_to_record(footprint: "KiCadFootprint", *, primary_errors=None) -> KiCadPlotterRecord:
     """
     Convert a :class:`KiCadFootprint` to a :class:`KiCadPlotterRecord`.
 
@@ -809,20 +810,31 @@ def footprint_to_record(footprint: "KiCadFootprint") -> KiCadPlotterRecord:
         fp_rects → fp_polys → pads
     """
     ops: list[KiCadPlotterOp] = []
-    variables = _footprint_text_variables(footprint.properties)
+    from .kicad_footprint_primary_fields import (
+        _plot_primary_fields,
+        _primary_property_names,
+    )
 
-    # Reference + Value first (matches to_sexp ordering), then others.
-    ref_prop = next((p for p in footprint.properties if p.name == "Reference"), None)
-    val_prop = next((p for p in footprint.properties if p.name == "Value"), None)
+    _values, primary_fields = _plot_primary_fields(footprint, primary_errors=primary_errors)
+    # The footprint's text source is validated once, not per property.
     other_props = [
-        p for p in footprint.properties if p.name not in ("Reference", "Value")
+        p
+        for p, name in zip(
+            footprint.properties, _primary_property_names(footprint), strict=True
+        )
+        if name is None
     ]
-    for prop in [p for p in (ref_prop, val_prop) if p is not None] + other_props:
+    from .kicad_text_variables import footprint_text_variables
+
+    variables = footprint_text_variables(footprint)
+    for prop in primary_fields + other_props:
         op = property_to_op(prop)
         if op is not None:
             ops.append(_op_with_layer(op, prop.layer))
 
     for txt in footprint.fp_texts:
+        if txt.text_type in {"reference", "value"}:
+            continue  # The effective primary owner was emitted above exactly once.
         op = fp_text_to_op(txt, variables=variables)
         if op is not None:
             ops.append(_op_with_layer(op, txt.layer))

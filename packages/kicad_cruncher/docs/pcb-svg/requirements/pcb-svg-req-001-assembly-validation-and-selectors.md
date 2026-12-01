@@ -23,7 +23,8 @@ following follow-up obligations recovered from the deleted
 - Manually verify the `hlr_test` HLR outline against footprint pads and body in
   generated SVG coordinates.
 - Add an L3 `pad_bounds` test for a synthetic no-model footprint.
-- Add component selector groups after exact component overrides are stable.
+- Add list selectors for `components` keys. Exact, prefix/wildcard and range
+  selector keys are in place.
 - Keep selector shapes explicit: exact designator, list, wildcard/prefix, and
   designator range.
 - Continue to keep `docs/design/cli/pcb-svg.html`,

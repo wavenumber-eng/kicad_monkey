@@ -21,14 +21,18 @@
     <li>Rust 1.95 for native CLI development</li>
   </ul>
 
-  <h2>Development Commands</h2>
+  <h2>Python Development Commands</h2>
   <pre><code>uv sync --extra test
 uv run kicad-cruncher --help
-uv run rack run --all
-uv run pytest -q tests/L3_public_workflows/test_L3_012_rust_cli_install.py
-cargo test -p kicad-cruncher-cli --all-targets
+uv run rack run L0_public_cli
+uv run rack run L3_008 L3_009 L3_010
 uv run python -m build
 uv run twine check dist/*</code></pre>
+
+  <h2>Separate Rust Development</h2>
+  <p>Rust builds and qualification are independent of Python command operation.</p>
+  <pre><code>cargo test -p kicad-cruncher-cli --all-targets
+uv run pytest -q tests/L3_public_workflows/test_L3_012_rust_cli_install.py</code></pre>
 
   <h2>Artifact Policy</h2>
   <p>

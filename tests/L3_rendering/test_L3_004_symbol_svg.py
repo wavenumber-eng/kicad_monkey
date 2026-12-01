@@ -18,6 +18,7 @@ Comparison Algorithm:
 - Colors deferred (theming rules apply)
 """
 
+from pathlib import Path
 import re
 
 import pytest
@@ -30,7 +31,8 @@ from svg.compare_svg_elements import compare_svgs, create_overlay_diff
 CASES_DIR = get_kicad_topic_dir("symbol_svg")
 INPUT_DIR = CASES_DIR / "input"
 REFERENCE_DIR = CASES_DIR / "reference_output"
-OUTPUT_DIR = CASES_DIR / "output"
+# Generated SVGs stay in the stratum's ignored output tree; the corpus is read-only.
+OUTPUT_DIR = Path(__file__).parent / "output" / "symbol_svg"
 DIFF_DIR = OUTPUT_DIR / "diff"
 
 

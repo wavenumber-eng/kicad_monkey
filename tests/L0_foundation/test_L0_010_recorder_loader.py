@@ -2,9 +2,9 @@
 Test L0_010: Recorder JSON loader (Phase F-6)
 
 Pure-unit coverage for ``kicad_recorder_loader``: translates a
-``kicad.plotter_recorder.v1`` JSON dump (produced by the KiCad-side
-``RECORDER_PLOTTER`` patch) into a canonical ``kicad.plotter_ir.a0``
-:class:`KiCadPlotterDocument`.
+``kicad.plotter_recorder.v1`` JSON dump (written by the KiCad recorder
+build's ``RECORDING_PLOTTER`` proxy as ``<prefix>.<output-file-name>.json``)
+into a canonical ``kicad.plotter_ir.a0`` :class:`KiCadPlotterDocument`.
 
 Exercises:
 - Schema validation
@@ -17,6 +17,11 @@ Exercises:
 - Pass-through for ops/fields that match field-for-field
 - Document wrapping (single ``recorder_dump`` record holding all ops)
 - Forward-compat for unknown op kinds (raw string preserved)
+- Proxy additions: unit scaling of nested points, chain arcs, arc shapes
+  and link boxes; source kind from the internal unit; top-level format,
+  output file and plotter configuration kept in extras
+- Real board recordings: the 10.0.8 recorder build's Edge.Cuts SVG and
+  Gerber dumps of the ``board_outline/cutouts`` synthetic case load as PCB
 """
 
 from __future__ import annotations
@@ -38,6 +43,13 @@ from kicad_monkey import (
     translate_recorder_canvas,
     translate_recorder_op,
 )
+from kicad_monkey.kicad_recorder_loader import (
+    RECORDER_METADATA_KINDS,
+    RECORDER_NON_DRAWING_KINDS,
+    RECORDER_STATE_KINDS,
+    recorder_source_kind,
+)
+from kicad_monkey.testing.synthetics import synthetic_case
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +109,14 @@ def test_translate_start_plot_renames_page_number():
     )
     assert op.kind == KiCadPlotterOpKind.START_PLOT
     assert op.payload == {"page_name": "3"}
+
+
+def test_translate_start_plot_keeps_page_name_and_number_when_both_given():
+    # PDF plots pass the page name as well as the page number.
+    op = translate_recorder_op(
+        {"kind": "StartPlot", "payload": {"page_number": "2", "page_name": "Power"}}
+    )
+    assert op.payload == {"page_number": "2", "page_name": "Power"}
 
 
 def test_translate_set_page_settings_renames_type():
@@ -416,9 +436,11 @@ def test_load_recorder_dict_object_id_from_document_id():
 
 
 def test_load_recorder_dict_object_id_from_source_path_stem():
-    doc = load_recorder_dict(_minimal_recorder_dict(), source_path="/x/y/foo.1.json")
+    doc = load_recorder_dict(
+        _minimal_recorder_dict(), source_path="/x/y/foo.foo.svg.json"
+    )
     # No document_id given - falls back to source path stem
-    assert doc.records[0].object_id == "foo.1"
+    assert doc.records[0].object_id == "foo.foo.svg"
 
 
 def test_load_recorder_dict_default_object_id():
@@ -433,14 +455,15 @@ def test_load_recorder_dict_default_object_id():
 
 def test_load_recorder_file_round_trip(tmp_path: Path):
     payload = _minimal_recorder_dict()
-    file_path = tmp_path / "sample.1.json"
+    # The recorder names each dump <prefix>.<output-file-name>.json.
+    file_path = tmp_path / "sample.sample.svg.json"
     file_path.write_text(json.dumps(payload), encoding="utf-8")
 
     doc = load_recorder_file(file_path)
     assert isinstance(doc, KiCadPlotterDocument)
     assert doc.source_path == str(file_path)
-    assert doc.document_id == "sample.1"
-    assert doc.records[0].object_id == "sample.1"
+    assert doc.document_id == "sample.sample.svg"
+    assert doc.records[0].object_id == "sample.sample.svg"
     assert len(doc.records[0].operations) == 5
 
 
@@ -453,3 +476,321 @@ def test_load_recorder_file_strips_utf8_bom(tmp_path: Path):
 
     doc = load_recorder_file(file_path)
     assert len(doc.records[0].operations) == 5
+
+
+# ---------------------------------------------------------------------------
+# RECORDING_PLOTTER proxy additions
+# ---------------------------------------------------------------------------
+
+
+def _viewport_op(ius_per_decimil: float) -> dict:
+    return {
+        "kind": "SetViewport",
+        "payload": {
+            "offset_x_nm": 0,
+            "offset_y_nm": 0,
+            "ius_per_decimil": ius_per_decimil,
+            "scale": 1.0,
+            "mirror": False,
+        },
+    }
+
+
+def _proxy_recorder_dict(ius_per_decimil: float, *ops: dict) -> dict:
+    return {
+        "schema": KICAD_PLOTTER_RECORDER_SCHEMA,
+        "canvas": {"type": "A4", "width_nm": 297000000, "height_nm": 210000000, "portrait": False},
+        "ops": [_viewport_op(ius_per_decimil), *ops],
+        "format": "SVG",
+        "output_file": "demo.svg",
+        "plotter_config": {"creator": "Eeschema-SVG", "layers_to_export": []},
+    }
+
+
+def test_recorder_state_kinds_value():
+    assert RECORDER_STATE_KINDS == {
+        "SetColor",
+        "SetCurrentLineWidth",
+        "SetDash",
+        "SetViewport",
+        "SetPageSettings",
+        "StartPlot",
+        "EndPlot",
+        "StartBlock",
+        "EndBlock",
+        "PenTo",
+    }
+
+
+def test_recorder_metadata_kinds_value():
+    assert RECORDER_METADATA_KINDS == {
+        "SetColorMode",
+        "SetNegative",
+        "SetCreator",
+        "SetTitle",
+        "SetAuthor",
+        "SetSubject",
+        "SetTextMode",
+        "SetSvgCoordinatesFormat",
+        "SetGerberCoordinatesFormat",
+        "SetLayerPolarity",
+        "ClearAllAttributes",
+        "StartPage",
+        "ClosePage",
+        "HyperlinkBox",
+        "HyperlinkMenu",
+        "Bookmark",
+    }
+
+
+def test_recorder_non_drawing_kinds_is_state_and_metadata():
+    assert RECORDER_NON_DRAWING_KINDS == RECORDER_STATE_KINDS | RECORDER_METADATA_KINDS
+
+
+def test_recorder_source_kind_pcb_for_one_nm_internal_unit():
+    assert recorder_source_kind(1.0) == "PCB"
+
+
+def test_recorder_source_kind_sch_for_hundred_nm_internal_unit():
+    assert recorder_source_kind(100.0) == "SCH"
+
+
+def test_recorder_source_kind_sch_without_viewport():
+    assert recorder_source_kind(None) == "SCH"
+
+
+def test_load_recorder_dict_board_recording_is_pcb():
+    doc = load_recorder_dict(_proxy_recorder_dict(2540.0))
+    assert doc.source_kind == "PCB"
+    assert doc.extras["recorder_units"]["nm_per_internal_unit"] == 1.0
+
+
+def test_load_recorder_dict_schematic_recording_is_sch():
+    doc = load_recorder_dict(_proxy_recorder_dict(25.4))
+    assert doc.source_kind == "SCH"
+    assert doc.extras["recorder_units"]["nm_per_internal_unit"] == 100.0
+
+
+def test_load_recorder_dict_explicit_source_kind_wins():
+    doc = load_recorder_dict(_proxy_recorder_dict(2540.0), source_kind="MOD")
+    assert doc.source_kind == "MOD"
+
+
+def test_load_recorder_file_explicit_source_kind_wins(tmp_path: Path):
+    file_path = tmp_path / "r.R_unit1.svg.json"
+    file_path.write_text(json.dumps(_proxy_recorder_dict(25.4)), encoding="utf-8")
+    doc = load_recorder_file(file_path, source_kind="SYM")
+    assert doc.source_kind == "SYM"
+    assert doc.document_id == "r.R_unit1.svg"
+
+
+def test_load_recorder_dict_keeps_format_output_file_and_plotter_config():
+    doc = load_recorder_dict(_proxy_recorder_dict(25.4))
+    assert doc.extras["recorder_format"] == "SVG"
+    assert doc.extras["recorder_output_file"] == "demo.svg"
+    assert doc.extras["recorder_plotter_config"] == {
+        "creator": "Eeschema-SVG",
+        "layers_to_export": [],
+    }
+
+
+def test_load_recorder_dict_without_proxy_keys_has_no_proxy_extras():
+    doc = load_recorder_dict(_minimal_recorder_dict())
+    assert doc.extras == {}
+
+
+def test_load_recorder_dict_scales_thick_rect():
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            25.4,
+            {
+                "kind": "ThickRect",
+                "payload": {"x1": 1, "y1": 2, "x2": 3, "y2": 4, "width_nm": 5},
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    assert op.kind == "ThickRect"
+    assert op.payload == {"x1": 100, "y1": 200, "x2": 300, "y2": 400, "width_nm": 500}
+
+
+def test_load_recorder_dict_scales_thick_poly_polygon_set():
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            25.4,
+            {
+                "kind": "ThickPoly",
+                "payload": {
+                    "polygons": [[[[0, 0], [10, 0], [10, 10]], [[2, 2], [3, 2], [3, 3]]]],
+                    "width_nm": 1,
+                },
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    assert op.kind == "ThickPoly"
+    assert op.payload == {
+        "polygons": [
+            [
+                [[0, 0], [1000, 0], [1000, 1000]],
+                [[200, 200], [300, 200], [300, 300]],
+            ]
+        ],
+        "width_nm": 100,
+    }
+
+
+def test_load_recorder_dict_scales_flash_pad_custom_polygons():
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            2540.0,
+            {
+                "kind": "FlashPadCustom",
+                "payload": {
+                    "x": 7,
+                    "y": 8,
+                    "size_x_nm": 4,
+                    "size_y_nm": 4,
+                    "orient_deg": 0.0,
+                    "outline_count": 1,
+                    "polygons": [[[[0, 0], [4, 0], [4, 4]]]],
+                },
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    # Board plots are already in nm: scaling by 1 leaves every value as is.
+    assert op.payload["polygons"] == [[[[0, 0], [4, 0], [4, 4]]]]
+    assert op.payload["outline_count"] == 1
+    assert (op.payload["x"], op.payload["y"]) == (7, 8)
+
+
+def test_load_recorder_dict_scales_line_chain_arcs_only():
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            25.4,
+            {
+                "kind": "PlotPoly",
+                "payload": {
+                    "points": [[0, 0], [5, 5], [10, 0]],
+                    "fill": "NO_FILL",
+                    "width_nm": 1,
+                    "line_chain": {
+                        "closed": False,
+                        "point_count": 3,
+                        "arcs": [
+                            {"start": [0, 0], "mid": [5, 5], "end": [10, 0], "width_nm": 1}
+                        ],
+                        "point_arc_index": [0, 0, 0],
+                    },
+                },
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    assert op.payload["points"] == [[0, 0], [500, 500], [1000, 0]]
+    assert op.payload["line_chain"] == {
+        "closed": False,
+        "point_count": 3,
+        "arcs": [{"start": [0, 0], "mid": [500, 500], "end": [1000, 0], "width_nm": 100}],
+        "point_arc_index": [0, 0, 0],
+    }
+
+
+def test_load_recorder_dict_scales_thick_arc_shape_points():
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            25.4,
+            {
+                "kind": "ThickArc",
+                "payload": {
+                    "cx": 0.0,
+                    "cy": 0.0,
+                    "start_angle_deg": 0.0,
+                    "sweep_angle_deg": 90.0,
+                    "radius_nm": 10.0,
+                    "width_nm": 1,
+                    "shape": {"start": [10, 0], "mid": [7, 7], "end": [0, 10]},
+                },
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    assert op.payload["radius_nm"] == 1000.0
+    assert op.payload["sweep_angle_deg"] == 90.0
+    assert op.payload["shape"] == {"start": [1000, 0], "mid": [700, 700], "end": [0, 1000]}
+
+
+def test_load_recorder_dict_scales_bookmark_box():
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            25.4,
+            {
+                "kind": "Bookmark",
+                "payload": {"box": [1, 2, 3, 4], "name": "R1", "group": "Symbols"},
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    assert op.kind == "Bookmark"
+    assert op.payload == {"box": [100, 200, 300, 400], "name": "R1", "group": "Symbols"}
+
+
+def test_load_recorder_dict_keeps_text_additions_and_gerber_attributes():
+    gbr = {"aperture_attribute": "AperFunction,SMDPad,CuDef", "net_name": "GND", "copper": True}
+    doc = load_recorder_dict(
+        _proxy_recorder_dict(
+            2540.0,
+            {
+                "kind": "Text",
+                "payload": {
+                    "x": 1,
+                    "y": 2,
+                    "text": "R1",
+                    "size_x_nm": 3,
+                    "size_y_nm": 3,
+                    "mirrored": True,
+                    "keep_upright": False,
+                    "line_spacing": 1.0,
+                    "gbr": gbr,
+                },
+            },
+        )
+    )
+    op = doc.records[0].operations[1]
+    assert op.payload["mirrored"] is True
+    assert op.payload["keep_upright"] is False
+    assert op.payload["line_spacing"] == 1.0
+    assert op.payload["gbr"] == gbr
+
+
+# ---------------------------------------------------------------------------
+# Recorder build dumps of a real board
+# ---------------------------------------------------------------------------
+
+
+def test_load_recorder_file_reads_board_svg_and_gerber_recordings():
+    # The recordings come from scripts/capture_synthetic_references.py. The
+    # board's outer Edge.Cuts rectangle runs from (132, 50) to (210, 106) mm,
+    # and every Edge.Cuts segment lies within it.
+    references = synthetic_case("board_outline", "cutouts") / "reference_output"
+    for name, recorder_format in (
+        ("cutout_test.cutout_test-Edge_Cuts.svg.json", "SVG"),
+        ("cutout_test.cutout_test-Edge_Cuts.gm1.json", "GERBER"),
+    ):
+        doc = load_recorder_file(references / name)
+        assert doc.source_kind == "PCB", name
+        assert doc.extras["recorder_format"] == recorder_format, name
+        segments = [
+            op.payload
+            for op in doc.records[0].operations
+            if op.kind == KiCadPlotterOpKind.THICK_SEGMENT
+        ]
+        assert segments, name
+        for segment in segments:
+            for x, y in (
+                (segment["start_x"], segment["start_y"]),
+                (segment["end_x"], segment["end_y"]),
+            ):
+                assert 132_000_000 <= x <= 210_000_000, (name, segment)
+                assert 50_000_000 <= y <= 106_000_000, (name, segment)

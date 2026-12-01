@@ -1,4 +1,4 @@
-use kicad_monkey_core::{ProjectDocument, ProjectLimits};
+use kicad_monkey_core::ProjectDocument;
 use serde_json::json;
 use std::fs::File;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: project_mutation_gate <input.kicad_pro> <output.kicad_pro>".into());
     }
     let source = std::fs::read(&input)?;
-    let mut document = ProjectDocument::from_reader(source.as_slice(), ProjectLimits::default())?;
+    let mut document = ProjectDocument::from_reader(source.as_slice())?;
     let changed_text = document.set_text_variable("RUST_GATE", "enabled")?;
     document.add_variant("Rust Gate", Some("native parity"))?;
     let renamed = document.rename_variant("Rust Gate", "Rust Gate Renamed")?;

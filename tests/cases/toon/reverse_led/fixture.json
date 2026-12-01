@@ -1,0 +1,1287 @@
+{
+  "source": "synthetic/reverse_led (imported fixture)",
+  "source_sha256": "a6d7011170b5f113bd05cd0844a81f3e2039970f69b9143456513e6daffae4d5",
+  "construction": "Actual imported D1 footprint and unchanged embedded STEP; original source outer profile minus five actual cutouts, booleaned only for this bounded fixture. Circular arcs sampled with maximum 0.00001 mm chord error to produce valid KiCad polygon Edge.Cuts; import duplicates/branches are not retained.",
+  "thickness_mm": 0.8000034799999999,
+  "source_d1": {
+    "source_component_index": 32,
+    "source_designator": "D1",
+    "source_unique_id": "FNLAYKCK",
+    "source_center_mm": [
+      702.78058834,
+      473.69638814
+    ],
+    "source_rotation_deg": 0.0,
+    "source_mount_side": "BOTTOM",
+    "source_bodies": [
+      {
+        "body_index": 0,
+        "model_id": "{2D157085-926C-4904-98F3-D8C449B99E1F}",
+        "model_name": "156120M173000.stp",
+        "model_embedded": true,
+        "body_projection": 1,
+        "model_2d_position_mm": [
+          702.7805324599999,
+          473.69646941999997
+        ],
+        "model_2d_rotation_deg": 0.0,
+        "model_3d_rotation_deg": [
+          180.0,
+          0.0,
+          0.0
+        ],
+        "model_3d_dz_mm": 0.27999944,
+        "body_opacity": 1.0
+      }
+    ],
+    "source_pads": [
+      {
+        "pad_index": 27,
+        "name": "1",
+        "center_source_mm": [
+          701.1845894999999,
+          472.8963872
+        ],
+        "center_imported_kicad_mm": [
+          149.65190615999995,
+          105.80359993999997
+        ],
+        "rotation_deg": 0.0,
+        "hole_diameter_mm": 0.0,
+        "slot_total_length_mm": 0.0,
+        "slot_rotation_source_deg": 0.0,
+        "plated": true,
+        "land_size_mm": [
+          1.20000014,
+          1.20000014
+        ],
+        "tent_top": false,
+        "tent_bottom": false
+      },
+      {
+        "pad_index": 28,
+        "name": "2",
+        "center_source_mm": [
+          701.1845894999999,
+          474.49638908
+        ],
+        "center_imported_kicad_mm": [
+          149.65190615999995,
+          104.20359805999999
+        ],
+        "rotation_deg": 0.0,
+        "hole_diameter_mm": 0.0,
+        "slot_total_length_mm": 0.0,
+        "slot_rotation_source_deg": 0.0,
+        "plated": true,
+        "land_size_mm": [
+          1.20000014,
+          1.20000014
+        ],
+        "tent_top": false,
+        "tent_bottom": false
+      },
+      {
+        "pad_index": 29,
+        "name": "3",
+        "center_source_mm": [
+          704.37658718,
+          474.49638908
+        ],
+        "center_imported_kicad_mm": [
+          152.84390384000005,
+          104.20359805999999
+        ],
+        "rotation_deg": 0.0,
+        "hole_diameter_mm": 0.0,
+        "slot_total_length_mm": 0.0,
+        "slot_rotation_source_deg": 0.0,
+        "plated": true,
+        "land_size_mm": [
+          1.20000014,
+          1.20000014
+        ],
+        "tent_top": false,
+        "tent_bottom": false
+      },
+      {
+        "pad_index": 30,
+        "name": "4",
+        "center_source_mm": [
+          704.37658718,
+          472.8963872
+        ],
+        "center_imported_kicad_mm": [
+          152.84390384000005,
+          105.80359993999997
+        ],
+        "rotation_deg": 0.0,
+        "hole_diameter_mm": 0.0,
+        "slot_total_length_mm": 0.0,
+        "slot_rotation_source_deg": 0.0,
+        "plated": true,
+        "land_size_mm": [
+          1.20000014,
+          1.20000014
+        ],
+        "tent_top": false,
+        "tent_bottom": false
+      },
+      {
+        "pad_index": 160,
+        "name": "MH1",
+        "center_source_mm": [
+          702.7805883399999,
+          473.69638813999995
+        ],
+        "center_imported_kicad_mm": [
+          151.24790499999995,
+          105.00359900000001
+        ],
+        "rotation_deg": 0.0,
+        "hole_diameter_mm": 1.5999993399999999,
+        "slot_total_length_mm": 3.45000072,
+        "slot_rotation_source_deg": 270.0,
+        "plated": false,
+        "land_size_mm": [
+          0.0,
+          3.45000072
+        ],
+        "tent_top": false,
+        "tent_bottom": false
+      }
+    ],
+    "imported_footprint": {
+      "reference": "D1",
+      "position_mm": [
+        151.247905,
+        105.003599
+      ],
+      "rotation_deg": 0.0,
+      "layer": "B.Cu",
+      "models": [
+        {
+          "path": "kicad-embed://156120M173000.stp",
+          "offset_mm": [
+            -6e-05,
+            -8e-05,
+            0.28
+          ],
+          "rotation_deg": [
+            -180.0,
+            0.0,
+            0.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ],
+      "pads": [
+        {
+          "name": "",
+          "shape": "PadShape.OVAL",
+          "position_mm": [
+            0.0,
+            0.0
+          ],
+          "rotation_deg": 0.0,
+          "size_mm": [
+            0.0,
+            3.45
+          ],
+          "drill_oval": true,
+          "drill_size_mm": [
+            1.6,
+            3.45
+          ]
+        },
+        {
+          "name": "1",
+          "shape": "PadShape.RECT",
+          "position_mm": [
+            -1.596,
+            0.8
+          ],
+          "rotation_deg": 0.0,
+          "size_mm": [
+            1.2,
+            1.2
+          ],
+          "drill_oval": false,
+          "drill_size_mm": null
+        },
+        {
+          "name": "2",
+          "shape": "PadShape.RECT",
+          "position_mm": [
+            -1.596,
+            -0.8
+          ],
+          "rotation_deg": 0.0,
+          "size_mm": [
+            1.2,
+            1.2
+          ],
+          "drill_oval": false,
+          "drill_size_mm": null
+        },
+        {
+          "name": "3",
+          "shape": "PadShape.RECT",
+          "position_mm": [
+            1.596,
+            -0.8
+          ],
+          "rotation_deg": 0.0,
+          "size_mm": [
+            1.2,
+            1.2
+          ],
+          "drill_oval": false,
+          "drill_size_mm": null
+        },
+        {
+          "name": "4",
+          "shape": "PadShape.RECT",
+          "position_mm": [
+            1.596,
+            0.8
+          ],
+          "rotation_deg": 0.0,
+          "size_mm": [
+            1.2,
+            1.2
+          ],
+          "drill_oval": false,
+          "drill_size_mm": null
+        }
+      ]
+    },
+    "step": {
+      "inventory_index": 0,
+      "model_id": "{2D157085-926C-4904-98F3-D8C449B99E1F}",
+      "name": "156120M173000.stp",
+      "decompressed_bytes": 213349,
+      "sha256": "ce1f7726f90d38c4fb83c3a0c813f69c42c435810e149eb687414fb64c94a70d",
+      "imported_payload_exact": true
+    }
+  },
+  "source_profile_facts": [
+    {
+      "id": "profile.outer",
+      "operation": "outer",
+      "source_geometry_nm": {
+        "type": "geom.ring2d",
+        "points": [
+          [
+            681786975,
+            469546389
+          ],
+          [
+            681786988,
+            469196387
+          ],
+          [
+            683480589,
+            469196387
+          ],
+          [
+            684623589,
+            468688384
+          ],
+          [
+            685112587,
+            468204390
+          ],
+          [
+            686255587,
+            467696387
+          ],
+          [
+            713480587,
+            467696387
+          ],
+          [
+            719480588,
+            473696388
+          ],
+          [
+            713480587,
+            479696389
+          ],
+          [
+            686255587,
+            479696389
+          ],
+          [
+            685112587,
+            479188386
+          ],
+          [
+            684623589,
+            478704392
+          ],
+          [
+            683480589,
+            478196389
+          ],
+          [
+            681786988,
+            478196389
+          ],
+          [
+            681786988,
+            477846387
+          ],
+          [
+            681786975,
+            474646389
+          ],
+          [
+            681486976,
+            474346389
+          ],
+          [
+            680586975,
+            474346389
+          ],
+          [
+            680586975,
+            473046387
+          ],
+          [
+            681486976,
+            473046387
+          ],
+          [
+            681786975,
+            472746388
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              683475367,
+              467644767
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              686260820,
+              469248033
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              713480587,
+              473696388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              713480587,
+              473696388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              686260814,
+              478144751
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              683475362,
+              479748019
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              681486976,
+              474646389
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              681486976,
+              472746388
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          }
+        ]
+      },
+      "imported_kicad_geometry_mm": {
+        "points": [
+          [
+            130.25429166000004,
+            109.15359813999999
+          ],
+          [
+            130.25430466,
+            109.50360013999995
+          ],
+          [
+            131.94790566000006,
+            109.50360013999995
+          ],
+          [
+            133.0909056600001,
+            110.01160313999998
+          ],
+          [
+            133.57990366,
+            110.49559713999997
+          ],
+          [
+            134.72290366000004,
+            111.00360013999995
+          ],
+          [
+            161.94790366000007,
+            111.00360013999995
+          ],
+          [
+            167.94790466000006,
+            105.00359913999995
+          ],
+          [
+            161.94790366000007,
+            99.00359813999995
+          ],
+          [
+            134.72290366000004,
+            99.00359813999995
+          ],
+          [
+            133.57990366,
+            99.51160113999998
+          ],
+          [
+            133.0909056600001,
+            99.99559513999998
+          ],
+          [
+            131.94790566000006,
+            100.50359813999995
+          ],
+          [
+            130.25430466,
+            100.50359813999995
+          ],
+          [
+            130.25430466,
+            100.85360013999997
+          ],
+          [
+            130.25429166000004,
+            104.05359813999996
+          ],
+          [
+            129.95429266000008,
+            104.35359813999997
+          ],
+          [
+            129.0542916600001,
+            104.35359813999997
+          ],
+          [
+            129.0542916600001,
+            105.65360013999998
+          ],
+          [
+            129.95429266000008,
+            105.65360013999998
+          ],
+          [
+            130.25429166000004,
+            105.95359913999994
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              131.94268366000006,
+              111.05522013999996
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              134.72813666000002,
+              109.45195413999994
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              161.94790366000007,
+              105.00359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              161.94790366000007,
+              105.00359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              134.72813066000003,
+              100.55523613999998
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              131.94267866000007,
+              98.95196813999996
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              129.95429266000008,
+              104.05359813999996
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "line"
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              129.95429266000008,
+              105.95359913999994
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "line"
+          }
+        ]
+      }
+    },
+    {
+      "id": "profile.cutout.0",
+      "operation": "cutout",
+      "source_geometry_nm": {
+        "type": "geom.ring2d",
+        "points": [
+          [
+            713230588,
+            473696388
+          ],
+          [
+            715980587,
+            470946389
+          ],
+          [
+            718730587,
+            473696388
+          ],
+          [
+            715980587,
+            476446388
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              715980587,
+              473696388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              715980587,
+              473696388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              715980587,
+              473696388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              715980587,
+              473696388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          }
+        ]
+      },
+      "imported_kicad_geometry_mm": {
+        "points": [
+          [
+            161.69790466000006,
+            105.00359913999995
+          ],
+          [
+            164.44790366000007,
+            107.75359813999995
+          ],
+          [
+            167.19790366000007,
+            105.00359913999995
+          ],
+          [
+            164.44790366000007,
+            102.25359913999995
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              164.44790366000007,
+              105.00359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              164.44790366000007,
+              105.00359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              164.44790366000007,
+              105.00359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              164.44790366000007,
+              105.00359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "profile.cutout.1",
+      "operation": "cutout",
+      "source_geometry_nm": {
+        "type": "geom.ring2d",
+        "points": [
+          [
+            713480587,
+            469446389
+          ],
+          [
+            714480588,
+            468446388
+          ],
+          [
+            715480588,
+            469446389
+          ],
+          [
+            714480588,
+            470446390
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              469446389
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              469446389
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              469446389
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              469446389
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          }
+        ]
+      },
+      "imported_kicad_geometry_mm": {
+        "points": [
+          [
+            161.94790366000007,
+            109.25359813999995
+          ],
+          [
+            162.94790466000006,
+            110.25359913999995
+          ],
+          [
+            163.94790466000006,
+            109.25359813999995
+          ],
+          [
+            162.94790466000006,
+            108.25359713999995
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              109.25359813999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              109.25359813999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              109.25359813999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              109.25359813999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "profile.cutout.2",
+      "operation": "cutout",
+      "source_geometry_nm": {
+        "type": "geom.ring2d",
+        "points": [
+          [
+            713480587,
+            477946387
+          ],
+          [
+            714480588,
+            476946387
+          ],
+          [
+            715480588,
+            477946387
+          ],
+          [
+            714480588,
+            478946388
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              477946387
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              477946387
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              477946387
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              714480588,
+              477946387
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          }
+        ]
+      },
+      "imported_kicad_geometry_mm": {
+        "points": [
+          [
+            161.94790366000007,
+            100.75360013999995
+          ],
+          [
+            162.94790466000006,
+            101.75360013999995
+          ],
+          [
+            163.94790466000006,
+            100.75360013999995
+          ],
+          [
+            162.94790466000006,
+            99.75359913999995
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              100.75360013999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              100.75360013999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              100.75360013999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              162.94790466000006,
+              100.75360013999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "profile.cutout.3",
+      "operation": "cutout",
+      "source_geometry_nm": {
+        "type": "geom.ring2d",
+        "points": [
+          [
+            687730588,
+            469946388
+          ],
+          [
+            688730588,
+            468946387
+          ],
+          [
+            689730589,
+            469946388
+          ],
+          [
+            688730588,
+            470946389
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              469946388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              469946388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              469946388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              469946388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          }
+        ]
+      },
+      "imported_kicad_geometry_mm": {
+        "points": [
+          [
+            136.19790466000006,
+            108.75359913999995
+          ],
+          [
+            137.19790466000006,
+            109.75360013999995
+          ],
+          [
+            138.19790566000006,
+            108.75359913999995
+          ],
+          [
+            137.19790466000006,
+            107.75359813999995
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              108.75359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              108.75359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              108.75359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              108.75359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "profile.cutout.4",
+      "operation": "cutout",
+      "source_geometry_nm": {
+        "type": "geom.ring2d",
+        "points": [
+          [
+            687730588,
+            477446388
+          ],
+          [
+            688730588,
+            476446388
+          ],
+          [
+            689730589,
+            477446388
+          ],
+          [
+            688730588,
+            478446389
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              477446388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              477446388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              477446388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              688730588,
+              477446388
+            ],
+            "direction": "ccw",
+            "major_arc": false
+          }
+        ]
+      },
+      "imported_kicad_geometry_mm": {
+        "points": [
+          [
+            136.19790466000006,
+            101.25359913999995
+          ],
+          [
+            137.19790466000006,
+            102.25359913999995
+          ],
+          [
+            138.19790566000006,
+            101.25359913999995
+          ],
+          [
+            137.19790466000006,
+            100.25359813999995
+          ]
+        ],
+        "segs": [
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              101.25359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              101.25359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              101.25359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          },
+          {
+            "kind": "circular_arc",
+            "center": [
+              137.19790466000006,
+              101.25359913999995
+            ],
+            "direction": "cw",
+            "major_arc": false
+          }
+        ]
+      }
+    }
+  ],
+  "expected": "Bottom-mounted reverse LED lens is visible from top only through the centered 1.6 x 3.45 mm vertical NPTH capsule; bottom shows authored body. Original exterior and five cutouts are retained."
+}

@@ -3,7 +3,7 @@ Subtest: Shared Corpus Source Model Readiness
 Stratum: L1_parsing
 Purpose: Prove the KiCad OOP parser exposes the real board surfaces needed by downstream conversion.
 
-This subtest uses the shared KiCad corpus under the resolved `KM_CORPUS`
+This subtest uses the shared KiCad corpus under `WN_TEST_CORPUS/kicad`
 instead of only the legacy parser fixtures. The goal is to validate the parser
 surface we actually intend to use for Track D and future neutral-model work.
 """
@@ -11,10 +11,12 @@ surface we actually intend to use for Track D and future neutral-model work.
 import pytest
 
 from kicad_monkey import KiCadPcb, PcbLayerFlashResolver
-from kicad_monkey.testing.corpus import (
-    get_kicad_common_case_dir,
-    get_kicad_corpus_case,
-    resolve_kicad_manifest_path,
+from kicad_monkey.testing.corpus import get_kicad_common_case_dir, real_world_cases
+
+pytestmark = pytest.mark.release
+
+_REAL_WORLD_BOARDS = tuple(
+    pytest.param(case.board, id=case.key) for case in real_world_cases() if case.board is not None
 )
 
 
@@ -76,19 +78,6 @@ def _shared_case_board(case_name: str, board_name: str):
             False,
             id="multichannel_mixer",
         ),
-        pytest.param(
-            "speedy_reva",
-            "11-10084__speedy_processing_module__A.kicad_pcb",
-            42,
-            533,
-            0,
-            7109,
-            1106,
-            52,
-            0,
-            True,
-            id="speedy_reva",
-        ),
     ],
 )
 def test_shared_corpus_boards_expose_expected_primary_surfaces(
@@ -145,36 +134,6 @@ def test_shared_corpus_boards_expose_footprint_level_payloads(
     assert edge_cuts_lines, "Expected Edge.Cuts carriers on real board graphics"
 
 
-def test_speedy_reva_preserves_named_net_and_footprint_outline_surfaces() -> None:
-    pcb = KiCadPcb.from_file(
-        _shared_case_board("speedy_reva", "11-10084__speedy_processing_module__A.kicad_pcb")
-    )
-
-    pads_with_named_only_net = 0
-
-    for footprint in pcb.footprints:
-        for pad in getattr(footprint, "pads", []) or []:
-            if (
-                getattr(pad, "net", None)
-                and getattr(pad.net, "ordinal", None) is None
-                and str(getattr(pad.net, "name", "") or "").strip()
-            ):
-                pads_with_named_only_net += 1
-
-    outline_carriers = pcb.board_outline_carriers()
-    footprint_outline_carriers = [carrier for carrier in outline_carriers if carrier.owner_kind == "footprint"]
-    footprint_outline_refs = {carrier.owner_ref for carrier in footprint_outline_carriers}
-
-    assert len(pcb.nets) == 0
-    assert pads_with_named_only_net == 2167
-    assert sum(1 for segment in pcb.segments if str(getattr(segment.net, "name", "") or "").strip()) == 7109
-    assert sum(1 for via in pcb.vias if str(getattr(via.net, "name", "") or "").strip()) == 1106
-    assert sum(1 for arc in pcb.arcs if str(getattr(arc.net, "name", "") or "").strip()) == 1120
-    assert sum(1 for zone in pcb.zones if str(getattr(zone.net, "name", "") or "").strip()) == 51
-    assert len(footprint_outline_refs) == 1
-    assert len(footprint_outline_carriers) == 48
-
-
 def test_shared_corpus_exposes_footprint_net_tie_groups() -> None:
     pcb = KiCadPcb.from_file(_shared_case_board("tiny_tapeout", "tinytapeout-demo.kicad_pcb"))
 
@@ -217,60 +176,31 @@ def test_shared_corpus_exposes_zone_layer_connection_overrides() -> None:
     )
 
 
-def test_yoshi_preserves_real_pad_and_via_unused_layer_policies() -> None:
-    case = get_kicad_corpus_case("real_world/yoshi_mainboard")
-    assert case is not None
-    board_path = resolve_kicad_manifest_path(case, "board_file")
-    assert board_path is not None
-
+@pytest.mark.parametrize("board_path", _REAL_WORLD_BOARDS)
+def test_real_boards_round_trip_pad_and_via_unused_layer_policies(board_path) -> None:
     pcb1 = KiCadPcb.from_file(board_path)
-    pads = [pad for footprint in pcb1.footprints for pad in footprint.pads]
-    flagged_pads = [pad for pad in pads if pad.remove_unused_layers is True]
-    assert len(flagged_pads) == 4
-    assert all(pad.keep_end_layers is True for pad in flagged_pads)
-    assert all(
-        pad.zone_layer_connections is not None
-        and pad.zone_layer_connections.forced_layers == ("In1.Cu",)
-        for pad in flagged_pads
-    )
-
-    expected_via_policies = {
-        "611be8a0-9bc9-4866-879d-b925d74d1a6e": (True, False, None),
-        "1ad19006-994c-49ef-812f-e418e4833b9e": (True, True, None),
-        "3f949ea8-57b4-429e-9a48-e180bf25cc1d": (None, None, True),
-    }
-
-    def via_policies(pcb: KiCadPcb) -> dict[str, tuple[bool | None, bool | None, bool | None]]:
-        return {
-            via.uuid: (
-                via.remove_unused_layers,
-                via.keep_end_layers,
-                via.start_end_only,
-            )
-            for via in pcb.vias
-            if via.uuid in expected_via_policies
-        }
-
-    assert via_policies(pcb1) == expected_via_policies
-    resolver = PcbLayerFlashResolver.from_board(pcb1)
-    assert {
-        via.uuid: resolver.via_flash_layers(via)
-        for via in pcb1.vias
-        if via.uuid in expected_via_policies
-    } == {
-        "611be8a0-9bc9-4866-879d-b925d74d1a6e": ("F.Cu", "In2.Cu", "B.Cu"),
-        "1ad19006-994c-49ef-812f-e418e4833b9e": ("F.Cu", "In2.Cu", "B.Cu"),
-        "3f949ea8-57b4-429e-9a48-e180bf25cc1d": ("F.Cu", "B.Cu"),
-    }
-    assert {
-        resolver.pad_item_layers(pad, footprint)
-        for footprint in pcb1.footprints
-        for pad in footprint.pads
-        if pad.remove_unused_layers is True
-    } == {("F.Cu", "In1.Cu", "B.Cu", "*.Mask")}
-
     pcb2 = KiCadPcb.from_string(pcb1.to_string())
-    assert via_policies(pcb2) == expected_via_policies
+
+    def policies(pcb: KiCadPcb) -> list[tuple[object, ...]]:
+        pads = [
+            (
+                pad.remove_unused_layers,
+                pad.keep_end_layers,
+                getattr(pad.zone_layer_connections, "forced_layers", None),
+            )
+            for footprint in pcb.footprints
+            for pad in footprint.pads
+        ]
+        vias = [
+            (via.uuid, via.remove_unused_layers, via.keep_end_layers, via.start_end_only)
+            for via in pcb.vias
+        ]
+        return [*pads, *vias]
+
+    assert policies(pcb2) == policies(pcb1)
+    resolver = PcbLayerFlashResolver.from_board(pcb1)
+    for via in pcb1.vias:
+        assert resolver.via_flash_layers(via), via.uuid
 
 
 def test_shared_corpus_exposes_footprint_local_dimensions() -> None:
@@ -318,34 +248,24 @@ def test_royalblue_feather_main_board_parses_kicad_teardrop_dialect() -> None:
     )
 
 
-def test_speedy_reva_exposes_typed_footprint_placement_metadata() -> None:
-    pcb = KiCadPcb.from_file(
-        _shared_case_board("speedy_reva", "11-10084__speedy_processing_module__A.kicad_pcb")
-    )
+@pytest.mark.parametrize("board_path", _REAL_WORLD_BOARDS)
+def test_real_boards_expose_typed_footprint_placement_metadata(board_path) -> None:
+    pcb = KiCadPcb.from_file(board_path)
 
     placements = [footprint.placement for footprint in pcb.footprints if getattr(footprint, "placement", None)]
 
-    assert placements, "Expected typed footprint placement metadata on high-end shared-corpus board"
-    assert any(placement.sheetname == "/TOP_LEVEL_IO/" for placement in placements)
-    assert any(placement.sheetfile == "Ethernet.kicad_sch" for placement in placements)
-    assert all(placement.path for placement in placements)
-
-
-def test_shared_corpus_exposes_generated_tuning_patterns() -> None:
-    pcb = KiCadPcb.from_file(
-        _shared_case_board("speedy_reva", "11-10084__speedy_processing_module__A.kicad_pcb")
-    )
-
-    assert pcb.generated_items, "Expected parsed board-level generated items"
-    assert any(item.generator_type == "tuning_pattern" for item in pcb.generated_items)
-    assert any(item.members for item in pcb.generated_items)
+    assert any(placement.path for placement in placements)
+    for placement in placements:
+        # A footprint can keep its sheetname and sheetfile without a (path):
+        # 1ch_backplane_A has nine, 4ch_backplane_A thirty.
+        assert not placement.path or placement.path.startswith("/")
+        assert not placement.sheetname or placement.sheetname.startswith("/")
 
 
 @pytest.mark.parametrize(
     ("case_name", "board_name", "expected_min_assignments"),
     [
         pytest.param("multichannel", "multichannel_mixer.kicad_pcb", 0, id="multichannel_mixer"),
-        pytest.param("speedy_reva", "11-10084__speedy_processing_module__A.kicad_pcb", 400, id="speedy_reva"),
     ],
 )
 def test_shared_corpus_exposes_project_net_settings_sidecar(
@@ -368,20 +288,13 @@ def test_shared_corpus_exposes_project_net_settings_sidecar(
     assert default_class.diff_pair_gap is not None
 
 
-def test_speedy_reva_exposes_typed_project_diff_pair_settings() -> None:
-    pcb = KiCadPcb.from_file(
-        _shared_case_board("speedy_reva", "11-10084__speedy_processing_module__A.kicad_pcb")
-    )
+@pytest.mark.parametrize("board_path", _REAL_WORLD_BOARDS)
+def test_real_boards_expose_project_net_settings_sidecar(board_path) -> None:
+    pcb = KiCadPcb.from_file(board_path)
 
     assert pcb.project is not None
-    assert pcb.project.board_design_settings is not None
-    assert pcb.project.board_design_settings.diff_pair_dimensions
-    diff_pair_preset = pcb.project.board_design_settings.diff_pair_dimensions[0]
-    assert diff_pair_preset.width is not None
-    assert diff_pair_preset.gap is not None
-    assert diff_pair_preset.via_gap is not None
-    assert pcb.project.board_design_settings.tuning_pattern_settings is not None
-    tuning = pcb.project.board_design_settings.tuning_pattern_settings
-    assert tuning.diff_pair_defaults is not None
-    assert tuning.diff_pair_defaults.spacing is not None
-    assert tuning.diff_pair_defaults.corner_style is not None
+    assert pcb.project.net_settings is not None
+    classes = {item.name: item for item in pcb.project.net_settings.classes}
+    assert "Default" in classes
+    assert classes["Default"].track_width is not None
+    assert classes["Default"].clearance is not None

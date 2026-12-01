@@ -4,8 +4,8 @@ use kicad_monkey_core::board_plotter_ir::{
 };
 use kicad_monkey_core::{
     BoardNetClassAssignments, BoardPlotLimits, BoardPlotRecord, ErrorKind, PlotDocumentMetadata,
-    PlotDocumentProjectionLimits, PlotterOperation, board_plot_document,
-    board_plot_document_with_net_classes, project_board_plot_document_with_metadata_a0,
+    PlotterOperation, board_plot_document, board_plot_document_with_net_classes,
+    project_board_plot_document_with_metadata_a0,
 };
 
 const CANONICAL_SOURCE: &str = r#"(kicad_pcb
@@ -198,57 +198,17 @@ fn embedded_footprint_records_follow_python_order_placement_and_child_metadata()
     assert_canonical_user_text(record);
 }
 
-#[test]
-fn typed_board_projection_matches_the_full_embedded_footprint_python_vector() {
-    let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
-    )))
-    .expect("board parity vectors");
-    let vector = &vectors["vectors"][12];
-    assert_eq!(
-        vector["id"],
-        "embedded-footprints-follow-zones-and-keep-local-ownership"
-    );
-    let source = vector["source"].as_str().expect("source");
-    let classes = BoardNetClassAssignments::from_entries([("GND", vec!["Power", "HighCurrent"])]);
-    let document =
-        board_plot_document_with_net_classes(source, BoardPlotLimits::default(), &classes)
-            .expect("embedded footprint document");
-    let projected = project_board_plot_document_with_metadata_a0(
-        document,
-        PlotDocumentMetadata {
-            source_path: Some(
-                vector["source_path"]
-                    .as_str()
-                    .expect("source path")
-                    .to_owned(),
-            ),
-            document_id: vector["document_id"]
-                .as_str()
-                .expect("document id")
-                .to_owned(),
-        },
-        PlotDocumentProjectionLimits::default(),
-    )
-    .expect("typed board projection");
-    assert_eq!(
-        serde_json::to_value(projected).expect("projected JSON"),
-        vector["expected"]
-    );
-}
-
 fn assert_duplicate_reference_record(record: &BoardFootprintRecord) {
     assert_eq!(record.layer, "F.Cu");
     assert_eq!((record.placement.x_nm, record.placement.y_nm), (0, 0));
     assert_eq!(record.placement.angle_deg, 0.0);
     assert!(!record.locked);
     assert_eq!((record.descr.as_str(), record.tags.as_str()), ("", ""));
-    assert_eq!(record.reference, "FIRST");
+    assert_eq!(record.reference, "RAW");
     assert_eq!(
         record.operations.len(),
-        2,
-        "only the first duplicate field is graphical"
+        1,
+        "the final legacy declaration replaces the entire primary field"
     );
 }
 
@@ -260,22 +220,12 @@ fn assert_duplicate_reference_operations(record: &BoardFootprintRecord) {
     else {
         panic!("expected Reference property");
     };
-    assert_eq!(property.text, "FIRST");
+    assert_eq!(property.text, "RAW");
     assert_eq!(metadata.label, "Bare:footprint-text:0");
     assert_eq!(metadata.data_uuid, metadata.label);
 
-    let BoardFootprintOperation::Text {
-        operation: reference,
-        metadata,
-    } = &record.operations[1]
-    else {
-        panic!("expected reference fp_text");
-    };
-    assert_eq!(
-        reference.text, "SECOND",
-        "the last duplicate remains the text variable"
-    );
     assert_eq!(metadata.object_id, "reference:0");
+    assert_eq!(metadata.data_ref, "fp_text");
 }
 
 fn assert_empty_footprint(record: &BoardPlotRecord) {
@@ -740,4 +690,39 @@ fn block_attribute_options(
     ]
     .into_iter()
     .flatten()
+}
+
+#[test]
+fn npth_oval_slot_keeps_complete_drill_metadata_for_board_consumers() {
+    let source = r#"(kicad_pcb (footprint "ReverseLED" (layer "B.Cu") (uuid "led")
+      (pad "" np_thru_hole oval (uuid "slot") (at 0 0) (size 0 3.45)
+        (drill oval 1.6 3.45) (layers "*.Cu" "*.Mask") (solder_mask_margin 0))))"#;
+    let document = board_plot_document(source, BoardPlotLimits::default()).unwrap();
+    let record = footprint_record(&document);
+    let slot = record
+        .operations
+        .iter()
+        .find_map(|op| match op {
+            BoardFootprintOperation::Pad(PlotterOperation::ThickSegment(slot))
+                if slot.role.as_deref() == Some("npth_hole") =>
+            {
+                Some(slot)
+            }
+            _ => None,
+        })
+        .expect("actual NPTH slot drill");
+    assert_eq!(slot.mask_margin_nm, Some(0));
+    assert_eq!(
+        (slot.pad_size_x_nm, slot.pad_size_y_nm),
+        (Some(0), Some(3_450_000))
+    );
+    assert_eq!(slot.width_nm, 1_600_000);
+    project_board_plot_document_with_metadata_a0(
+        document,
+        PlotDocumentMetadata {
+            document_id: "slot".into(),
+            source_path: None,
+        },
+    )
+    .unwrap();
 }

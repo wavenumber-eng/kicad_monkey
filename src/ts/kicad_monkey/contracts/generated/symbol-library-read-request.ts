@@ -6,10 +6,4 @@
 export interface SymbolLibraryReadRequestA0 {
   type: "kicad_monkey.symbol_library_read.request";
   version: "a0";
-  max_source_bytes: string;
-  max_depth: number;
-  max_symbols: number;
-  max_metadata_forms: number;
-  max_subsymbols: number;
-  max_pins: number;
 }

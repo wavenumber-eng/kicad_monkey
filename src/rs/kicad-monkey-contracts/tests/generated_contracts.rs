@@ -13,7 +13,7 @@ use kicad_monkey_contracts::{
 #[test]
 fn source_bundle_integer_transport_matches_shared_boundaries_and_failures() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/source_bundle_a0_vectors.json"
+        "../../../../tests/L0_foundation/vectors/source_bundle_a0_vectors.json"
     ))
     .expect("source bundle vectors");
     for case in vectors["transport_cases"]
@@ -34,10 +34,7 @@ fn generated_scan_request_is_strict_and_round_trips_wire_names() {
     let json = r#"{
         "type":"kicad_monkey.sexpr_scan.request",
         "version":"a0",
-        "selector":{"heads":["footprint"]},
-        "max_source_bytes":"536870912",
-        "max_depth":512,
-        "max_selected_forms":1000
+        "selector":{"heads":["footprint"]}
     }"#;
     let request: SExpressionScanRequestA0 =
         serde_json::from_str(json).expect("generated request should decode");
@@ -48,14 +45,15 @@ fn generated_scan_request_is_strict_and_round_trips_wire_names() {
     assert_eq!(encoded["type"], "kicad_monkey.sexpr_scan.request");
     assert!(encoded.get("type_").is_none());
 
-    let with_extra = json.replace("\"max_depth\":512", "\"extra\":1,\"max_depth\":512");
+    let with_extra = json.replace("\"version\":\"a0\"", "\"extra\":1,\"version\":\"a0\"");
+    assert!(with_extra.contains("\"extra\":1"));
     assert!(serde_json::from_str::<SExpressionScanRequestA0>(&with_extra).is_err());
 }
 
 #[test]
 fn compiled_schematic_graph_vector_decodes_strictly_in_rust() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/compiled_schematic_graph_a0_vectors.json"
+        "../../../../tests/L0_foundation/vectors/compiled_schematic_graph_a0_vectors.json"
     ))
     .expect("compiled graph vectors");
     let graph = vectors["graph"].clone();
@@ -111,7 +109,7 @@ fn assert_uuid_v7(value: &str) {
 #[test]
 fn strict_compiled_graph_boundary_rejects_every_literal_mismatch() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/compiled_schematic_graph_a0_vectors.json"
+        "../../../../tests/L0_foundation/vectors/compiled_schematic_graph_a0_vectors.json"
     ))
     .expect("compiled graph vectors");
     let paths = [
@@ -142,7 +140,7 @@ fn strict_compiled_graph_boundary_rejects_every_literal_mismatch() {
 #[test]
 fn symbol_plotter_contract_enforces_record_and_domain_semantics() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/symbol_plotter_a0_vectors.json"
+        "../../../../tests/data/symbol_plot_documents.json"
     ))
     .expect("symbol vectors");
     let expected = vectors["vectors"][0]["expected"].clone();
@@ -248,7 +246,7 @@ fn symbol_plotter_contract_enforces_record_and_domain_semantics() {
 #[test]
 fn symbol_text_safe_integer_fields_reject_precision_loss() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/symbol_plotter_a0_vectors.json"
+        "../../../../tests/data/symbol_plot_documents.json"
     ))
     .expect("symbol vectors");
     let valid = vectors["vectors"][1]["expected"].clone();
@@ -276,7 +274,7 @@ fn symbol_text_safe_integer_fields_reject_precision_loss() {
 #[test]
 fn board_plotter_contract_enforces_layerless_graphic_state_and_counts() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/board_plotter_a0_vectors.json"
+        "../../../../tests/data/board_plot_documents.json"
     ))
     .expect("board vectors");
     let expected = vectors["vectors"][0]["expected"].clone();
@@ -360,7 +358,7 @@ fn board_plotter_contract_enforces_layerless_graphic_state_and_counts() {
 fn board_plotter_contract_enforces_track_and_via_record_states() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     let tracks = vectors["vectors"][4]["expected"].clone();
@@ -438,7 +436,7 @@ fn board_plotter_contract_enforces_track_and_via_record_states() {
 fn board_plotter_contract_enforces_zone_fill_ring_states() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     let zones = vectors["vectors"][6]["expected"].clone();
@@ -501,7 +499,7 @@ fn board_plotter_contract_enforces_zone_fill_ring_states() {
 fn board_text_contract_rejects_redundant_field_and_cache_drift() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     let text = vectors["vectors"][8]["expected"].clone();
@@ -566,7 +564,7 @@ fn board_text_contract_rejects_redundant_field_and_cache_drift() {
 fn board_text_box_record_text_must_match_its_text_operation() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/board_plotter_a0_vectors.json"
+        "/../../../tests/data/board_plot_documents.json"
     )))
     .expect("board vectors");
     let mut text_boxes = vectors["vectors"][9]["expected"].clone();
@@ -583,7 +581,7 @@ fn board_text_box_record_text_must_match_its_text_operation() {
 #[test]
 fn footprint_flash_circles_require_pad_state_not_via_state() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/footprint_plotter_a0_vectors.json"
+        "../../../../tests/data/footprint_plot_documents.json"
     ))
     .expect("footprint vectors");
     let pads = vectors["vectors"][2]["expected"].clone();
@@ -617,9 +615,9 @@ fn footprint_flash_circles_require_pad_state_not_via_state() {
     );
 }
 
-fn build_request(root: &str, max_depth: u32, max_nodes: u32) -> SExpressionBuildRequestA0 {
+fn build_request(root: &str) -> SExpressionBuildRequestA0 {
     serde_json::from_str(&format!(
-        r#"{{"type":"kicad_monkey.sexpr_build.request","version":"a0","root":{root},"max_output_bytes":"1024","max_depth":{max_depth},"max_nodes":{max_nodes}}}"#
+        r#"{{"type":"kicad_monkey.sexpr_build.request","version":"a0","root":{root}}}"#
     ))
     .expect("generated build request should decode")
 }
@@ -628,8 +626,6 @@ fn build_request(root: &str, max_depth: u32, max_nodes: u32) -> SExpressionBuild
 fn build_node_semantics_accept_exact_payloads() {
     let request = build_request(
         r#"{"kind":"list","children":[{"kind":"atom","text":"root"},{"kind":"integer","integer":"42"},{"kind":"float","float":1.5},{"kind":"quoted","text":"a b"}]}"#,
-        4,
-        8,
     );
     let validated = validate_build_request(request).expect("valid union payloads");
     assert!(matches!(validated.root, ValidatedNode::List(children) if children.len() == 4));
@@ -637,17 +633,17 @@ fn build_node_semantics_accept_exact_payloads() {
 
 #[test]
 fn build_node_semantics_reject_conflicts_missing_payloads_and_bad_identity() {
-    let conflict = build_request(r#"{"kind":"atom","text":"x","integer":"1"}"#, 1, 1);
+    let conflict = build_request(r#"{"kind":"atom","text":"x","integer":"1"}"#);
     assert_eq!(
         validate_build_request(conflict).expect_err("conflict").code,
         "conflicting_payload"
     );
-    let missing = build_request(r#"{"kind":"integer"}"#, 1, 1);
+    let missing = build_request(r#"{"kind":"integer"}"#);
     assert_eq!(
         validate_build_request(missing).expect_err("missing").code,
         "missing_payload"
     );
-    let mut identity = build_request(r#"{"kind":"atom","text":"x"}"#, 1, 1);
+    let mut identity = build_request(r#"{"kind":"atom","text":"x"}"#);
     identity.version = "a1".to_owned();
     assert_eq!(
         validate_build_request(identity).expect_err("identity").code,
@@ -656,30 +652,13 @@ fn build_node_semantics_reject_conflicts_missing_payloads_and_bad_identity() {
 }
 
 #[test]
-fn build_node_semantics_enforce_depth_count_and_integer_limits() {
-    let depth = build_request(
-        r#"{"kind":"list","children":[{"kind":"list","children":[]}]}"#,
-        0,
-        2,
-    );
-    assert_eq!(
-        validate_build_request(depth).expect_err("depth").code,
-        "resource_limit"
-    );
-    let count = build_request(
-        r#"{"kind":"list","children":[{"kind":"atom","text":"a"}]}"#,
-        1,
-        1,
-    );
-    assert_eq!(
-        validate_build_request(count).expect_err("count").code,
-        "resource_limit"
-    );
-    let integer = build_request(
-        r#"{"kind":"integer","integer":"9223372036854775808"}"#,
-        1,
-        1,
-    );
+fn build_node_semantics_have_no_depth_or_count_ceiling_and_check_integers() {
+    // KiCad builds S-expressions of any depth and size (#612).
+    let nested = build_request(r#"{"kind":"list","children":[{"kind":"list","children":[]}]}"#);
+    validate_build_request(nested).expect("nested list");
+    let wide = build_request(r#"{"kind":"list","children":[{"kind":"atom","text":"a"}]}"#);
+    validate_build_request(wide).expect("list with a child");
+    let integer = build_request(r#"{"kind":"integer","integer":"9223372036854775808"}"#);
     assert_eq!(
         validate_build_request(integer).expect_err("integer").code,
         "invalid_integer"
@@ -877,7 +856,7 @@ fn plotter_operation_union_preserves_exact_polygon_points() {
 #[test]
 fn every_promoted_pad_integer_field_enforces_javascript_precision() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/footprint_plotter_a0_vectors.json"
+        "../../../../tests/data/footprint_plot_documents.json"
     ))
     .expect("shared plotter vectors");
     let mut document = vectors["vectors"]
@@ -951,7 +930,7 @@ fn every_promoted_pad_integer_field_enforces_javascript_precision() {
 #[test]
 fn custom_pad_integer_fields_enforce_javascript_precision() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/footprint_plotter_a0_vectors.json"
+        "../../../../tests/data/footprint_plot_documents.json"
     ))
     .expect("shared plotter vectors");
     let document = vectors["vectors"]
@@ -999,7 +978,7 @@ fn custom_pad_integer_fields_enforce_javascript_precision() {
 #[test]
 fn shared_circle_and_segment_semantics_reject_contradictory_states() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/footprint_plotter_a0_vectors.json"
+        "../../../../tests/data/footprint_plot_documents.json"
     ))
     .expect("shared plotter vectors");
     let valid = vectors["vectors"][1]["expected"].clone();

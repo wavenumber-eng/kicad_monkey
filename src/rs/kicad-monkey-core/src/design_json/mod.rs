@@ -1,8 +1,7 @@
 use crate::{
-    CompiledSchematicGraphLimits, KiCadNetlist, KiCadNetlistJsonMetadata, KiCadNetlistLimits,
-    PcbView, ProjectDocument, ProjectLimits, ProjectView, SchematicBundleIndex, SourceBundle,
-    SourceBundleError, SourceBundleErrorKind, build_compiled_schematic_graph, build_kicad_netlist,
-    build_kicad_netlist_json,
+    KiCadNetlist, KiCadNetlistJsonMetadata, PcbView, ProjectDocument, ProjectView,
+    SchematicBundleIndex, SourceBundle, SourceBundleError, SourceBundleErrorKind,
+    build_compiled_schematic_graph, build_kicad_netlist, build_kicad_netlist_json,
 };
 use kicad_monkey_contracts::generated::compiled_schematic_graph::CompiledSchematicGraphA0;
 use serde_json::{Value, json};
@@ -63,44 +62,20 @@ impl KiCadDesignFacts<'_> {
 pub fn build_kicad_design_facts<'index>(
     index: &'index SchematicBundleIndex,
     bundle: &SourceBundle,
-    project_limits: ProjectLimits,
-    graph_limits: CompiledSchematicGraphLimits,
-    netlist_limits: KiCadNetlistLimits,
 ) -> Result<KiCadDesignFacts<'index>, SourceBundleError> {
-    build_kicad_design_facts_internal(
-        index,
-        bundle,
-        project_limits,
-        graph_limits,
-        netlist_limits,
-        false,
-    )
-    .map(|(facts, _profile)| facts)
+    build_kicad_design_facts_internal(index, bundle, false).map(|(facts, _profile)| facts)
 }
 
 pub fn build_kicad_design_facts_profiled<'index>(
     index: &'index SchematicBundleIndex,
     bundle: &SourceBundle,
-    project_limits: ProjectLimits,
-    graph_limits: CompiledSchematicGraphLimits,
-    netlist_limits: KiCadNetlistLimits,
 ) -> Result<(KiCadDesignFacts<'index>, KiCadDesignFactsBuildProfile), SourceBundleError> {
-    build_kicad_design_facts_internal(
-        index,
-        bundle,
-        project_limits,
-        graph_limits,
-        netlist_limits,
-        true,
-    )
+    build_kicad_design_facts_internal(index, bundle, true)
 }
 
 fn build_kicad_design_facts_internal<'index>(
     index: &'index SchematicBundleIndex,
     bundle: &SourceBundle,
-    project_limits: ProjectLimits,
-    graph_limits: CompiledSchematicGraphLimits,
-    netlist_limits: KiCadNetlistLimits,
     profile: bool,
 ) -> Result<(KiCadDesignFacts<'index>, KiCadDesignFactsBuildProfile), SourceBundleError> {
     if !index.bundle_belongs_to(bundle) {
@@ -113,7 +88,7 @@ fn build_kicad_design_facts_internal<'index>(
     let project_started = profile.then(std::time::Instant::now);
     let project = bundle
         .project()
-        .map(|source| ProjectDocument::from_reader(source.bytes(), project_limits))
+        .map(|source| ProjectDocument::from_reader(source.bytes()))
         .transpose()
         .map_err(|error| {
             SourceBundleError::new(
@@ -125,10 +100,10 @@ fn build_kicad_design_facts_internal<'index>(
     let project_parse_ns = elapsed_ns(project_started);
     let project_view = project.as_ref().map(ProjectDocument::view);
     let graph_started = profile.then(std::time::Instant::now);
-    let graph = build_compiled_schematic_graph(index, graph_limits)?;
+    let graph = build_compiled_schematic_graph(index)?;
     let compiled_graph_ns = elapsed_ns(graph_started);
     let netlist_started = profile.then(std::time::Instant::now);
-    let netlist = build_kicad_netlist(index, project_view, netlist_limits)?;
+    let netlist = build_kicad_netlist(index, project_view)?;
     let netlist_ns = elapsed_ns(netlist_started);
     Ok((
         KiCadDesignFacts {
@@ -145,13 +120,6 @@ fn build_kicad_design_facts_internal<'index>(
     ))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KiCadDesignJsonLimits {
-    pub max_derived_items: usize,
-    pub max_materialized_bytes: usize,
-    pub max_output_bytes: usize,
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct KiCadDesignJsonBuildProfile {
     pub binding_and_preflight_ns: u64,
@@ -164,16 +132,6 @@ pub struct KiCadDesignJsonBuildProfile {
     pub pnp_ns: u64,
     pub classes_and_indexes_ns: u64,
     pub output_limit_serialization_ns: u64,
-}
-
-impl Default for KiCadDesignJsonLimits {
-    fn default() -> Self {
-        Self {
-            max_derived_items: 256_000_000,
-            max_materialized_bytes: 2_usize.saturating_mul(1024 * 1024 * 1024),
-            max_output_bytes: 2_usize.saturating_mul(1024 * 1024 * 1024),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -236,25 +194,7 @@ pub fn build_kicad_design_json(
     pcb: Option<KiCadDesignPcb<'_>>,
     include_indexes: bool,
 ) -> Result<Value, KiCadDesignJsonError> {
-    build_kicad_design_json_with_limits(
-        index,
-        facts,
-        paths,
-        pcb,
-        include_indexes,
-        KiCadDesignJsonLimits::default(),
-    )
-}
-
-pub fn build_kicad_design_json_with_limits(
-    index: &SchematicBundleIndex,
-    facts: &KiCadDesignFacts<'_>,
-    paths: &KiCadDesignJsonPaths,
-    pcb: Option<KiCadDesignPcb<'_>>,
-    include_indexes: bool,
-    limits: KiCadDesignJsonLimits,
-) -> Result<Value, KiCadDesignJsonError> {
-    build_kicad_design_json_internal(index, facts, paths, pcb, include_indexes, limits, false)
+    build_kicad_design_json_internal(index, facts, paths, pcb, include_indexes, false)
         .map(|(value, _profile)| value)
 }
 
@@ -265,15 +205,7 @@ pub fn build_kicad_design_json_profiled(
     pcb: Option<KiCadDesignPcb<'_>>,
     include_indexes: bool,
 ) -> Result<(Value, KiCadDesignJsonBuildProfile), KiCadDesignJsonError> {
-    build_kicad_design_json_internal(
-        index,
-        facts,
-        paths,
-        pcb,
-        include_indexes,
-        KiCadDesignJsonLimits::default(),
-        true,
-    )
+    build_kicad_design_json_internal(index, facts, paths, pcb, include_indexes, true)
 }
 
 #[allow(
@@ -286,7 +218,6 @@ fn build_kicad_design_json_internal(
     paths: &KiCadDesignJsonPaths,
     pcb: Option<KiCadDesignPcb<'_>>,
     include_indexes: bool,
-    limits: KiCadDesignJsonLimits,
     profile: bool,
 ) -> Result<(Value, KiCadDesignJsonBuildProfile), KiCadDesignJsonError> {
     let preflight_started = profile.then(std::time::Instant::now);
@@ -294,16 +225,7 @@ fn build_kicad_design_json_internal(
     let project = facts.project();
     let graph = facts.graph();
     let netlist = facts.netlist();
-    resource::preflight_design_json(
-        index,
-        project,
-        netlist,
-        graph,
-        paths,
-        pcb,
-        include_indexes,
-        limits,
-    )?;
+    resource::preflight_design_json(index, project, netlist, graph, paths, pcb, include_indexes)?;
     let binding_and_preflight_ns = elapsed_ns(preflight_started);
     let netlist_json_started = profile.then(std::time::Instant::now);
     let netlist_json = build_kicad_netlist_json(netlist, KiCadNetlistJsonMetadata::default());
@@ -369,7 +291,7 @@ fn build_kicad_design_json_internal(
     let classes_and_indexes_ns = elapsed_ns(indexes_started);
     let result = Value::Object(result);
     let output_limit_started = profile.then(std::time::Instant::now);
-    enforce_output_limit(&result, limits.max_output_bytes)?;
+    enforce_output_limit(&result, usize::MAX)?;
     let output_limit_serialization_ns = elapsed_ns(output_limit_started);
     Ok((
         result,

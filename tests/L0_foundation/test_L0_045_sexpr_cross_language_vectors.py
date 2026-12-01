@@ -11,8 +11,7 @@ import pytest
 from kicad_monkey.kicad_sexpr import SexprError, build_sexp, parse_sexp
 
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
-VECTOR_PATH = PACKAGE_ROOT / "tests" / "parity" / "sexpr_l0_vectors.a0.json"
+VECTOR_PATH = Path(__file__).resolve().parent / "vectors" / "sexpr_l0_vectors.a0.json"
 
 
 def _cases() -> list[dict[str, Any]]:

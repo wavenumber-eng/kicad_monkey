@@ -1,0 +1,6 @@
+[toolchain]
+# Package pin; equals the Appz root channel (scripts/check_rust_toolchains.py).
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

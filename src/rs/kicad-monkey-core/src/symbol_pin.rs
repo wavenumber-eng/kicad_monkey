@@ -278,7 +278,7 @@ fn push_pin_line(
 
 fn pin_poly(
     points: Vec<[i64; 2]>,
-    max_points: usize,
+    _max_points: usize,
     point_count: &mut usize,
 ) -> Result<PlotterOperation, Error> {
     if points
@@ -292,9 +292,6 @@ fn pin_poly(
         ));
     }
     *point_count = point_count.saturating_add(points.len());
-    if *point_count > max_points {
-        return Err(limit_error("Symbol geometry point limit exceeded"));
-    }
     Ok(PlotterOperation::PlotPoly(PlotterPoly {
         points,
         fill: PlotterFill::NoFill,
@@ -448,14 +445,5 @@ fn model_error(message: &'static str, position: Position) -> Error {
         ErrorKind::UnexpectedToken,
         message,
         position,
-    )
-}
-
-fn limit_error(message: &'static str) -> Error {
-    Error::at(
-        ErrorPhase::Tree,
-        ErrorKind::ResourceLimit,
-        message,
-        Position::START,
     )
 }

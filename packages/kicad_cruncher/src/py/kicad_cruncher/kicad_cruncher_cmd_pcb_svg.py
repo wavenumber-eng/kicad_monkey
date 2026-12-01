@@ -3,32 +3,41 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import html
 import json
 import logging
 import math
 import os
-import re
 import tempfile
 import time
-from collections.abc import Iterable, Mapping
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, cast
 
+from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.config_json import load_json_config
+from kicad_cruncher.kicad_cruncher_cache import KcrCache, add_cache_arguments, command_cache
+from kicad_cruncher.kicad_cruncher_geometer_workers import GeometerWorkers
+from kicad_cruncher.kicad_cruncher_pcb_board_occlusion import board_designators
+from kicad_cruncher.kicad_cruncher_pcb_designator_pads import (
+    footprint_pad_box,
+    footprint_pad_shapes,
+)
 from kicad_cruncher.kicad_cruncher_pcb_model_pose import (
     Matrix4,
     board_world_to_svg,
     kicad_model_local_pose,
     model_local_bounds_to_svg_rect,
-    transform_footprint_local_to_board,
     transform_model_local_world_to_board_world,
 )
 from kicad_cruncher.kicad_cruncher_pcb_svg_compositor import (
+    PcbSvgCanvas,
     PcbSvgComposition,
     PcbSvgCompositionRenderCache,
+    PcbSvgSession,
+    board_source_document_id,
     render_pcb_svg_composition,
 )
 from kicad_cruncher.kicad_cruncher_pcb_svg_config import (
@@ -38,6 +47,7 @@ from kicad_cruncher.kicad_cruncher_pcb_svg_config import (
     PCB_SVG_CONFIG_SCHEMA,
     _PcbSvgConfig,
     _PcbSvgViewConfig,
+    drop_removed_designator_keys,
     is_synthetic_layer_token,
     normalize_layer_token,
     parse_pcb_layer_selector,
@@ -49,8 +59,16 @@ from kicad_cruncher.kicad_cruncher_pcb_svg_projection import (
     _AssemblyProjectedGeometry,
     _AssemblyProjectionOptions,
     _get_assembly_projection_cache,
+    _ProjectionRequest,
 )
-from kicad_cruncher.logging_utils import stage_done_text, stage_progress_text, stage_start_text
+from kicad_cruncher.logging_utils import (
+    log_cache_summary,
+    log_component_progress,
+    log_preparing_step_models,
+    stage_done_text,
+    stage_progress_text,
+    stage_start_text,
+)
 
 from .kicad_cruncher_transaction import (
     publish_staged_tree as _publish_staged_pcb_svg_tree,
@@ -89,19 +107,41 @@ _VIEW_ALIASES = {
     "hlr-bounds-bottom": "bottom_hlr_bounding_boxes",
     "assembly-top": "assembly_top_view",
     "assembly-bottom": "assembly_bottom_view",
+    "top-assy": "top_assy_view",
+    "assy-top": "top_assy_view",
+    "top-assy-view": "top_assy_view",
+    "bottom-assy": "bottom_assy_view",
+    "assy-bottom": "bottom_assy_view",
+    "bottom-assy-view": "bottom_assy_view",
+    "assy": "assy",
+    "assembly": "assy",
+    "top-diode": "top_diode_view",
+    "top-diodes": "top_diode_view",
+    "diode-top": "top_diode_view",
+    "diodes-top": "top_diode_view",
+    "top-diode-view": "top_diode_view",
+    "bottom-diode": "bottom_diode_view",
+    "bottom-diodes": "bottom_diode_view",
+    "diode-bottom": "bottom_diode_view",
+    "diodes-bottom": "bottom_diode_view",
+    "bottom-diode-view": "bottom_diode_view",
+    "diode": "diodes",
+    "diodes": "diodes",
 }
 _MERGED_DEFAULT_VIEW_ALIASES = {
-    "top_view": ("assembly_top_view",),
-    "bottom_view": ("assembly_bottom_view",),
-    "top_pin1_view": ("assembly_top_view",),
-    "bottom_pin1_view": ("assembly_bottom_view",),
-    "board_cutouts": ("assembly_top_view", "assembly_bottom_view"),
+    "top_view": ("top_assy_view",),
+    "bottom_view": ("bottom_assy_view",),
+    "assembly_top_view": ("top_assy_view",),
+    "assembly_bottom_view": ("bottom_assy_view",),
+    "top_pin1_view": ("top_assy_view",),
+    "bottom_pin1_view": ("bottom_assy_view",),
+    "board_cutouts": ("top_assy_view", "bottom_assy_view"),
+    "assy": ("top_assy_view", "bottom_assy_view"),
+    "diodes": ("top_diode_view", "bottom_diode_view"),
 }
 
 _HLR_TOKENS = set(PCB_SVG_ASSEMBLY_VIRTUAL_LAYERS)
 _DESIGNATOR_TOKENS = {"ASSEMBLY_DESIGNATORS_TOP", "ASSEMBLY_DESIGNATORS_BOTTOM"}
-_DESIGNATOR_RANGE_RE = re.compile(r"^([A-Za-z]+)(\d+)-([A-Za-z]*)(\d+)$")
-_DESIGNATOR_NUMBER_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _ASSEMBLY_TOKEN_MODE_BY_TOKEN = {
     "ASSEMBLY_HLR_TOP_OUTLINE": ("top", "outline"),
     "ASSEMBLY_HLR_TOP_DETAIL": ("top", "detail"),
@@ -126,8 +166,6 @@ _ASSEMBLY_HLR_EDGE_FLAG_KEYS = {
 }
 _PCB_SVG_ASSEMBLY_HLR_TOP_LAYER_ID = 9004
 _PCB_SVG_ASSEMBLY_HLR_BOTTOM_LAYER_ID = 9005
-_PCB_SVG_ASSEMBLY_DESIGNATORS_TOP_LAYER_ID = 9006
-_PCB_SVG_ASSEMBLY_DESIGNATORS_BOTTOM_LAYER_ID = 9007
 _MODEL_BOUNDS_CACHE: dict[tuple[str, tuple[float, ...]], dict[str, object]] = {}
 _STEP_BYTES_CACHE: dict[tuple[str, str], bytes] = {}
 
@@ -150,10 +188,35 @@ def _default_pcb_svg_config_text() -> str:
     return pcb_svg_default_config_text()
 
 
-def _write_default_pcb_svg_config(config_path: Path) -> None:
-    """Write an editable A0 pcb-svg config template."""
+def _write_default_pcb_svg_config(
+    config_path: Path, input_file: Path | None = None, pcbdoc: str | None = None
+) -> None:
+    """Write an editable A0 pcb-svg config template.
+
+    With ``input_file`` the ``components`` section holds the assembly part
+    rules' entries for its board (``components_jsonc``): for a project, the
+    board ``pcbdoc`` (``--doc``) selects. A board that cannot be read gets the
+    empty section, and its load fails later as before.
+    """
+    from .kicad_cruncher_assembly_part_rules import components_jsonc
+
+    text = _default_pcb_svg_config_text()
+    if input_file is not None:
+        selection = _PcbSvgConfig.default()
+        if pcbdoc:
+            selection.global_options.pcbdoc = str(pcbdoc)
+        try:
+            pcb, _ = _load_kicad_pcb(input_file, selection)
+        except Exception as exc:  # noqa: BLE001 - the render reports the board's own error
+            log.debug("No generated components for %s: %s", input_file, exc)
+        else:
+            empty = '  "components": {},\n'
+            if text.count(empty) != 1:
+                raise RuntimeError("the default pcb-svg config lost its components member")
+            text = text.replace(empty, components_jsonc(pcb) + ",\n")
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(_default_pcb_svg_config_text(), encoding="utf-8")
+    # LF on every platform, as Rust writes it.
+    config_path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _load_pcb_svg_config(config_path: Path) -> _PcbSvgConfig:
@@ -161,6 +224,7 @@ def _load_pcb_svg_config(config_path: Path) -> _PcbSvgConfig:
         raw_data = load_json_config(config_path)
     except Exception as exc:
         raise ValueError(f"Failed to parse pcb-svg config '{config_path}': {exc}") from exc
+    drop_removed_designator_keys(raw_data)
     return _PcbSvgConfig.from_dict(raw_data)
 
 
@@ -237,21 +301,42 @@ def _apply_cli_overrides(config: _PcbSvgConfig, args: object) -> None:
         config.global_options.clean_output = True
 
 
+def pcb_svg_config_path(input_file: Path) -> Path:
+    """The config beside ``input_file`` that kcr reads, or the one it writes.
+
+    ``<stem>.pcb.svg.config``, else the folder's ``pcb.svg.config``, else
+    ``<stem>.pcb.svg.config`` to write. The stem is the ``.kicad_pro``'s; a
+    ``.kicad_pcb`` given alone uses its own, which KiCad shares with its project,
+    so two boards in one folder keep their own configs (owner, 2026-11-25).
+    """
+    own = input_file.with_name(f"{input_file.stem}.{PCB_SVG_CONFIG_FILENAME}")
+    if own.exists():
+        return own
+    folder = input_file.parent / PCB_SVG_CONFIG_FILENAME
+    return folder if folder.exists() else own
+
+
 def _resolve_pcb_svg_configs(
     args: object,
     input_files: list[Path],
 ) -> tuple[dict[Path, _PcbSvgConfig], list[Path]]:
-    """Resolve one A0 pcb-svg config per input file."""
+    """Resolve one A0 pcb-svg config per input file: ``--config``, else
+    ``pcb_svg_config_path``, written with the board's components when missing."""
     resolved_input_files = [path.resolve() for path in input_files]
     created_paths: list[Path] = []
     config_by_input: dict[Path, _PcbSvgConfig] = {}
     config_cache: dict[Path, _PcbSvgConfig] = {}
+    pcbdoc = getattr(args, "pcbdoc", None)
 
     raw_config = getattr(args, "config", None)
     if raw_config:
         explicit_config_path = Path(raw_config).resolve()
         if not explicit_config_path.exists():
-            _write_default_pcb_svg_config(explicit_config_path)
+            _write_default_pcb_svg_config(
+                explicit_config_path,
+                resolved_input_files[0] if resolved_input_files else None,
+                pcbdoc,
+            )
             created_paths.append(explicit_config_path)
         loaded_config = _load_pcb_svg_config(explicit_config_path)
         _apply_cli_overrides(loaded_config, args)
@@ -260,13 +345,13 @@ def _resolve_pcb_svg_configs(
         return config_by_input, created_paths
 
     for input_file in resolved_input_files:
-        auto_config_path = input_file.parent / PCB_SVG_CONFIG_FILENAME
+        auto_config_path = pcb_svg_config_path(input_file)
         if not auto_config_path.exists():
-            _write_default_pcb_svg_config(auto_config_path)
+            _write_default_pcb_svg_config(auto_config_path, input_file, pcbdoc)
             created_paths.append(auto_config_path)
 
     for input_file in resolved_input_files:
-        auto_config_path = input_file.parent / PCB_SVG_CONFIG_FILENAME
+        auto_config_path = pcb_svg_config_path(input_file)
         loaded = config_cache.get(auto_config_path)
         if loaded is None:
             loaded = _load_pcb_svg_config(auto_config_path)
@@ -615,6 +700,9 @@ def _render_a0_layer_outputs(
     board_name: str,
     layer_manifest: dict[str, object],
     render_cache: PcbSvgCompositionRenderCache | None = None,
+    session: PcbSvgSession | None = None,
+    ui: CruncherUI | None = None,
+    name_width: int = 18,
 ) -> int:
     if not bool(config.layer_outputs.get("enabled", True)):
         return 0
@@ -637,16 +725,41 @@ def _render_a0_layer_outputs(
                 f"PCB SVG: physical layer {index}/{len(physical_tokens)} {layer_token}"
             ),
         )
-        written += _write_physical_layer_output(
-            pcb,
-            config=config,
-            layer_token=layer_token,
-            layer_dir=layer_dir,
-            output_dir=output_dir,
-            board_name=board_name,
-            layer_manifest=layer_manifest,
-            render_cache=render_cache,
-        )
+        layer_started_at = time.perf_counter()
+        if ui is not None:
+            with ui.spinner(f"Rendering layer {layer_token}...", log_when_plain=False):
+                added = _write_physical_layer_output(
+                    pcb,
+                    config=config,
+                    layer_token=layer_token,
+                    layer_dir=layer_dir,
+                    output_dir=output_dir,
+                    board_name=board_name,
+                    layer_manifest=layer_manifest,
+                    render_cache=render_cache,
+                )
+        else:
+            added = _write_physical_layer_output(
+                pcb,
+                config=config,
+                layer_token=layer_token,
+                layer_dir=layer_dir,
+                output_dir=output_dir,
+                board_name=board_name,
+                layer_manifest=layer_manifest,
+                render_cache=render_cache,
+            )
+        written += added
+        elapsed = time.perf_counter() - layer_started_at
+        if ui is not None and added:
+            entry = layer_manifest.get(layer_token)
+            rel = str(entry.get("file", "")) if isinstance(entry, Mapping) else ""
+            ui.step_ok(
+                f"layer {layer_token}".ljust(name_width),
+                target=rel,
+                elapsed_s=elapsed,
+            )
+        log.debug("PCB SVG timing %s: %.3fs", layer_token, elapsed)
     for index, layer_token in enumerate(virtual_tokens, start=1):
         log.info(
             "%s",
@@ -654,17 +767,45 @@ def _render_a0_layer_outputs(
                 f"PCB SVG: virtual layer {index}/{len(virtual_tokens)} {layer_token}"
             ),
         )
-        written += _write_virtual_layer_output(
-            pcb,
-            pcb_path,
-            config=config,
-            layer_token=layer_token,
-            layer_dir=layer_dir,
-            output_dir=output_dir,
-            board_name=board_name,
-            layer_manifest=layer_manifest,
-            render_cache=render_cache,
-        )
+        layer_started_at = time.perf_counter()
+        if ui is not None:
+            with ui.spinner(f"Rendering layer {layer_token}...", log_when_plain=False):
+                added = _write_virtual_layer_output(
+                    pcb,
+                    pcb_path,
+                    config=config,
+                    layer_token=layer_token,
+                    layer_dir=layer_dir,
+                    output_dir=output_dir,
+                    board_name=board_name,
+                    layer_manifest=layer_manifest,
+                    render_cache=render_cache,
+                    session=session,
+                )
+        else:
+            added = _write_virtual_layer_output(
+                pcb,
+                pcb_path,
+                config=config,
+                layer_token=layer_token,
+                layer_dir=layer_dir,
+                output_dir=output_dir,
+                board_name=board_name,
+                layer_manifest=layer_manifest,
+                render_cache=render_cache,
+                session=session,
+            )
+        written += added
+        elapsed = time.perf_counter() - layer_started_at
+        if ui is not None and added:
+            entry = layer_manifest.get(layer_token)
+            rel = str(entry.get("file", "")) if isinstance(entry, Mapping) else ""
+            ui.step_ok(
+                f"layer {layer_token}".ljust(name_width),
+                target=rel,
+                elapsed_s=elapsed,
+            )
+        log.debug("PCB SVG timing %s: %.3fs", layer_token, elapsed)
     log.info(
         "%s",
         stage_done_text(
@@ -737,6 +878,7 @@ def _write_virtual_layer_output(
     board_name: str,
     layer_manifest: dict[str, object],
     render_cache: PcbSvgCompositionRenderCache | None = None,
+    session: PcbSvgSession | None = None,
 ) -> int:
     group_id = f"pcb-svg-layer-virtual-{_safe_svg_id(layer_token.lower())}"
     view_layers = [layer_token]
@@ -747,6 +889,7 @@ def _write_virtual_layer_output(
         group_id=group_id,
         config=config,
         render_cache=render_cache,
+        session=session,
     )
     layer_path = layer_dir / f"{board_name}__virtual__{_safe_svg_id(layer_token.lower())}.svg"
     layer_path.parent.mkdir(parents=True, exist_ok=True)
@@ -769,17 +912,20 @@ def _render_virtual_layer_composition(
     group_id: str,
     config: _PcbSvgConfig,
     render_cache: PcbSvgCompositionRenderCache | None = None,
+    session: PcbSvgSession | None = None,
 ) -> PcbSvgComposition:
     token = normalize_layer_token(layer_token)
     if token in _DESIGNATOR_TOKENS:
-        return _render_assembly_designator_virtual_layer_output(
+        return render_pcb_svg_composition(
             pcb,
-            pcb_path,
-            token,
-            group_id=group_id,
+            ["BOARD_OUTLINE", token],
             styles=config.global_options.styles,
+            group_id=group_id,
             config=config,
             render_cache=render_cache,
+            session=session,
+            # With no view, as the standalone HLR output: the config's default.
+            projection=config.assembly.default_projection,
         )
     if _is_assembly_virtual_layer_token(token):
         return _render_assembly_virtual_layer_output(
@@ -798,6 +944,7 @@ def _render_virtual_layer_composition(
         group_id=group_id,
         config=config,
         render_cache=render_cache,
+        session=session,
     )
 
 
@@ -838,42 +985,7 @@ def _render_assembly_virtual_layer_output(
         styles=styles,
         config=config,
         mirror=False,
-    )
-    svg_text = _insert_svg_overlay(composition.svg_text, overlay)
-    return PcbSvgComposition(svg_text=svg_text, physical_layers=composition.physical_layers)
-
-
-def _render_assembly_designator_virtual_layer_output(
-    pcb: KiCadPcb,
-    pcb_path: Path,
-    layer_token: str,
-    *,
-    group_id: str,
-    styles: dict[str, dict[str, object]],
-    config: _PcbSvgConfig,
-    render_cache: PcbSvgCompositionRenderCache | None = None,
-) -> PcbSvgComposition:
-    token = normalize_layer_token(layer_token)
-    composition = render_pcb_svg_composition(
-        pcb,
-        ["BOARD_OUTLINE"],
-        styles=styles,
-        group_id=group_id,
-        config=config,
         render_cache=render_cache,
-    )
-    view = _PcbSvgViewConfig(
-        name=f"virtual_{token.lower()}",
-        group_id=group_id,
-        layers=[token],
-        assembly_hlr_mode=config.assembly.default_projection,
-    )
-    overlay = _render_assembly_designator_overlay(
-        pcb,
-        pcb_path,
-        view,
-        styles=styles,
-        config=config,
     )
     svg_text = _insert_svg_overlay(composition.svg_text, overlay)
     return PcbSvgComposition(svg_text=svg_text, physical_layers=composition.physical_layers)
@@ -888,6 +1000,9 @@ def _render_a0_configured_views(
     board_name: str,
     view_manifest: dict[str, object],
     render_cache: PcbSvgCompositionRenderCache | None = None,
+    session: PcbSvgSession | None = None,
+    ui: CruncherUI | None = None,
+    name_width: int = 18,
 ) -> int:
     written = 0
     enabled_views = config.enabled_views()
@@ -900,19 +1015,35 @@ def _render_a0_configured_views(
                 f"PCB SVG: configured view {index}/{len(enabled_views)} {view.name}"
             ),
         )
+        view_started_at = time.perf_counter()
         styles = config.resolved_styles_for_view(view)
         mirror = _view_mirror(config, view)
         group_id = view.resolved_group_id()
-        svg_text = _render_view_svg(
-            pcb,
-            pcb_path,
-            view,
-            group_id=group_id,
-            mirror=mirror,
-            styles=styles,
-            config=config,
-            render_cache=render_cache,
-        )
+        if ui is not None:
+            with ui.spinner(f"Rendering view {view.name}...", log_when_plain=False):
+                svg_text = _render_view_svg(
+                    pcb,
+                    pcb_path,
+                    view,
+                    group_id=group_id,
+                    mirror=mirror,
+                    styles=styles,
+                    config=config,
+                    render_cache=render_cache,
+                    session=session,
+                )
+        else:
+            svg_text = _render_view_svg(
+                pcb,
+                pcb_path,
+                view,
+                group_id=group_id,
+                mirror=mirror,
+                styles=styles,
+                config=config,
+                render_cache=render_cache,
+                session=session,
+            )
         view_path = resolve_config_output_path(
             output_dir,
             view.resolved_output_svg(),
@@ -921,14 +1052,23 @@ def _render_a0_configured_views(
         )
         view_path.parent.mkdir(parents=True, exist_ok=True)
         view_path.write_text(svg_text, encoding="utf-8")
+        rel = str(view_path.relative_to(output_dir)).replace("\\", "/")
         view_manifest[view.name] = {
-            "file": str(view_path.relative_to(output_dir)).replace("\\", "/"),
+            "file": rel,
             "group_id": group_id,
             "layers": view.layers,
             "mirrored": mirror,
             "assembly_hlr_mode": view.assembly_hlr_mode,
         }
         written += 1
+        elapsed = time.perf_counter() - view_started_at
+        if ui is not None:
+            ui.step_ok(
+                f"view {view.name}".ljust(name_width),
+                target=rel,
+                elapsed_s=elapsed,
+            )
+        log.debug("PCB SVG timing %s: %.3fs", view.name, elapsed)
     log.info(
         "%s",
         stage_done_text(
@@ -949,6 +1089,7 @@ def _render_view_svg(
     styles: dict[str, dict[str, object]],
     config: _PcbSvgConfig,
     render_cache: PcbSvgCompositionRenderCache | None = None,
+    session: PcbSvgSession | None = None,
 ) -> str:
     composition = render_pcb_svg_composition(
         pcb,
@@ -958,29 +1099,75 @@ def _render_view_svg(
         config=config,
         pin1_config=config.resolved_pin1_for_view(view),
         render_cache=render_cache,
+        session=session,
+        mirrored=mirror,
+        projection=view.assembly_hlr_mode,
+        hlr=_assembly_hlr_elements(
+            pcb, pcb_path, view, styles=styles, config=config, render_cache=render_cache
+        ),
     )
+    for warning in composition.report.label_warnings:
+        log.warning("%s", warning)
     svg_text = composition.svg_text
-    overlays = [
-        _render_assembly_hlr_overlay(
+    return _mirror_view_svg(svg_text) if mirror else svg_text
+
+
+def _assembly_hlr_elements(
+    pcb: KiCadPcb,
+    pcb_path: Path,
+    view: _PcbSvgViewConfig,
+    *,
+    styles: dict[str, dict[str, object]],
+    config: _PcbSvgConfig,
+    render_cache: PcbSvgCompositionRenderCache | None = None,
+) -> Callable[[str], list[ET.Element]]:
+    """Each assembly HLR or bounds token's group, drawn at its place in the view."""
+    hlr_tokens = _hlr_tokens_for_view(view)
+
+    def elements(token: str) -> list[ET.Element]:
+        if token not in hlr_tokens or not _should_render_assembly_hlr(
+            view, styles, hlr_tokens, config=config
+        ):
+            return []
+        bbox = _compute_pcb_svg_bbox(pcb, render_cache)
+        if bbox.is_empty:
+            return []
+        group = _render_assembly_hlr_token_group(
             pcb,
             pcb_path,
-            view,
+            token,
+            view=view,
             styles=styles,
             config=config,
-            mirror=mirror,
-        ),
-        _render_assembly_designator_overlay(
-            pcb,
-            pcb_path,
-            view,
-            styles=styles,
-            config=config,
-        ),
-    ]
-    overlay = "\n".join(piece for piece in overlays if piece)
-    if not overlay:
-        return svg_text
-    return _insert_svg_overlay(svg_text, overlay)
+            bbox=bbox,
+            color=_style_color(styles, "assembly_hlr", "#F59E0B"),
+            line_width=_style_float(styles, "assembly_hlr", "line_width_mm", 0.12),
+        )
+        return list(ET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{group}</svg>'))
+
+    return elements
+
+
+def _mirror_view_svg(svg_text: str) -> str:
+    """Reflect a completed view; its labels were written readable for this reflection."""
+    root = ET.fromstring(svg_text)
+    min_x, _min_y, width, _height = (float(value) for value in root.attrib["viewBox"].split())
+    namespace = "http://www.w3.org/2000/svg"
+    group = ET.Element(
+        f"{{{namespace}}}g",
+        {
+            "data-feature": "view-mirror",
+            "transform": f"translate({2 * min_x + width:.15g} 0) scale(-1 1)",
+        },
+    )
+    for child in list(root):
+        if child.tag.rsplit("}", 1)[-1] in {"metadata", "defs", "title", "desc", "style"}:
+            continue
+        root.remove(child)
+        group.append(child)
+    root.append(group)
+    root.set("data-mirror-x", "true")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode")
 
 
 def _render_assembly_hlr_overlay(
@@ -991,13 +1178,14 @@ def _render_assembly_hlr_overlay(
     styles: dict[str, dict[str, object]],
     config: _PcbSvgConfig,
     mirror: bool,
+    render_cache: PcbSvgCompositionRenderCache | None = None,
 ) -> str:
     del mirror
     hlr_tokens = _hlr_tokens_for_view(view)
     if not _should_render_assembly_hlr(view, styles, hlr_tokens, config=config):
         return ""
 
-    bbox = _compute_pcb_svg_bbox(pcb)
+    bbox = _compute_pcb_svg_bbox(pcb, render_cache)
     if bbox.is_empty:
         return ""
     color = _style_color(styles, "assembly_hlr", "#F59E0B")
@@ -1017,258 +1205,6 @@ def _render_assembly_hlr_overlay(
         for token in hlr_tokens
     ]
     return "\n" + "\n".join(pieces)
-
-
-def _render_assembly_designator_overlay(
-    pcb: KiCadPcb,
-    pcb_path: Path,
-    view: _PcbSvgViewConfig,
-    *,
-    styles: dict[str, dict[str, object]],
-    config: _PcbSvgConfig,
-) -> str:
-    tokens = _designator_tokens_for_view(view)
-    if not tokens or not _style_enabled(styles, "assembly_designators"):
-        return ""
-    bbox = _compute_pcb_svg_bbox(pcb)
-    if bbox.is_empty:
-        return ""
-    pieces = [
-        _render_assembly_designator_token_group(
-            pcb,
-            pcb_path,
-            token,
-            view=view,
-            styles=styles,
-            config=config,
-            bbox=bbox,
-        )
-        for token in tokens
-    ]
-    return "\n" + "\n".join(pieces)
-
-
-def _render_assembly_designator_token_group(
-    pcb: KiCadPcb,
-    pcb_path: Path,
-    token: str,
-    *,
-    view: _PcbSvgViewConfig,
-    styles: dict[str, dict[str, object]],
-    config: _PcbSvgConfig,
-    bbox: BoundingBox,
-) -> str:
-    side = "bottom" if normalize_layer_token(token) == "ASSEMBLY_DESIGNATORS_BOTTOM" else "top"
-    layer_id = (
-        _PCB_SVG_ASSEMBLY_DESIGNATORS_BOTTOM_LAYER_ID
-        if side == "bottom"
-        else _PCB_SVG_ASSEMBLY_DESIGNATORS_TOP_LAYER_ID
-    )
-    group_lines = [
-        (
-            f'<g id="assembly-designators-{side}" data-layer-id="{layer_id}" '
-            f'data-layer-token="{html.escape(token)}" '
-            f'data-feature="assembly-designators">'
-        )
-    ]
-    for footprint in _pcb_footprints(pcb):
-        if _footprint_side(footprint) != side:
-            continue
-        designator = _footprint_designator(footprint)
-        override = config.components.get(designator)
-        if override and override.show_designator is False:
-            continue
-        component_styles = _component_designator_styles(
-            styles,
-            config=config,
-            designator=designator,
-        )
-        if not _style_enabled(component_styles, "assembly_designators"):
-            continue
-        projection = _component_projection_mode(
-            config.assembly.default_projection,
-            config=config,
-            designator=designator,
-        )
-        rect, bounds_kind = _designator_bounds_rect(
-            pcb,
-            pcb_path,
-            footprint,
-            projection_mode=projection,
-            bbox=bbox,
-        )
-        if rect is None:
-            continue
-        group_lines.append(
-            _svg_assembly_designator_text(
-                designator,
-                rect,
-                bounds_kind=bounds_kind,
-                projection_mode=projection,
-                token=token,
-                styles=component_styles,
-            )
-        )
-    group_lines.append("</g>")
-    return "\n".join(group_lines)
-
-
-def _designator_bounds_rect(
-    pcb: KiCadPcb,
-    pcb_path: Path,
-    footprint: Footprint,
-    *,
-    projection_mode: str,
-    bbox: BoundingBox,
-) -> tuple[tuple[float, float, float, float] | None, str]:
-    if projection_mode == "pad_bounds":
-        return _footprint_pad_bounds_rect_values(footprint, bbox=bbox), "pads"
-    if projection_mode == "none":
-        rect = _footprint_pad_bounds_rect_values(footprint, bbox=bbox)
-        return rect, "pads"
-    model_rect = _footprint_model_bounds_rect_values(pcb, pcb_path, footprint, bbox=bbox)
-    if model_rect is not None:
-        return model_rect, "model"
-    hole_rect = _footprint_hole_bounds_rect_values(footprint, bbox=bbox)
-    if hole_rect is not None:
-        return hole_rect, "holes"
-    return _footprint_pad_bounds_rect_values(footprint, bbox=bbox), "pads"
-
-
-def _svg_assembly_designator_text(
-    designator: str,
-    rect: tuple[float, float, float, float],
-    *,
-    bounds_kind: str,
-    projection_mode: str,
-    token: str,
-    styles: dict[str, dict[str, object]],
-) -> str:
-    metrics = _assembly_designator_text_metrics(designator, rect, styles)
-    if metrics is None:
-        return ""
-    cx, cy, font_size, rotation = metrics
-    color = _style_color(styles, "assembly_designators", "#2563EB")
-    font_family = _assembly_designator_font_family(styles)
-    font_weight = _assembly_designator_font_weight(styles)
-    opacity = _style_float(styles, "assembly_designators", "opacity", 1.0)
-    transform = f' transform="rotate({_fmt(rotation)} {_fmt(cx)} {_fmt(cy)})"' if rotation else ""
-    weight_attr = f' font-weight="{html.escape(font_weight)}"' if font_weight else ""
-    return (
-        f'<text x="{_fmt(cx)}" y="{_fmt(cy)}"{transform} '
-        f'font-size="{_fmt(font_size)}" text-anchor="middle" '
-        f'dominant-baseline="central" fill="{html.escape(color)}" '
-        f'font-family="{html.escape(font_family)}"{weight_attr} '
-        f'opacity="{_fmt(opacity)}" '
-        f'data-layer-token="{html.escape(token)}" '
-        f'data-primitive="assembly-designator" '
-        f'data-component="{html.escape(designator)}" '
-        f'data-bounds-kind="{html.escape(bounds_kind)}" '
-        f'data-projection="{html.escape(projection_mode)}">'
-        f"{html.escape(designator)}</text>"
-    )
-
-
-def _assembly_designator_text_metrics(
-    designator: str,
-    rect: tuple[float, float, float, float],
-    styles: dict[str, dict[str, object]],
-) -> tuple[float, float, float, int] | None:
-    x, y, width, height = rect
-    if width <= 0.0 or height <= 0.0:
-        return None
-    rotation = _assembly_designator_rotation(rect, styles)
-    available_width, available_height = _assembly_designator_available_text_box(
-        width,
-        height,
-        rotation,
-        styles,
-    )
-    font_size = _assembly_designator_font_size(
-        designator,
-        available_width,
-        available_height,
-        styles,
-    )
-    if font_size <= 0.0 or available_width <= 0.0:
-        return None
-    return x + width / 2.0, y + height / 2.0, font_size, rotation
-
-
-def _assembly_designator_available_text_box(
-    width: float,
-    height: float,
-    rotation: int,
-    styles: dict[str, dict[str, object]],
-) -> tuple[float, float]:
-    fill_ratio = min(
-        1.0,
-        max(0.05, _style_float(styles, "assembly_designators", "box_fill_ratio", 0.80)),
-    )
-    text_width = height if rotation else width
-    text_height = width if rotation else height
-    return text_width * fill_ratio, text_height * fill_ratio
-
-
-def _assembly_designator_font_size(
-    designator: str,
-    available_width: float,
-    available_height: float,
-    styles: dict[str, dict[str, object]],
-) -> float:
-    min_font = _style_float(styles, "assembly_designators", "min_font_size_mm", 0.35)
-    max_font = _style_float(styles, "assembly_designators", "max_font_size_mm", 2.5)
-    estimated_font = available_width / max(len(designator) * 0.62, 1.0)
-    font_size = min(max_font, available_height, estimated_font)
-    if font_size < min_font:
-        return min(min_font, available_height, estimated_font)
-    return font_size
-
-
-def _assembly_designator_font_family(styles: dict[str, dict[str, object]]) -> str:
-    return str(
-        styles.get("assembly_designators", {}).get("font_family") or "Arial, sans-serif"
-    )
-
-
-def _assembly_designator_font_weight(styles: dict[str, dict[str, object]]) -> str:
-    return str(styles.get("assembly_designators", {}).get("font_weight") or "")
-
-
-def _assembly_designator_rotation(
-    rect: tuple[float, float, float, float],
-    styles: dict[str, dict[str, object]],
-) -> int:
-    _x, _y, width, height = rect
-    if width <= 0.0:
-        return 0
-    threshold = _style_float(
-        styles,
-        "assembly_designators",
-        "rotation_aspect_threshold",
-        1.5,
-    )
-    return _assembly_designator_rotation_direction(styles) if height / width > threshold else 0
-
-
-def _assembly_designator_rotation_direction(
-    styles: dict[str, dict[str, object]],
-) -> int:
-    raw = styles.get("assembly_designators", {}).get("rotation_direction", "ccw")
-    direction = str(raw).strip().lower()
-    if direction in {"cw", "clockwise", "right", "+90", "90"}:
-        return 90
-    if direction in {"ccw", "counterclockwise", "counter-clockwise", "left", "-90"}:
-        return -90
-    return -90
-
-
-def _designator_tokens_for_view(view: _PcbSvgViewConfig) -> list[str]:
-    return [
-        normalized
-        for token in view.layers
-        if (normalized := normalize_layer_token(token)) in _DESIGNATOR_TOKENS
-    ]
 
 
 def _insert_svg_overlay(svg_text: str, overlay: str) -> str:
@@ -1306,7 +1242,12 @@ def _should_render_assembly_hlr(
     )
 
 
-def _compute_pcb_svg_bbox(pcb: KiCadPcb) -> BoundingBox:
+def _compute_pcb_svg_bbox(
+    pcb: KiCadPcb, render_cache: PcbSvgCompositionRenderCache | None = None
+) -> BoundingBox:
+    """The board's SVG bounds; the command's render cache computes them once."""
+    if render_cache is not None and render_cache.pcb is pcb:
+        return render_cache.bbox()
     from kicad_monkey.kicad_pcb_bounds import compute_pcb_svg_bounding_box
 
     return compute_pcb_svg_bounding_box(pcb, None)
@@ -1335,6 +1276,9 @@ def _render_assembly_hlr_token_group(
     line_width: float,
 ) -> str:
     side, mode = _assembly_token_projection(token, view.assembly_hlr_mode)
+    # A fixed-mode token (ASSEMBLY_HLR_*_OUTLINE/_DETAIL, ASSEMBLY_BOUNDS_*) draws
+    # its own mode over components.<ref>.projection, as Rust (owner, 2026-11-25).
+    fixed = normalize_layer_token(token) in _ASSEMBLY_TOKEN_MODE_BY_TOKEN
     group_lines = [
         (
             f'<g id="assembly-overlay" data-layer-id="{_assembly_hlr_layer_id(side)}" '
@@ -1344,10 +1288,26 @@ def _render_assembly_hlr_token_group(
             'fill="none" stroke-linecap="round" stroke-linejoin="round">'
         )
     ]
-    for footprint in _pcb_footprints(pcb):
-        if _footprint_side(footprint) != side:
-            continue
+    footprints = [f for f in _pcb_footprints(pcb) if _footprint_side(f) == side]
+    models = {str(m.path) for f in footprints if (m := _first_step_model(f)) is not None}
+    if models:
+        log_preparing_step_models(log, side, len(models))
+    # First pass: every footprint's projection, hits loaded and misses run together.
+    _get_assembly_projection_cache().prefetch(
+        _footprint_projection_requests(
+            pcb,
+            pcb_path,
+            footprints,
+            side=side,
+            mode=mode,
+            fixed=fixed,
+            styles=styles,
+            config=config,
+        )
+    )
+    for index, footprint in enumerate(footprints, start=1):
         designator = _footprint_designator(footprint)
+        log_component_progress(log, "Projecting", side, index, len(footprints), designator)
         component_styles = _component_hlr_styles(styles, config=config, designator=designator)
         if not _style_enabled(component_styles, "assembly_hlr"):
             continue
@@ -1364,11 +1324,9 @@ def _render_assembly_hlr_token_group(
             "opacity",
             0.75,
         )
-        component_mode = _component_projection_mode(
-            mode,
-            config=config,
-            designator=designator,
-        )
+        component_mode = mode
+        if not fixed:
+            component_mode = _component_projection_mode(mode, config=config, designator=designator)
         group_lines.extend(
             _render_footprint_hlr(
                 pcb,
@@ -1386,6 +1344,63 @@ def _render_assembly_hlr_token_group(
         )
     group_lines.append("</g>")
     return "\n".join(group_lines)
+
+
+def _footprint_projection_requests(
+    pcb: KiCadPcb,
+    pcb_path: Path,
+    footprints: list[Footprint],
+    *,
+    side: str,
+    mode: str,
+    styles: dict[str, dict[str, object]],
+    config: _PcbSvgConfig,
+    fixed: bool = False,
+) -> list[_ProjectionRequest]:
+    """The projection each footprint's second pass draws, in footprint order.
+
+    ``fixed`` keeps a fixed-mode token's ``mode`` over a component's projection.
+    """
+    requests: list[_ProjectionRequest] = []
+    for footprint in footprints:
+        designator = _footprint_designator(footprint)
+        component_styles = _component_hlr_styles(styles, config=config, designator=designator)
+        if not _style_enabled(component_styles, "assembly_hlr"):
+            continue
+        component_mode = mode
+        if not fixed:
+            component_mode = _component_projection_mode(mode, config=config, designator=designator)
+        if component_mode not in {"outline", "detail"}:
+            continue
+        request = _footprint_projection_request(
+            pcb, pcb_path, footprint, side=side, styles=component_styles
+        )
+        if request is not None:
+            requests.append(request)
+    return requests
+
+
+def _footprint_projection_request(
+    pcb: KiCadPcb,
+    pcb_path: Path,
+    footprint: Footprint,
+    *,
+    side: str,
+    styles: dict[str, dict[str, object]],
+) -> _ProjectionRequest | None:
+    resolved_model = _first_resolved_step_model(pcb, footprint, pcb_path)
+    if resolved_model is None:
+        return None
+    model, step_bytes = resolved_model
+    pose = kicad_model_local_pose(pcb, footprint, model)
+    return _ProjectionRequest(
+        model_hash=hashlib.sha256(step_bytes).hexdigest(),
+        step_bytes=step_bytes,
+        pose_signature=pose.signature,
+        transform_matrix=pose.matrix,
+        options=_assembly_projection_options(side=side, styles=styles),
+        model_label=str(getattr(model, "path", "")),
+    )
 
 
 def _assembly_token_projection(token: str, fallback_mode: str) -> tuple[str, str]:
@@ -1420,7 +1435,7 @@ def _component_projection_mode(
     config: _PcbSvgConfig,
     designator: str,
 ) -> str:
-    override = config.components.get(designator)
+    override = config.component(designator)
     return override.projection if override and override.projection else default_mode
 
 
@@ -1430,7 +1445,7 @@ def _component_hlr_styles(
     config: _PcbSvgConfig,
     designator: str,
 ) -> dict[str, dict[str, object]]:
-    override = config.components.get(designator)
+    override = config.component(designator)
     if not override or not override.assembly_hlr:
         return styles
     merged = {name: dict(style) for name, style in styles.items()}
@@ -1438,72 +1453,6 @@ def _component_hlr_styles(
     assembly_hlr.update(override.assembly_hlr)
     merged["assembly_hlr"] = assembly_hlr
     return merged
-
-
-def _component_designator_styles(
-    styles: dict[str, dict[str, object]],
-    *,
-    config: _PcbSvgConfig,
-    designator: str,
-) -> dict[str, dict[str, object]]:
-    override = config.components.get(designator)
-    selector_overrides = _matching_assembly_designator_selector_overrides(
-        designator,
-        styles,
-    )
-    if not selector_overrides and (not override or not override.assembly_designators):
-        return styles
-    merged = {name: dict(style) for name, style in styles.items()}
-    assembly_designators = dict(merged.get("assembly_designators", {}))
-    for selector_override in selector_overrides:
-        assembly_designators.update(selector_override)
-    if override and override.assembly_designators:
-        assembly_designators.update(override.assembly_designators)
-    merged["assembly_designators"] = assembly_designators
-    return merged
-
-
-def _matching_assembly_designator_selector_overrides(
-    designator: str,
-    styles: dict[str, dict[str, object]],
-) -> list[dict[str, object]]:
-    raw_overrides = styles.get("assembly_designators", {}).get("selector_overrides")
-    if not isinstance(raw_overrides, Mapping):
-        return []
-    matches: list[dict[str, object]] = []
-    for selector, raw_style in raw_overrides.items():
-        if not isinstance(raw_style, Mapping):
-            continue
-        if _designator_selector_matches(designator, str(selector)):
-            matches.append(dict(raw_style))
-    return matches
-
-
-def _designator_selector_matches(designator: str, selector: str) -> bool:
-    upper = designator.strip().upper()
-    raw = selector.strip().upper()
-    if not raw:
-        return False
-    if raw.endswith("*"):
-        return upper.startswith(raw[:-1])
-    if raw.isalpha():
-        return upper.startswith(raw)
-    range_match = _DESIGNATOR_RANGE_RE.match(raw)
-    if range_match:
-        prefix_a, start, prefix_b, end = range_match.groups()
-        prefix_b = prefix_b or prefix_a
-        if prefix_a != prefix_b:
-            return False
-        designator_match = _DESIGNATOR_NUMBER_RE.match(upper)
-        if not designator_match:
-            return False
-        designator_prefix, designator_number = designator_match.groups()
-        if designator_prefix != prefix_a:
-            return False
-        low = min(int(start), int(end))
-        high = max(int(start), int(end))
-        return low <= int(designator_number) <= high
-    return upper == raw
 
 
 def _render_footprint_hlr(
@@ -1523,6 +1472,16 @@ def _render_footprint_hlr(
     projection_mode = mode
     if projection_mode == "none":
         return []
+    if projection_mode == "pad_shape":
+        return _render_footprint_pad_shape_group(
+            footprint,
+            designator=designator,
+            side=side,
+            color=color,
+            line_width=line_width,
+            opacity=opacity,
+            bbox=bbox,
+        )
     if projection_mode in {"outline", "detail"}:
         return _render_hlr_projection_group(
             pcb,
@@ -1574,14 +1533,18 @@ def _render_hlr_projection_group(
         bbox=bbox,
     )
     if not rendered:
-        fallback = _render_footprint_hole_bounds_rect(
-            footprint,
-            bbox=bbox,
-            color=color,
-        ) or _render_footprint_pad_bounds_rect(footprint, bbox=bbox, color=color)
-        if not fallback:
-            return []
-        rendered = [fallback]
+        # Match FabView & Rust: a no-model footprint with a single pad/hole
+        # takes its exact pad shape; multi-pad footprints take the pad box.
+        shapes = footprint_pad_shapes(footprint, side, (float(bbox.min_x), float(bbox.min_y)))
+        if len(shapes) == 1:
+            rendered = [
+                f'<path d="{_polygon_path(shapes[0])}" fill="none" data-bounds-kind="pad_shape"/>'
+            ]
+        else:
+            fallback = _render_footprint_pad_bounds_rect(footprint, bbox=bbox, color=color)
+            if not fallback:
+                return []
+            rendered = [fallback]
     return _svg_component_projection_group(
         designator,
         mode,
@@ -1687,23 +1650,17 @@ def _render_footprint_geometer_hlr(
     styles: dict[str, dict[str, object]],
     bbox: BoundingBox,
 ) -> list[str]:
-    model = _first_step_model(footprint)
-    if model is None:
+    request = _footprint_projection_request(pcb, pcb_path, footprint, side=side, styles=styles)
+    if request is None:
         return []
-    step_bytes = _resolve_model_step_bytes(pcb, footprint, model, pcb_path)
-    if step_bytes is None:
-        return []
-    model_hash = hashlib.sha256(step_bytes).hexdigest()
-    pose = kicad_model_local_pose(pcb, footprint, model)
-    options = _assembly_projection_options(side=side, styles=styles)
     try:
         _, projected = _get_assembly_projection_cache().project(
-            model_hash=model_hash,
-            step_bytes=step_bytes,
-            pose_signature=pose.signature,
-            transform_matrix=pose.matrix,
-            options=options,
-            model_label=str(getattr(model, "path", "")),
+            model_hash=request.model_hash,
+            step_bytes=request.step_bytes,
+            pose_signature=request.pose_signature,
+            transform_matrix=request.transform_matrix,
+            options=request.options,
+            model_label=request.model_label,
         )
     except Exception as exc:
         log.warning("Geometer HLR failed for %s: %s", _footprint_designator(footprint), exc)
@@ -1722,9 +1679,6 @@ def _assembly_projection_options(
 ) -> _AssemblyProjectionOptions:
     style = styles.get("assembly_hlr", {})
     edge_flags = {key: bool(style[key]) for key in _ASSEMBLY_HLR_EDGE_FLAG_KEYS if key in style}
-    curve_mode: Literal["native_arcs", "polyline"] = (
-        "polyline" if str(style.get("curve_mode", "native_arcs")) == "polyline" else "native_arcs"
-    )
     return _AssemblyProjectionOptions(
         side="bottom" if side == "bottom" else "top",
         projection_algorithm=(
@@ -1736,16 +1690,12 @@ def _assembly_projection_options(
             str(style["outline_algorithm"]) if style.get("outline_algorithm") else None
         ),
         fast=_fast_projection_controls(style),
-        curve_mode=curve_mode,
-        samples_per_curve=_style_int(styles, "assembly_hlr", "samples_per_curve", 24),
         round_digits=_style_int(styles, "assembly_hlr", "round_digits", 3),
         include_visible=_style_bool(styles, "assembly_hlr", "include_visible", True),
         include_outline=_style_bool(styles, "assembly_hlr", "include_outline", True),
-        union_polygons=_style_bool(styles, "assembly_hlr", "union_polygons", True),
         mesh_linear_deflection=_optional_style_float(style, "mesh_linear_deflection"),
         mesh_angular_deflection=_optional_style_float(style, "mesh_angular_deflection"),
         mesh_relative=_optional_style_bool(style, "mesh_relative"),
-        hlr_angle_tolerance=_optional_style_float(style, "hlr_angle_tolerance"),
         edge_flags=edge_flags or None,
     )
 
@@ -1779,9 +1729,29 @@ def _optional_style_bool(style: dict[str, object], key: str) -> bool | None:
 
 def _first_step_model(footprint: Footprint) -> Model | None:
     for model in getattr(footprint, "models", []) or []:
+        if getattr(model, "hidden", False):
+            continue
         path = str(getattr(model, "path", "") or "").lower()
-        if path.endswith((".step", ".stp")):
+        if path.endswith((".step", ".stp", ".wrl")):
             return model
+    return None
+
+
+def _first_resolved_step_model(
+    pcb: KiCadPcb,
+    footprint: Footprint,
+    pcb_path: Path,
+) -> tuple[Model, bytes] | None:
+    """Return the first visible STEP/STP (or .wrl with STEP sibling) attachment that resolves."""
+    for model in getattr(footprint, "models", []) or []:
+        if getattr(model, "hidden", False):
+            continue
+        path = str(getattr(model, "path", "") or "").lower()
+        if not path.endswith((".step", ".stp", ".wrl")):
+            continue
+        step_bytes = _resolve_model_step_bytes(pcb, footprint, model, pcb_path)
+        if step_bytes is not None:
+            return model, step_bytes
     return None
 
 
@@ -1791,10 +1761,20 @@ def _resolve_model_step_bytes(
     model: Model,
     pcb_path: Path,
 ) -> bytes | None:
-    raw_path = str(getattr(model, "path", "") or "")
+    raw_path = str(getattr(model, "path", "") or "").strip()
+    if not raw_path:
+        return None
     if raw_path.startswith("kicad-embed://"):
+        ename = raw_path[len("kicad-embed://") :]
+        if Path(ename).suffix.lower() not in {".step", ".stp"}:
+            return None
         return _resolve_embedded_model_step_bytes(pcb, footprint, raw_path)
-    return _resolve_external_model_step_bytes(raw_path, pcb_path.parent)
+    from kicad_monkey.kicad_model_resolver import resolve_board_step_resolver
+
+    resolver = resolve_board_step_resolver(pcb, project_root=pcb_path.parent)
+    ref = footprint.get_property_value("Reference", "?") if hasattr(footprint, "get_property_value") else "?"
+    resolved = resolver.resolve_model(footprint, model, reference=str(ref))
+    return resolved.data if resolved is not None else None
 
 
 def _resolve_embedded_model_step_bytes(
@@ -1809,14 +1789,7 @@ def _resolve_embedded_model_step_bytes(
     data = str(getattr(embedded, "data", "") or "")
     if not data:
         return None
-    cache_key = ("embedded", hashlib.sha256(data.encode("ascii", errors="ignore")).hexdigest())
-    cached = _STEP_BYTES_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-    decoded = _decode_embedded_file_data(data)
-    if decoded is not None:
-        _STEP_BYTES_CACHE[cache_key] = decoded
-    return decoded
+    return _decode_embedded_file_data(pcb, embedded)
 
 
 def _resolve_external_model_step_bytes(raw_path: str, base_dir: Path) -> bytes | None:
@@ -1843,18 +1816,13 @@ def _find_embedded_file(pcb: KiCadPcb, footprint: Footprint, name: str) -> Embed
     return None
 
 
-def _decode_embedded_file_data(data: str) -> bytes | None:
-    if not data:
-        return None
-    try:
-        compressed = base64.b64decode(data, validate=False)
-    except ValueError:
-        return None
-    try:
-        import zstandard as zstd
-    except Exception as exc:  # pragma: no cover - dependency failure path
-        raise RuntimeError("zstd support is unavailable; install 'zstandard'") from exc
-    return zstd.ZstdDecompressor().decompress(compressed)
+def _decode_embedded_file_data(pcb: KiCadPcb, file: EmbeddedFile) -> bytes | None:
+    # Monkey's per-board decoder checks every distinct declaration (name,
+    # presence, checksum and data) once, shared with Toon; a decoded payload
+    # never blesses another declaration's checksum.
+    from kicad_monkey import embedded_file_decoder
+
+    return embedded_file_decoder(pcb).decode(file)
 
 
 def _resolve_external_model_path(raw_path: str, base_dir: Path) -> Path | None:
@@ -1975,12 +1943,10 @@ def _footprint_model_bounds_rect_values(
     *,
     bbox: BoundingBox,
 ) -> tuple[float, float, float, float] | None:
-    model = _first_step_model(footprint)
-    if model is None:
+    resolved_model = _first_resolved_step_model(pcb, footprint, pcb_path)
+    if resolved_model is None:
         return None
-    step_bytes = _resolve_model_step_bytes(pcb, footprint, model, pcb_path)
-    if step_bytes is None:
-        return None
+    model, step_bytes = resolved_model
     pose = kicad_model_local_pose(pcb, footprint, model)
     model_hash = hashlib.sha256(step_bytes).hexdigest()
     try:
@@ -2027,97 +1993,39 @@ def _geometer_model_bounds(
     return bounds
 
 
-def _render_footprint_hole_bounds_rect(
+def _render_footprint_pad_shape_group(
     footprint: Footprint,
     *,
-    bbox: BoundingBox,
+    designator: str,
+    side: str,
     color: str,
-) -> str:
-    rect = _footprint_hole_bounds_rect_values(footprint, bbox=bbox)
-    if rect is None:
-        return ""
-    return _svg_rect_from_values(
-        rect,
-        color=color,
-        data_attrs={"data-bounds-kind": "holes"},
-    )
-
-
-def _footprint_hole_bounds_rect_values(
-    footprint: Footprint,
-    *,
+    line_width: float,
+    opacity: float,
     bbox: BoundingBox,
-) -> tuple[float, float, float, float] | None:
-    bounds = _footprint_hole_bounds(footprint)
-    if bounds is None or not bounds.is_valid():
-        return None
-    x = float(bounds.min_x) - float(bbox.min_x)
-    y = float(bounds.min_y) - float(bbox.min_y)
-    width = float(bounds.max_x) - float(bounds.min_x)
-    height = float(bounds.max_y) - float(bounds.min_y)
-    return x, y, width, height
-
-
-def _footprint_hole_bounds(footprint: Footprint) -> BoundingBox | None:
-    from kicad_monkey.kicad_geometry import BoundingBox
-
-    bounds = BoundingBox()
-    for pad in getattr(footprint, "pads", []) or []:
-        for point in _pad_hole_local_corners(pad):
-            bounds.expand(transform_footprint_local_to_board(footprint, point))
-    return bounds if bounds.is_valid() else None
-
-
-def _pad_hole_local_corners(pad: object) -> list[tuple[float, float]]:
-    diameter = _optional_number(getattr(pad, "drill", None))
-    width = _optional_number(getattr(pad, "drill_width", None)) or diameter
-    height = _optional_number(getattr(pad, "drill_height", None)) or diameter
-    if width is None or height is None or width <= 0.0 or height <= 0.0:
-        return []
-    center_x = _number_or_zero(getattr(pad, "at_x", None)) + _number_or_zero(
-        getattr(pad, "drill_offset_x", None)
-    )
-    center_y = _number_or_zero(getattr(pad, "at_y", None)) + _number_or_zero(
-        getattr(pad, "drill_offset_y", None)
-    )
-    half_width = width / 2.0
-    half_height = height / 2.0
-    corners = (
-        (-half_width, -half_height),
-        (half_width, -half_height),
-        (half_width, half_height),
-        (-half_width, half_height),
-    )
-    angle_rad = math.radians(_number_or_zero(getattr(pad, "at_angle", None)))
-    if abs(angle_rad) <= 1.0e-12:
-        return [(center_x + x, center_y + y) for x, y in corners]
-    cos_angle = math.cos(angle_rad)
-    sin_angle = math.sin(angle_rad)
-    return [
-        (
-            center_x + x * cos_angle - y * sin_angle,
-            center_y + x * sin_angle + y * cos_angle,
-        )
-        for x, y in corners
+) -> list[str]:
+    """``pad_shape``: each copper pad on the side in its own shape, and each
+    non-plated hole (``footprint_pad_shapes``), unfilled in the assembly_hlr paint."""
+    shapes = footprint_pad_shapes(footprint, side, (float(bbox.min_x), float(bbox.min_y)))
+    paths = [
+        f'<path d="{_polygon_path(polygon)}" fill="none" data-bounds-kind="pad_shape"/>'
+        for polygon in shapes
     ]
+    if not paths:
+        return []
+    return _svg_component_projection_group(
+        designator, "pad_shape", paths, color=color, line_width=line_width, opacity=opacity
+    )
 
 
-def _optional_number(value: object) -> float | None:
-    if value is None:
-        return None
-    if not isinstance(value, (int, float, str)):
-        return None
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(result):
-        return None
-    return result
-
-
-def _number_or_zero(value: object) -> float:
-    return _optional_number(value) or 0.0
+def _polygon_path(polygon: object) -> str:
+    """One polygon's rings as closed SVG path commands."""
+    rings = [polygon.exterior, *polygon.interiors]  # type: ignore[attr-defined]
+    return "".join(
+        "M"
+        + "L".join(f"{_fmt(x)} {_fmt(y)}" for x, y in list(ring.coords)[:-1])
+        + "Z"
+        for ring in rings
+    )
 
 
 def _render_footprint_pad_bounds_rect(
@@ -2141,32 +2049,14 @@ def _footprint_pad_bounds_rect_values(
     *,
     bbox: BoundingBox,
 ) -> tuple[float, float, float, float] | None:
-    bounds = _footprint_pad_bounds(footprint)
-    if bounds is None or not bounds.is_valid():
+    """The box of the footprint's pad lands on its side's outer copper (``footprint_pad_box``)."""
+    box = footprint_pad_box(
+        footprint, _footprint_side(footprint), (float(bbox.min_x), float(bbox.min_y))
+    )
+    if box is None:
         return None
-    x = float(bounds.min_x) - float(bbox.min_x)
-    y = float(bounds.min_y) - float(bbox.min_y)
-    width = float(bounds.max_x) - float(bounds.min_x)
-    height = float(bounds.max_y) - float(bounds.min_y)
-    return x, y, width, height
-
-
-def _footprint_pad_bounds(footprint: Footprint) -> BoundingBox | None:
-    from kicad_monkey.kicad_geometry import BoundingBox
-
-    bounds = BoundingBox()
-    for pad in getattr(footprint, "pads", []) or []:
-        local_bounds = pad.get_bounds()
-        if not local_bounds.is_valid():
-            continue
-        for point in (
-            (local_bounds.min_x, local_bounds.min_y),
-            (local_bounds.max_x, local_bounds.min_y),
-            (local_bounds.max_x, local_bounds.max_y),
-            (local_bounds.min_x, local_bounds.max_y),
-        ):
-            bounds.expand(transform_footprint_local_to_board(footprint, point))
-    return bounds if bounds.is_valid() else None
+    x0, y0, x1, y1 = box
+    return x0, y0, x1 - x0, y1 - y0
 
 
 def _svg_rect_from_values(
@@ -2192,17 +2082,54 @@ def _render_a0_board_outputs(
     input_file: Path,
     *,
     output_dir: Path,
+    embedded_only: bool = False,
+    ui: CruncherUI | None = None,
 ) -> int:
+    from kicad_monkey.kicad_model_resolver import resolve_board_step_resolver
+
     load_started_at = time.perf_counter()
     log.info("%s", stage_start_text(f"PCB SVG: loading {input_file.name}"))
-    pcb, pcb_path = _load_kicad_pcb(input_file, config)
+    if ui is not None:
+        with ui.spinner(f"Loading {input_file.name}..."):
+            pcb, pcb_path = _load_kicad_pcb(input_file, config)
+    else:
+        pcb, pcb_path = _load_kicad_pcb(input_file, config)
+    pcb._kcr_embedded_models_only = bool(embedded_only)
+    model_resolver = resolve_board_step_resolver(
+        pcb,
+        project_root=pcb_path.parent,
+        embedded_only=embedded_only,
+    )
+    load_elapsed = time.perf_counter() - load_started_at
     log.info(
         "%s",
         stage_done_text(
-            f"PCB SVG: loaded {pcb_path.name} in {time.perf_counter() - load_started_at:.2f}s"
+            f"PCB SVG: loaded {pcb_path.name} in {load_elapsed:.2f}s"
         ),
     )
-    render_cache = PcbSvgCompositionRenderCache(pcb)
+    if ui is not None:
+        ui.step_ok("Loaded board", pcb_path.name, elapsed_s=load_elapsed)
+    # A components key that is one of this board's designators is exact.
+    config.set_board_designators(board_designators(pcb))
+    canvas = config.global_options.canvas
+    outline_width = config.global_options.styles.get("board_outline", {}).get("line_width_mm")
+    # One canvas for every view and layer output: global.canvas, drawn outline width.
+    render_cache = PcbSvgCompositionRenderCache(
+        pcb,
+        document_id=board_source_document_id(pcb),
+        canvas=PcbSvgCanvas(
+            canvas.bounds,
+            canvas.margin_mm,
+            float(outline_width) if isinstance(outline_width, int | float) else None,
+        ),
+    )
+    # The command's Geometer pool, set on the projection cache for each board.
+    session = PcbSvgSession(
+        pcb,
+        render_cache,
+        workers=_get_assembly_projection_cache().workers,
+        embedded_only=embedded_only,
+    )
     board_name = pcb_path.stem
     layer_manifest: dict[str, object] = {}
     view_manifest: dict[str, object] = {}
@@ -2214,6 +2141,15 @@ def _render_a0_board_outputs(
         "layer_outputs": layer_manifest,
         "views": view_manifest,
     }
+    labels: list[str] = []
+    if bool(config.layer_outputs.get("enabled", True)):
+        phys_toks, virt_toks = _layer_output_token_groups(config, pcb)
+        labels.extend(f"layer {tok}" for tok in (*phys_toks, *virt_toks))
+    enabled_views = config.enabled_views()
+    labels.extend(f"view {v.name}" for v in enabled_views)
+    name_width = min(max((len(lbl) for lbl in labels), default=14), 34)
+    if ui is not None and labels:
+        ui.section("Outputs", f"{board_name} ({len(labels)})")
     written = _render_a0_layer_outputs(
         config,
         pcb,
@@ -2222,6 +2158,9 @@ def _render_a0_board_outputs(
         board_name=board_name,
         layer_manifest=layer_manifest,
         render_cache=render_cache,
+        session=session,
+        ui=ui,
+        name_width=name_width,
     )
     written += _render_a0_configured_views(
         config,
@@ -2231,11 +2170,25 @@ def _render_a0_board_outputs(
         board_name=board_name,
         view_manifest=view_manifest,
         render_cache=render_cache,
+        session=session,
+        ui=ui,
+        name_width=name_width,
     )
+    for level, label, detail in model_resolver.summary.summary_messages():
+        if level == "warn":
+            log.warning("%s: %s", label, detail)
+            if ui is not None:
+                ui.step_warn(label, detail)
+        else:
+            log.info("%s: %s", label, detail)
+            if ui is not None:
+                ui.step_info(label, detail)
     output_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = output_dir / f"{board_name}__views.json"
+    manifest_name = f"{board_name}__views.json"
+    manifest_path = output_dir / manifest_name
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    log.info("Rendered PCB SVG A0 outputs for %s into %s", board_name, output_dir)
+    if ui is not None:
+        ui.step_info("Manifest", manifest_name)
     return written + 1
 
 
@@ -2243,53 +2196,154 @@ def _render_pcb_svg_to_output(
     input_files: list[Path],
     output_dir: Path,
     config_by_input: dict[Path, _PcbSvgConfig],
+    *,
+    cache_dir: Path | None = None,
+    no_cache: bool = False,
+    workers: int = 4,
+    embedded_only: bool = False,
+    ui: CruncherUI | None = None,
 ) -> int:
+    started = time.perf_counter()
     output_parent = output_dir.resolve().parent
     output_parent.mkdir(parents=True, exist_ok=True)
     total_written = 0
-    with tempfile.TemporaryDirectory(
-        prefix=".kicad-cruncher-pcb-svg-",
-        dir=output_parent,
-    ) as temporary:
+    projections = _get_assembly_projection_cache()
+    caches: list[KcrCache] = []
+    # One Geometer pool for the command; workers start only for cache misses.
+    with (
+        GeometerWorkers(workers, None) as pool,
+        tempfile.TemporaryDirectory(
+            prefix=".kicad-cruncher-pcb-svg-",
+            dir=output_parent,
+        ) as temporary,
+    ):
         staging_output = Path(temporary) / "output"
         for input_file in input_files:
             resolved_input = input_file.resolve()
             config = config_by_input.get(resolved_input)
             if config is None:
                 log.error("No pcb-svg config resolved for input: %s", resolved_input)
+                if ui is not None:
+                    ui.step_err("No pcb-svg config resolved for input:", str(resolved_input))
                 return 1
+            cache, _mode = command_cache(cache_dir, no_cache, resolved_input)
+            if cache is not None and cache.directory.is_relative_to(output_dir.resolve()):
+                log.error("PCB SVG output must not contain the cache: %s", cache.directory)
+                if ui is not None:
+                    ui.step_err("PCB SVG output must not contain the cache:", str(cache.directory))
+                return 1
+            pool.cache = cache
+            projections.workers = pool
             try:
-                total_written += _render_a0_board_outputs(
-                    config,
-                    resolved_input,
-                    output_dir=staging_output,
-                )
+                if ui is not None:
+                    total_written += _render_a0_board_outputs(
+                        config,
+                        resolved_input,
+                        output_dir=staging_output,
+                        embedded_only=embedded_only,
+                        ui=ui,
+                    )
+                else:
+                    total_written += _render_a0_board_outputs(
+                        config,
+                        resolved_input,
+                        output_dir=staging_output,
+                        embedded_only=embedded_only,
+                    )
             except Exception as exc:
                 log.error("PCB SVG generation failed for %s: %s", input_file.name, exc)
+                if ui is not None:
+                    ui.step_err(f"PCB SVG generation failed for {input_file.name}:", str(exc))
                 return 1
+            finally:
+                projections.workers = None
+            caches.extend([cache] if cache is not None else [])
+        written = sorted(
+            p.relative_to(staging_output).as_posix() for p in staging_output.rglob("*.svg")
+        )
         _publish_staged_pcb_svg_tree(staging_output, output_dir)
-    log.info("Successfully generated %s PCB SVG artifact file(s)", total_written)
+    for relative in written:
+        log.info("Wrote SVG: %s", output_dir.resolve().joinpath(*relative.split("/")))
+    for cache in caches:
+        cache.finish()
+        log_cache_summary(log, cache.hits, cache.writes, cache.directory)
+        if ui is not None and (cache.hits or cache.writes):
+            ui.step_info("Cache", f"{cache.hits} reused, {cache.writes} stored ({cache.directory})")
+    log.info(
+        "Successfully generated %s PCB SVG artifact file(s) into %s",
+        total_written,
+        output_dir.resolve(),
+    )
+    if ui is not None:
+        ui.summary_banner(
+            "PCB SVG",
+            "complete",
+            elapsed_s=time.perf_counter() - started,
+            ok=True,
+            kv_rows=(
+                ("Output", str(output_dir.resolve())),
+                ("Artifacts", f"{total_written} file(s) written"),
+            ),
+        )
     return 0
 
 
 def cmd_pcb_svg(args: argparse.Namespace) -> int:
     """Handle pcb-svg subcommand."""
-    input_files = _resolve_explicit_input(str(args.file) if args.file else None)
+    ui = CruncherUI.from_args(args)
+    raw_file = str(args.file) if args.file else None
+    input_files = _resolve_explicit_input(raw_file)
     if input_files is None:
         return 1
     if any(not _validate_input_file(input_file) for input_file in input_files):
         return 1
+    output_dir = _resolve_pcb_svg_output_dir(args.output)
+    raw_config = getattr(args, "config", None)
+    if raw_config:
+        config_display = str(Path(raw_config).resolve())
+    elif len(input_files) == 1:
+        config_display = str(pcb_svg_config_path(input_files[0]))
+    else:
+        config_display = f"{PCB_SVG_CONFIG_FILENAME} beside each input"
+    auto_detected: str | None = None
+    if not raw_file:
+        auto_detected = (
+            input_files[0].name
+            if len(input_files) == 1
+            else f"{len(input_files)} input file(s)"
+        )
+    subject = input_files[0].name if len(input_files) == 1 else f"{len(input_files)} input(s)"
+    header_rows: list[tuple[str, str]] = []
+    if not auto_detected:
+        header_rows.append(
+            (
+                "Input" if len(input_files) == 1 else "Inputs",
+                str(input_files[0]) if len(input_files) == 1 else f"{len(input_files)} file(s)",
+            )
+        )
+    header_rows.extend([("Output", str(output_dir.resolve())), ("Config", config_display)])
+    ui.header("PCB SVG", subject, rows=header_rows, auto_detected=auto_detected)
     try:
         config_by_input, created_configs = _resolve_pcb_svg_configs(args, input_files)
     except ValueError as exc:
         log.error(str(exc))
+        ui.step_err("Configuration error:", str(exc))
         return 1
     if created_configs:
         for config_path in created_configs:
             log.info("Created pcb-svg config template: %s", config_path)
+            ui.step_info("Created config template:", str(config_path))
         log.info("pcb-svg config template created and defaulted for this invocation.")
-    output_dir = _resolve_pcb_svg_output_dir(args.output)
-    return _render_pcb_svg_to_output(input_files, output_dir, config_by_input)
+    return _render_pcb_svg_to_output(
+        input_files,
+        output_dir,
+        config_by_input,
+        cache_dir=getattr(args, "cache_dir", None),
+        no_cache=bool(getattr(args, "no_cache", False)),
+        workers=int(getattr(args, "workers", 4)),
+        embedded_only=bool(getattr(args, "embedded_only", False)),
+        ui=ui,
+    )
 
 
 def add_pcb_svg_option_arguments(parser: argparse.ArgumentParser) -> None:
@@ -2299,8 +2353,10 @@ def add_pcb_svg_option_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         help=(
             f"path to {PCB_SVG_CONFIG_SCHEMA} JSON/JSONC config. If omitted, pcb-svg "
-            f"uses {PCB_SVG_CONFIG_FILENAME} next to each input file, creating "
-            "a template when missing."
+            f"uses <stem>.{PCB_SVG_CONFIG_FILENAME} beside each input (the .kicad_pro's "
+            f"stem, or a lone board's own), else the folder's {PCB_SVG_CONFIG_FILENAME}, "
+            f"writing <stem>.{PCB_SVG_CONFIG_FILENAME} with the board's components when "
+            "neither exists."
         ),
     )
     parser.add_argument(
@@ -2346,6 +2402,12 @@ def add_pcb_svg_option_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="request clean output behavior in the resolved config",
     )
+    parser.add_argument(
+        "--embedded-only",
+        action="store_true",
+        help="resolve only kicad-embed:// STEP models; skip external KiCad library paths",
+    )
+    add_cache_arguments(parser)
 
 
 def register_parser(
@@ -2357,14 +2419,15 @@ def register_parser(
         help="generate PCB SVG design views and optional layer outputs",
         description=(
             "Generate configured A0 KiCad PCB SVG design views and optional layer outputs "
-            "from .kicad_pcb or .kicad_pro files. The command uses pcb.svg.config "
+            "from .kicad_pcb or .kicad_pro files. The command uses <stem>.pcb.svg.config "
             "JSON/JSONC configs and supports geometer-backed assembly HLR overlays."
         ),
         epilog=(
             "Examples:\n"
             "  kicad-cruncher pcb-svg board.kicad_pcb\n"
             "  kicad-cruncher pcb-svg project.kicad_pro --views assembly-top\n"
-            "  kicad-cruncher pcb-svg board.kicad_pcb --config pcb.svg.config -o output/pcb-svg\n"
+            "  kicad-cruncher pcb-svg board.kicad_pcb --config board.pcb.svg.config "
+            "-o output/pcb-svg\n"
             "  kicad-cruncher pcb-svg board.kicad_pcb --layers F.Cu,Edge.Cuts --views layers"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2381,8 +2444,30 @@ def register_parser(
         help="output directory (default: ./output/pcb-svg)",
     )
     add_pcb_svg_option_arguments(parser)
+    parser.add_argument(
+        "--workers",
+        type=_workers,
+        default=4,
+        help=(
+            "Geometer worker processes for model HLR projections, 1 to 64 (default: 4); "
+            "workers start only for projections missing from the cache"
+        ),
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="disable ANSI colors and animated spinners",
+    )
     parser.set_defaults(handler=cmd_pcb_svg)
     return parser
+
+
+def _workers(value: str) -> int:
+    count = int(value)
+    if not 1 <= count <= 64:
+        raise argparse.ArgumentTypeError("workers must be between 1 and 64")
+    return count
 
 
 __all__ = [

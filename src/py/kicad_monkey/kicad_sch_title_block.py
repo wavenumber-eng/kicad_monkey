@@ -7,48 +7,36 @@ Title block and paper size definitions for schematic documents.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .kicad_sexpr import QuotedString, SexpList
-from .kicad_base import find_all_elements, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import unquote_string
 
 
 @dataclass
 class TitleBlock:
-    """Schematic title block (appears in schematic border).
-
-    Contains metadata about the schematic: title, date, revision, company, etc.
-    Comments are numbered 1-9.
-
-    S-expression format:
-        (title_block
-            (title "Project Title")
-            (date "2025-01-18")
-            (rev "1.0")
-            (company "Company Name")
-            (comment 1 "Comment 1")
-            (comment 2 "Comment 2")
-            ...
-        )
-    """
+    """Schematic title block (appears in schematic border)."""
     title: str = ""
     date: str = ""
     rev: str = ""
     company: str = ""
     comments: Dict[int, str] = field(default_factory=dict)  # 1-9
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'TitleBlock':
         """Parse from (title_block (title "...") (date "...") ...)."""
-        title = unquote_string(get_value(sexp, 'title', ''))
-        date = unquote_string(get_value(sexp, 'date', ''))
-        rev = unquote_string(get_value(sexp, 'rev', ''))
-        company = unquote_string(get_value(sexp, 'company', ''))
+        reader = SexpReader(sexp, start_index=1)
+        title = unquote_string(reader.take_value('title', ''))
+        date = unquote_string(reader.take_value('date', ''))
+        rev = unquote_string(reader.take_value('rev', ''))
+        company = unquote_string(reader.take_value('company', ''))
 
         comments = {}
-        for comment_elem in find_all_elements(sexp, 'comment'):
+        for comment_elem in reader.take_all('comment'):
             if len(comment_elem) >= 3:
                 num = int(comment_elem[1])
                 text = unquote_string(comment_elem[2])
@@ -56,7 +44,9 @@ class TitleBlock:
 
         return cls(
             title=title, date=date, rev=rev, company=company,
-            comments=comments, _raw_sexp=sexp
+            comments=comments,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
         )
 
     def to_sexp(self) -> list:
@@ -75,25 +65,18 @@ class TitleBlock:
         for num in sorted(self.comments.keys()):
             result.append(['comment', num, QuotedString(self.comments[num])])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
 @dataclass
 class PaperSize:
-    """Paper/page size settings.
-
-    Standard sizes: A4, A3, A2, A1, A0, A, B, C, D, E, USLetter, USLegal
-    Custom size uses "User" with explicit width/height.
-
-    S-expression format:
-        (paper "A4")
-        (paper "User" 400 300)
-        (paper "A4" portrait)
-    """
+    """Paper/page size settings."""
     size: str = "A4"
     width: Optional[float] = None  # Custom width (if size == "User")
     height: Optional[float] = None  # Custom height
     portrait: bool = False
+    _extra_tokens: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'PaperSize':
@@ -106,7 +89,6 @@ class PaperSize:
         height = None
         portrait = False
 
-        # Check for custom dimensions
         idx = 2
         if len(sexp) > 2 and isinstance(sexp[2], (int, float)):
             width = float(sexp[2])
@@ -115,11 +97,14 @@ class PaperSize:
             height = float(sexp[3])
             idx = 4
 
-        # Check for portrait flag
-        if 'portrait' in sexp[idx:]:
-            portrait = True
+        extra: List[Any] = []
+        for tok in sexp[idx:]:
+            if tok == 'portrait':
+                portrait = True
+            else:
+                extra.append(tok)
 
-        return cls(size=size, width=width, height=height, portrait=portrait)
+        return cls(size=size, width=width, height=height, portrait=portrait, _extra_tokens=extra)
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
@@ -130,4 +115,5 @@ class PaperSize:
             result.append(self.height)
         if self.portrait:
             result.append('portrait')
+        append_unclaimed(result, self._extra_tokens)
         return result

@@ -18,8 +18,8 @@ use kicad_monkey_core::{
     AuthoredPadPrimitiveFill, AuthoredPadPrimitiveGeometry, AuthoredPadShape, AuthoredPcb,
     AuthoredPoint, AuthoredResourceData, AuthoredRoutingArc, AuthoredSegment, AuthoredSetup,
     AuthoredStackup, AuthoredStackupLayer, AuthoredStandaloneFootprint, AuthoredTextEffects,
-    AuthoredZoneConnection, EmbeddedDecodeLimits, EmbeddedFileOwner, ErrorKind, FootprintDocument,
-    FootprintLimits, PcbAuthoringLimits, PcbFootprintMemberOwner, PcbPadPolygonPoint,
+    AuthoredZoneConnection, EmbeddedFileOwner, ErrorKind, FootprintDocument, FootprintLimits,
+    PcbAuthoringLimits, PcbAuthoringWarningCode, PcbFootprintMemberOwner, PcbPadPolygonPoint,
     PcbPadPrimitiveGeometry, PcbProfileOwner,
 };
 use std::io::{Cursor, Write};
@@ -40,6 +40,62 @@ fn fresh_typed_board_emits_and_reads_required_first_spike_semantics() {
     let mut bytes = Vec::new();
     document.write_to(&mut bytes).expect("board write");
     assert_eq!(bytes, document.source().as_bytes());
+}
+
+#[test]
+fn occurrence_fragment_uses_actual_board_frame_and_existing_source_validation() {
+    let board = authored_board();
+    let document = board.to_document(PcbAuthoringLimits::default()).unwrap();
+    let rows = document
+        .view()
+        .unwrap()
+        .footprints()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    for (occurrence, row) in board.footprints.iter().zip(rows) {
+        let mut projected = occurrence.clone();
+        projected.footprint.pads.clear();
+        projected.footprint.models.clear();
+        projected.footprint.graphics.clear();
+        projected.footprint.embedded_files.clear();
+        let before = projected.clone();
+        let occurrence = &projected;
+        let emitted = occurrence
+            .canonical_text(PcbAuthoringLimits::default())
+            .unwrap();
+        let mut expected =
+            kicad_monkey_core::sexpr::parse(&document.source()[row.source_range]).unwrap();
+        if let kicad_monkey_core::sexpr::Sexp::List(fields) = &mut expected {
+            fields.retain(|field| !matches!(field,
+                kicad_monkey_core::sexpr::Sexp::List(parts)
+                    if matches!(parts.first(), Some(kicad_monkey_core::sexpr::Sexp::Atom(head))
+                        if matches!(head.as_str(), "pad" | "model" | "embedded_files" | "fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_curve"))));
+        }
+        assert_eq!(kicad_monkey_core::sexpr::parse(&emitted).unwrap(), expected,);
+        assert_eq!(*occurrence, before);
+        let mut invalid = occurrence.clone();
+        invalid.angle_degrees = f64::NAN;
+        assert!(
+            invalid
+                .canonical_text(PcbAuthoringLimits::default())
+                .is_err()
+        );
+        invalid = occurrence.clone();
+        invalid.uuid = "invalid-source-identity".into();
+        assert!(
+            invalid
+                .canonical_text(PcbAuthoringLimits::default())
+                .is_err()
+        );
+        assert!(
+            occurrence
+                .canonical_text(PcbAuthoringLimits {
+                    max_output_bytes: emitted.len() - 1,
+                    ..PcbAuthoringLimits::default()
+                })
+                .is_err()
+        );
+    }
 }
 
 #[test]
@@ -90,13 +146,48 @@ fn authored_writer_rejects_unsupported_loss_identity_and_resource_limits() {
     assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
     assert!(error.message.contains("supported"));
 
+    // A repeated KiCad UUID is written as given and reported, as KiCad loads
+    // it. A group that names it is written too, with a warning: KiCad binds
+    // the member to one item only.
+    let mut repeated = board.clone();
+    let pad_uuid = repeated.footprints[0].footprint.pads[0].uuid.clone();
+    repeated.footprints[1].footprint.pads[0].uuid = pad_uuid.clone();
+    let written = repeated
+        .canonical_text_with_warnings(PcbAuthoringLimits::default())
+        .expect("repeated source identity is written");
+    assert_eq!(written.text.matches(pad_uuid.as_str()).count(), 2);
+    assert_eq!(written.warnings.len(), 1);
+    assert_eq!(
+        written.warnings[0].code,
+        PcbAuthoringWarningCode::UuidRepeated
+    );
+    assert_eq!(written.warnings[0].object_kind, "pad");
+    assert_eq!(written.warnings[0].uuid.as_deref(), Some(pad_uuid.as_str()));
+
     let mut duplicate = board.clone();
     duplicate.footprints[1].uuid = duplicate.footprints[0].uuid.clone();
-    let error = duplicate
-        .canonical_text(PcbAuthoringLimits::default())
-        .expect_err("duplicate source identity");
-    assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
-    assert!(error.message.contains("duplicate KiCad UUID"));
+    let written = duplicate
+        .canonical_text_with_warnings(PcbAuthoringLimits::default())
+        .expect("a group naming a repeated source identity is written");
+    let codes: Vec<_> = written
+        .warnings
+        .iter()
+        .map(|warning| (warning.code, warning.object_kind.as_str()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (PcbAuthoringWarningCode::UuidRepeated, "footprint"),
+            (
+                PcbAuthoringWarningCode::GroupMembershipAmbiguous,
+                "group member"
+            ),
+        ]
+    );
+    assert_eq!(
+        written.warnings[1].uuid.as_deref(),
+        Some(duplicate.footprints[0].uuid.as_str())
+    );
 
     assert_occurrence_metadata_losses(&board);
 
@@ -162,16 +253,16 @@ fn board_resource_namespace_and_embedded_model_links_are_loss_aware() {
         .canonical_text(PcbAuthoringLimits::default())
         .expect("occurrence model directly references board declaration");
 
-    let mut incompatible_reference = board_owned_reference;
-    incompatible_reference.footprints[0]
+    // Each footprint keeps its own embedded files (KiCad resolves a
+    // footprint's files first): its declaration may carry another category.
+    let mut other_category_reference = board_owned_reference;
+    other_category_reference.footprints[0]
         .footprint
         .embedded_files[0]
         .file_type = "font".to_owned();
-    let error = incompatible_reference
+    other_category_reference
         .canonical_text(PcbAuthoringLimits::default())
-        .expect_err("incompatible resource declaration type");
-    assert_eq!(error.kind, ErrorKind::InvalidBuildValue);
-    assert!(error.message.contains("conflicting types"));
+        .expect("footprint declaration of another resource category");
 
     let mut conflicting_occurrence_payloads = board.clone();
     conflicting_occurrence_payloads.footprints[1]
@@ -247,15 +338,13 @@ fn standalone_embedded_models_require_local_model_declarations() {
         ErrorKind::ResourceLimit
     );
 
-    let mut wrong_type = standalone_footprint();
-    wrong_type.footprint.embedded_files[0].file_type = "other".to_owned();
-    assert_eq!(
-        wrong_type
-            .canonical_text(PcbAuthoringLimits::default())
-            .expect_err("wrong standalone embedded model resource type")
-            .kind,
-        ErrorKind::InvalidBuildValue
-    );
+    // KiCad resolves `kicad-embed://` by name, whatever the file's type, and
+    // itself saves a board's model copies typed `other`.
+    let mut other_type = standalone_footprint();
+    other_type.footprint.embedded_files[0].file_type = "other".to_owned();
+    other_type
+        .canonical_text(PcbAuthoringLimits::default())
+        .expect("a model resolves to an embedded file of any type");
 
     let mut declaration_only = standalone_footprint();
     declaration_only.footprint.embedded_files[0].data = AuthoredResourceData::DeclarationOnly;

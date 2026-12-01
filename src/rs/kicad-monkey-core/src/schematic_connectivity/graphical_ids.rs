@@ -99,12 +99,6 @@ impl OccurrenceBuilder<'_> {
             .into_iter()
             .filter(|value| !existing.contains(value))
             .collect::<Vec<_>>();
-        let bytes = additions.iter().try_fold(0_usize, |total, value| {
-            total
-                .checked_add(value.len())
-                .ok_or_else(|| self.limit_error("connectivity retained string bytes overflow"))
-        })?;
-        self.retain_string_bytes(bytes)?;
         bucket.extend(additions.into_iter().map(str::to_owned));
         Ok(())
     }

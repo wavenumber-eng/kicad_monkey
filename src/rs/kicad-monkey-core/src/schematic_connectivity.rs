@@ -4,9 +4,8 @@ use crate::schematic_bus_connectivity::{
 };
 use crate::schematic_segment_index::{SchematicSegment, SchematicSegmentIndex};
 use crate::{
-    SchematicBundleIndex, SchematicBusConnectivityLimits, SchematicDriverPriority,
-    SchematicLabelScope, SchematicPoint, SourceBundleError, SourceBundleErrorKind,
-    canonical_bus_member_name,
+    SchematicBundleIndex, SchematicDriverPriority, SchematicLabelScope, SchematicPoint,
+    SourceBundleError, SourceBundleErrorKind, canonical_bus_member_name,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -23,58 +22,20 @@ pub use driver_types::{
     SchematicWireSubgraph,
 };
 pub use pin_naming::SchematicSubpartSettings;
+pub(crate) use pin_naming::subpart_reference;
 use pin_naming::{PinNaming, build_pin_namings};
 pub(crate) use render_ids::schematic_sheet_pin_group_id;
 use stacked_pins::expand_stacked_pin;
 use wire_union::WirePointUnion;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SchematicOccurrenceConnectivityLimits {
-    pub bus: SchematicBusConnectivityLimits,
-    pub max_entry_segments: usize,
-    pub max_entry_index_nodes: usize,
-    pub max_attachment_query_work: usize,
-    pub max_graph_points: usize,
-    pub max_pin_drivers: usize,
-    pub max_label_drivers: usize,
-    pub max_subgraphs: usize,
-    pub max_retained_points: usize,
-    pub max_retained_string_bytes: usize,
-    pub max_expanded_pins: usize,
-    pub max_expanded_pin_bytes: usize,
-    pub max_jumper_union_work: usize,
-}
-
-impl Default for SchematicOccurrenceConnectivityLimits {
-    fn default() -> Self {
-        Self {
-            bus: SchematicBusConnectivityLimits::default(),
-            max_entry_segments: 8_000_000,
-            max_entry_index_nodes: 16_000_000,
-            max_attachment_query_work: 128_000_000,
-            max_graph_points: 16_000_000,
-            max_pin_drivers: 8_000_000,
-            max_label_drivers: 8_000_000,
-            max_subgraphs: 8_000_000,
-            max_retained_points: 16_000_000,
-            max_retained_string_bytes: 512 * 1024 * 1024,
-            max_expanded_pins: 8_000_000,
-            max_expanded_pin_bytes: 256 * 1024 * 1024,
-            max_jumper_union_work: 128_000_000,
-        }
-    }
-}
-
 pub fn build_schematic_occurrence_subgraphs(
     index: &SchematicBundleIndex,
     occurrence_index: usize,
-    limits: SchematicOccurrenceConnectivityLimits,
 ) -> Result<Vec<SchematicWireSubgraph>, SourceBundleError> {
     build_schematic_occurrence_subgraphs_with_settings(
         index,
         occurrence_index,
         index.subpart_settings(),
-        limits,
     )
 }
 
@@ -82,15 +43,8 @@ pub fn build_schematic_occurrence_subgraphs_with_settings(
     index: &SchematicBundleIndex,
     occurrence_index: usize,
     subparts: SchematicSubpartSettings,
-    limits: SchematicOccurrenceConnectivityLimits,
 ) -> Result<Vec<SchematicWireSubgraph>, SourceBundleError> {
-    build_schematic_occurrence_subgraphs_with_options(
-        index,
-        occurrence_index,
-        subparts,
-        false,
-        limits,
-    )
+    build_schematic_occurrence_subgraphs_with_options(index, occurrence_index, subparts, false)
 }
 
 pub(crate) fn build_schematic_occurrence_subgraphs_with_options(
@@ -98,16 +52,10 @@ pub(crate) fn build_schematic_occurrence_subgraphs_with_options(
     occurrence_index: usize,
     subparts: SchematicSubpartSettings,
     include_off_board_symbols: bool,
-    limits: SchematicOccurrenceConnectivityLimits,
 ) -> Result<Vec<SchematicWireSubgraph>, SourceBundleError> {
-    let builder = OccurrenceBuilder::new(
-        index,
-        occurrence_index,
-        subparts,
-        include_off_board_symbols,
-        limits,
-    )?;
-    let aliases = collect_schematic_bus_aliases(builder.definition, limits.bus)?;
+    let builder =
+        OccurrenceBuilder::new(index, occurrence_index, subparts, include_off_board_symbols)?;
+    let aliases = collect_schematic_bus_aliases(builder.definition)?;
     Ok(builder.build_with_aliases(&aliases)?.wire_subgraphs)
 }
 
@@ -121,17 +69,10 @@ pub(crate) fn build_schematic_occurrence_design_subgraphs<'a>(
     occurrence_index: usize,
     subparts: SchematicSubpartSettings,
     include_off_board_symbols: bool,
-    limits: SchematicOccurrenceConnectivityLimits,
     aliases: &HashMap<&'a str, &'a [String]>,
 ) -> Result<SchematicOccurrenceDesignSubgraphs, SourceBundleError> {
-    OccurrenceBuilder::new(
-        index,
-        occurrence_index,
-        subparts,
-        include_off_board_symbols,
-        limits,
-    )?
-    .build_with_aliases(aliases)
+    OccurrenceBuilder::new(index, occurrence_index, subparts, include_off_board_symbols)?
+        .build_with_aliases(aliases)
 }
 
 struct OccurrenceBuilder<'a> {
@@ -140,11 +81,6 @@ struct OccurrenceBuilder<'a> {
     occurrence_index: usize,
     subparts: SchematicSubpartSettings,
     include_off_board_symbols: bool,
-    limits: SchematicOccurrenceConnectivityLimits,
-    retained_string_bytes: usize,
-    expanded_pins: usize,
-    expanded_pin_bytes: usize,
-    attachment_query_work: usize,
 }
 
 struct PinSemantics {
@@ -168,7 +104,6 @@ impl<'a> OccurrenceBuilder<'a> {
         occurrence_index: usize,
         subparts: SchematicSubpartSettings,
         include_off_board_symbols: bool,
-        limits: SchematicOccurrenceConnectivityLimits,
     ) -> Result<Self, SourceBundleError> {
         let occurrence = index.occurrence(occurrence_index).ok_or_else(|| {
             SourceBundleError::new(
@@ -190,11 +125,6 @@ impl<'a> OccurrenceBuilder<'a> {
             occurrence_index,
             subparts,
             include_off_board_symbols,
-            limits,
-            retained_string_bytes: 0,
-            expanded_pins: 0,
-            expanded_pin_bytes: 0,
-            attachment_query_work: 0,
         })
     }
 
@@ -202,13 +132,9 @@ impl<'a> OccurrenceBuilder<'a> {
         mut self,
         aliases: &HashMap<&'a str, &'a [String]>,
     ) -> Result<SchematicOccurrenceDesignSubgraphs, SourceBundleError> {
-        let mut geometry = SchematicConnectivityGeometry::build(self.definition, self.limits.bus)?;
-        let bus_subgraphs = build_schematic_bus_subgraphs_with_geometry(
-            self.definition,
-            self.limits.bus,
-            aliases,
-            &mut geometry,
-        )?;
+        let mut geometry = SchematicConnectivityGeometry::build(self.definition)?;
+        let bus_subgraphs =
+            build_schematic_bus_subgraphs_with_geometry(self.definition, aliases, &mut geometry)?;
         let entry_index = self.build_entry_index()?;
         let mut union = WirePointUnion::default();
         self.seed_carrier_points(&mut union)?;
@@ -227,9 +153,6 @@ impl<'a> OccurrenceBuilder<'a> {
     }
 
     fn build_entry_index(&self) -> Result<SchematicSegmentIndex, SourceBundleError> {
-        if self.definition.bus_entries.len() > self.limits.max_entry_segments {
-            return Err(self.limit_error("schematic bus-entry segment count exceeds its limit"));
-        }
         let mut segments = Vec::with_capacity(self.definition.bus_entries.len());
         for entry in &self.definition.bus_entries {
             let end = entry
@@ -239,18 +162,14 @@ impl<'a> OccurrenceBuilder<'a> {
                 segments.push(segment);
             }
         }
-        SchematicSegmentIndex::build(
-            segments,
-            self.limits.max_entry_index_nodes,
-            &self.definition.source_path,
-        )
+        SchematicSegmentIndex::build(segments, &self.definition.source_path)
     }
 
     fn seed_carrier_points(&self, union: &mut WirePointUnion) -> Result<(), SourceBundleError> {
         for wire in &self.definition.wires {
             let mut previous = None;
             for point in &wire.points {
-                let current = union.add(*point, self.limits.max_graph_points, self.definition)?;
+                let current = union.add(*point, usize::MAX, self.definition)?;
                 if let Some(previous) = previous {
                     union.union(previous, current);
                 }
@@ -259,16 +178,16 @@ impl<'a> OccurrenceBuilder<'a> {
         }
         for bus in &self.definition.buses {
             for point in &bus.points {
-                union.add(*point, self.limits.max_graph_points, self.definition)?;
+                union.add(*point, usize::MAX, self.definition)?;
             }
         }
         for entry in &self.definition.bus_entries {
-            union.add(entry.at, self.limits.max_graph_points, self.definition)?;
+            union.add(entry.at, usize::MAX, self.definition)?;
             union.add(
                 entry
                     .wire_end()
                     .ok_or_else(|| self.error("bus-entry endpoint overflows"))?,
-                self.limits.max_graph_points,
+                usize::MAX,
                 self.definition,
             )?;
         }
@@ -281,7 +200,7 @@ impl<'a> OccurrenceBuilder<'a> {
         wire_index: &SchematicSegmentIndex,
     ) -> Result<(), SourceBundleError> {
         for junction in &self.definition.junctions {
-            union.add(junction.at, self.limits.max_graph_points, self.definition)?;
+            union.add(junction.at, usize::MAX, self.definition)?;
             self.attach_point(union, junction.at, wire_index)?;
         }
         Ok(())
@@ -322,7 +241,7 @@ impl<'a> OccurrenceBuilder<'a> {
                         source_order: 0,
                     },
                 )?;
-                union.add(label.at, self.limits.max_graph_points, self.definition)?;
+                union.add(label.at, usize::MAX, self.definition)?;
             }
         }
         for sheet in &self.definition.sheets {
@@ -340,7 +259,7 @@ impl<'a> OccurrenceBuilder<'a> {
                         source_order: 0,
                     },
                 )?;
-                union.add(pin.at, self.limits.max_graph_points, self.definition)?;
+                union.add(pin.at, usize::MAX, self.definition)?;
             }
         }
         Ok(out)
@@ -351,15 +270,6 @@ impl<'a> OccurrenceBuilder<'a> {
         out: &mut Vec<SchematicLabelDriver>,
         mut driver: SchematicLabelDriver,
     ) -> Result<(), SourceBundleError> {
-        if out.len() >= self.limits.max_label_drivers {
-            return Err(self.limit_error("schematic label driver count exceeds its limit"));
-        }
-        self.retain_strings([
-            &driver.text,
-            &driver.shape,
-            &driver.source_uuid,
-            &driver.render_id,
-        ])?;
         driver.source_order = out.len();
         out.push(driver);
         Ok(())
@@ -386,19 +296,14 @@ impl<'a> OccurrenceBuilder<'a> {
         point: SchematicPoint,
         index: &SchematicSegmentIndex,
     ) -> Result<(), SourceBundleError> {
-        index.for_each_containing(
-            point,
-            &mut self.attachment_query_work,
-            self.limits.max_attachment_query_work,
-            |segment| {
-                if point == segment.a || point == segment.b {
-                    return true;
-                }
-                union.union_points(point, segment.a);
-                union.union_points(point, segment.b);
-                true
-            },
-        )
+        index.for_each_containing(point, |segment| {
+            if point == segment.a || point == segment.b {
+                return true;
+            }
+            union.union_points(point, segment.a);
+            union.union_points(point, segment.b);
+            true
+        })
     }
 
     fn collect_pins(
@@ -421,7 +326,7 @@ impl<'a> OccurrenceBuilder<'a> {
             &terminals,
             &effective,
             self.subparts,
-            self.limits.max_retained_string_bytes,
+            usize::MAX,
         )?;
         let mut out = Vec::new();
         let mut hidden_nc_sequence = 0_i64;
@@ -487,12 +392,8 @@ impl<'a> OccurrenceBuilder<'a> {
         semantics: PinSemantics,
         naming: &PinNaming,
     ) -> Result<(), SourceBundleError> {
-        let remaining_drivers = self.limits.max_pin_drivers.saturating_sub(out.len());
-        let expanded = self.expand_pin_number(&terminal.pin_number, remaining_drivers)?;
+        let expanded = expand_stacked_pin(&terminal.pin_number, &self.definition.source_path)?;
         for pin_number in expanded {
-            if out.len() >= self.limits.max_pin_drivers {
-                return Err(self.limit_error("schematic pin driver count exceeds its limit"));
-            }
             let stacked = pin_number != terminal.pin_number;
             let pin_name = if stacked && terminal.pin_name.is_empty() {
                 pin_number.clone()
@@ -506,17 +407,6 @@ impl<'a> OccurrenceBuilder<'a> {
             } else {
                 pin_number
             };
-            self.retain_strings([
-                terminal.symbol_uuid.as_str(),
-                terminal.reference.as_str(),
-                normalized_number.as_str(),
-                pin_name.as_str(),
-                terminal.electrical_type.as_str(),
-                semantics.power_value.as_str(),
-                naming.designator_with_unit.as_str(),
-                naming.source_pin_uuid.as_str(),
-                naming.pin_svg_id.as_str(),
-            ])?;
             out.push(SchematicPinDriver {
                 symbol_index: terminal.symbol_index,
                 symbol_uuid: terminal.symbol_uuid.clone(),
@@ -539,61 +429,8 @@ impl<'a> OccurrenceBuilder<'a> {
                 source_order: out.len(),
             });
         }
-        union.add(semantics.at, self.limits.max_graph_points, self.definition)?;
+        union.add(semantics.at, usize::MAX, self.definition)?;
         Ok(())
-    }
-
-    fn expand_pin_number(
-        &mut self,
-        value: &str,
-        remaining_drivers: usize,
-    ) -> Result<Vec<String>, SourceBundleError> {
-        let remaining_pins = self
-            .limits
-            .max_expanded_pins
-            .saturating_sub(self.expanded_pins)
-            .min(remaining_drivers);
-        let count_message = if remaining_drivers
-            < self
-                .limits
-                .max_expanded_pins
-                .saturating_sub(self.expanded_pins)
-        {
-            "schematic pin driver count exceeds its limit"
-        } else {
-            "expanded pin count exceeds its limit"
-        };
-        let remaining_bytes = self
-            .limits
-            .max_expanded_pin_bytes
-            .saturating_sub(self.expanded_pin_bytes);
-        let expanded = expand_stacked_pin(
-            value,
-            remaining_pins,
-            remaining_bytes,
-            &self.definition.source_path,
-            count_message,
-        )?;
-        let bytes = expanded.iter().try_fold(0_usize, |total, member| {
-            total
-                .checked_add(member.len())
-                .ok_or_else(|| self.limit_error("expanded pin bytes overflow"))
-        })?;
-        self.expanded_pins = self
-            .expanded_pins
-            .checked_add(expanded.len())
-            .ok_or_else(|| self.limit_error("expanded pin count overflows"))?;
-        self.expanded_pin_bytes = self
-            .expanded_pin_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| self.limit_error("expanded pin bytes overflow"))?;
-        if self.expanded_pins > self.limits.max_expanded_pins {
-            return Err(self.limit_error("expanded pin count exceeds its limit"));
-        }
-        if self.expanded_pin_bytes > self.limits.max_expanded_pin_bytes {
-            return Err(self.limit_error("expanded pin bytes exceed their limit"));
-        }
-        Ok(expanded)
     }
 
     fn merge_same_sheet_names(
@@ -666,7 +503,7 @@ impl<'a> OccurrenceBuilder<'a> {
                         union,
                         roots.iter().copied(),
                         &mut work,
-                        self.limits.max_jumper_union_work,
+                        usize::MAX,
                         self.definition,
                     )?;
                 }
@@ -677,13 +514,7 @@ impl<'a> OccurrenceBuilder<'a> {
                     .filter_map(|number| pins_by_number.get(number.as_str()))
                     .flatten()
                     .copied();
-                union_roots_bounded(
-                    union,
-                    roots,
-                    &mut work,
-                    self.limits.max_jumper_union_work,
-                    self.definition,
-                )?;
+                union_roots_bounded(union, roots, &mut work, usize::MAX, self.definition)?;
             }
         }
         Ok(())
@@ -739,10 +570,7 @@ impl<'a> OccurrenceBuilder<'a> {
         pins: &mut Vec<SchematicPinDriver>,
         labels: &mut Vec<SchematicLabelDriver>,
     ) -> Result<Vec<SchematicWireSubgraph>, SourceBundleError> {
-        if union.point_count() > self.limits.max_retained_points {
-            return Err(self.limit_error("retained subgraph points exceed their limit"));
-        }
-        union.ensure_group_limit(self.limits.max_subgraphs, self.definition)?;
+        union.ensure_group_limit(usize::MAX, self.definition)?;
         let mut pins_by_root = HashMap::<usize, Vec<SchematicPinDriver>>::new();
         for pin in pins.drain(..) {
             let root = union
@@ -764,7 +592,7 @@ impl<'a> OccurrenceBuilder<'a> {
             .map(|marker| marker.at)
             .collect::<HashSet<_>>();
         let mut graphical_by_root = self.index_source_graphics(union)?;
-        let groups = union.groups(self.limits.max_subgraphs, self.definition)?;
+        let groups = union.groups(usize::MAX, self.definition)?;
         let mut out = Vec::with_capacity(groups.len());
         for (root, mut coords) in groups {
             coords.sort_unstable();
@@ -774,7 +602,6 @@ impl<'a> OccurrenceBuilder<'a> {
             self.attach_driver_graphics(&mut graphical, &pin_drivers, &label_drivers)?;
             let (chosen_name, chosen_priority, chosen_kind) =
                 resolve_driver(&label_drivers, &pin_drivers);
-            self.retain_strings([chosen_name.as_str()])?;
             let no_connect = coords.iter().any(|point| no_connects.contains(point));
             out.push(SchematicWireSubgraph {
                 coords,
@@ -798,40 +625,9 @@ impl<'a> OccurrenceBuilder<'a> {
         Ok(out)
     }
 
-    fn retain_strings<const N: usize>(
-        &mut self,
-        values: [&str; N],
-    ) -> Result<(), SourceBundleError> {
-        let bytes = values.into_iter().try_fold(0_usize, |total, value| {
-            total
-                .checked_add(value.len())
-                .ok_or_else(|| self.limit_error("connectivity retained string bytes overflow"))
-        })?;
-        self.retain_string_bytes(bytes)
-    }
-
-    fn retain_string_bytes(&mut self, bytes: usize) -> Result<(), SourceBundleError> {
-        self.retained_string_bytes = self
-            .retained_string_bytes
-            .checked_add(bytes)
-            .ok_or_else(|| self.limit_error("connectivity retained string bytes overflow"))?;
-        if self.retained_string_bytes > self.limits.max_retained_string_bytes {
-            return Err(self.limit_error("connectivity retained string bytes exceed their limit"));
-        }
-        Ok(())
-    }
-
     fn error(&self, message: &str) -> SourceBundleError {
         SourceBundleError::new(
             SourceBundleErrorKind::Schematic,
-            Some(&self.definition.source_path),
-            message,
-        )
-    }
-
-    fn limit_error(&self, message: &str) -> SourceBundleError {
-        SourceBundleError::new(
-            SourceBundleErrorKind::ResourceLimit,
             Some(&self.definition.source_path),
             message,
         )
@@ -906,7 +702,7 @@ fn union_roots_bounded(
     union: &mut WirePointUnion,
     roots: impl Iterator<Item = usize>,
     work: &mut usize,
-    max_work: usize,
+    _max_work: usize,
     definition: &crate::SchematicDefinition,
 ) -> Result<(), SourceBundleError> {
     let mut first = None;
@@ -918,13 +714,6 @@ fn union_roots_bounded(
                 "schematic jumper union work overflows",
             )
         })?;
-        if *work > max_work {
-            return Err(SourceBundleError::new(
-                SourceBundleErrorKind::ResourceLimit,
-                Some(&definition.source_path),
-                "schematic jumper union work exceeds its limit",
-            ));
-        }
         if let Some(first) = first {
             union.union(first, root);
         } else {

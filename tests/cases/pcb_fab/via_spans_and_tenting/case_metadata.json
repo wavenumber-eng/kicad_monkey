@@ -1,0 +1,109 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "via_spans_and_tenting",
+  "origin": "authored_synthetic_project",
+  "root_project": "via_spans_and_tenting.kicad_pro",
+  "purpose": "4-layer board with through, blind, buried, and microvias plus modern front/back via tenting.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "via_spans",
+    "blind_via",
+    "buried_via",
+    "microvia",
+    "via_tenting"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "In1.Cu",
+    "In2.Cu",
+    "B.Cu",
+    "F.Mask",
+    "B.Mask",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/via_spans_and_tenting.kicad_pcb",
+      "sha256": "ef585dd33f586975a1a4b715c194a1b5a2cc5ecf3db67b7d2cbb8f0dad8600e1"
+    },
+    {
+      "path": "input/via_spans_and_tenting.kicad_pro",
+      "sha256": "627ae96ad5a6c6ac77a55a5ad8b2d16aa68c62e9bbb2cd3516eed312b2ff55e2"
+    },
+    {
+      "path": "input/via_spans_and_tenting.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/via_spans_and_tenting-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/via_spans_and_tenting kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber via_spans_and_tenting.kicad_pcb",
+        "sha256": "1c45197916b998e57390623414e42c52595e7256a02c50c4cfb6729955247e5c"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-In1_Cu.g1",
+        "kind": "pcb_gerber",
+        "layer": "In1.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/via_spans_and_tenting kicad-cli pcb export gerbers --layers In1.Cu --output pcb_gerber via_spans_and_tenting.kicad_pcb",
+        "sha256": "b8b6fb8ac2eeb07f0a0532d18074d4ce58bc8e36657a34d3b3b44fb61f1d0aa3"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-In2_Cu.g2",
+        "kind": "pcb_gerber",
+        "layer": "In2.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/via_spans_and_tenting kicad-cli pcb export gerbers --layers In2.Cu --output pcb_gerber via_spans_and_tenting.kicad_pcb",
+        "sha256": "d8701809ae927d1f480a33a4aafe27b8126d5636eb3c2b239562311ed15808c4"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/via_spans_and_tenting kicad-cli pcb export gerbers --layers B.Cu --output pcb_gerber via_spans_and_tenting.kicad_pcb",
+        "sha256": "ffef956419549e5df0efe31da2edc16992b141bc93c1e6c85b708e4a559c8e6a"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-F_Mask.gts",
+        "kind": "pcb_gerber",
+        "layer": "F.Mask",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/via_spans_and_tenting kicad-cli pcb export gerbers --layers F.Mask --output pcb_gerber via_spans_and_tenting.kicad_pcb",
+        "sha256": "cb0a44732a2d9bd82e808c05a27108ae5ff489063836fc6cdba51feae10754cc"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-B_Mask.gbs",
+        "kind": "pcb_gerber",
+        "layer": "B.Mask",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/via_spans_and_tenting kicad-cli pcb export gerbers --layers B.Mask --output pcb_gerber via_spans_and_tenting.kicad_pcb",
+        "sha256": "a2f76f2a8d6ec47194241eba1b5ede978c0287429201c02ca15d5b2f16bb7867"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-PTH.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/via_spans_and_tenting kicad-cli pcb export drill --excellon-separate-th --output pcb_drill via_spans_and_tenting.kicad_pcb",
+        "sha256": "fce4f44ba034b3f4ef988d8cdb0a405f025f19e83cc84a7f31b4cc3dc9763cae"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-front-in1.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/via_spans_and_tenting kicad-cli pcb export drill --excellon-separate-th --output pcb_drill via_spans_and_tenting.kicad_pcb",
+        "sha256": "54000de6ede0717a099ed0e6be9e4ac7f3b76538abdaa83a85515ffbc1a1092d"
+      },
+      {
+        "path": "reference_output/via_spans_and_tenting-in1-in2.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/via_spans_and_tenting kicad-cli pcb export drill --excellon-separate-th --output pcb_drill via_spans_and_tenting.kicad_pcb",
+        "sha256": "b7fc5114fccca8080da6d8c2cb03a244ab41252b114ef29737e070b5e8c6911d"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

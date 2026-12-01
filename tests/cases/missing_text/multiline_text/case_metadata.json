@@ -1,0 +1,45 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "missing_text",
+  "case": "multiline_text",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "multiline_text.kicad_pro",
+  "purpose": "Texts of several lines, which a KiCad 10.0.8 schematic plot draws line by line (SCH_TEXT::Plot, SCH_TEXTBOX::Plot): justified left, centred and right, turned a quarter, one with an empty line, and a text box that wraps its words; and two texts of one line each, one grid step apart, that stay two texts.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/multiline_text.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/multiline_text.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg multiline_text.kicad_sch",
+        "sha256": "df8034f1e65677c59a5e9a052a1ca12867fcada4d2ccba160559fb29cc401906"
+      },
+      {
+        "path": "reference_output/svg_bare/multiline_text.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare multiline_text.kicad_sch",
+        "sha256": "7a50274a59689b4cc3a3b0f328025ec284c003d8701f241af90b5427d98006ef"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-19"
+  },
+  "files": [
+    {
+      "path": "input/multiline_text.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/multiline_text.kicad_pro",
+      "sha256": "b5623220513098f53a44b04b5615f44486f158470b6417171250723464543e8c"
+    },
+    {
+      "path": "input/multiline_text.kicad_sch",
+      "sha256": "87060b420cab320d2a70964db304ef91801b8faaeece89ad6c74b8af3fcd4b5f"
+    }
+  ]
+}

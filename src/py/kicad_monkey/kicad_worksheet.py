@@ -19,7 +19,8 @@ from typing import Any, Iterator, List, Optional, Tuple
 
 from ._api_markers import public_api
 from .kicad_sexpr import parse_sexp, build_sexp, format_sexp, QuotedString, SexpList
-from .kicad_base import find_element, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import unquote_string
 
 from .kicad_wks_primitives import WksSetup
 from .kicad_wks_line import WksLine
@@ -131,6 +132,7 @@ class KiCadWorksheet:
     # graphical items on save (DS_DATA_MODEL::GetItem just walks an
     # insertion-ordered vector), so element order IS data.
     _ordered_items: List[Tuple[str, Any]] = field(default_factory=list, repr=False)
+    unknown_elements: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -151,23 +153,22 @@ class KiCadWorksheet:
     @classmethod
     def from_sexp(cls, sexp: list) -> 'KiCadWorksheet':
         """Parse from S-expression list."""
-        # Check for KiCad 9.0+ format (kicad_wks with version/generator)
+        reader = SexpReader(sexp, start_index=1)
         version = 0
         generator = ""
         generator_version = ""
 
-        version_val = get_value(sexp, 'version', None)
+        version_val = reader.take_value('version', None)
         if version_val is not None:
             version = int(version_val)
-            generator = unquote_string(get_value(sexp, 'generator', ''))
-            generator_version = unquote_string(get_value(sexp, 'generator_version', ''))
+            generator = unquote_string(reader.take_value('generator', ''))
+            generator_version = unquote_string(reader.take_value('generator_version', ''))
 
         # Setup section
-        setup_elem = find_element(sexp, 'setup')
+        setup_elem = reader.take_last('setup')
         setup = WksSetup.from_sexp(setup_elem) if setup_elem else WksSetup()
 
-        # Walk top-level children in source order so we can preserve the
-        # interleaved emit order while still populating the per-type lists.
+        # Walk top-level children in source order so we preserve interleaved order.
         lines: List[WksLine] = []
         rects: List[WksRect] = []
         polygons: List[WksPolygon] = []
@@ -175,9 +176,8 @@ class KiCadWorksheet:
         bitmaps: List[WksBitmap] = []
         ordered: List[Tuple[str, Any]] = []
 
-        for child in sexp[1:]:
-            if not isinstance(child, list) or not child:
-                continue
+        _handled_tags = {'line', 'rect', 'polygon', 'tbtext', 'bitmap'}
+        for child in reader.take_predicate(lambda _i, x: isinstance(x, list) and bool(x) and x[0] in _handled_tags):
             tag = child[0]
             if tag == 'line':
                 item = WksLine.from_sexp(child)
@@ -211,6 +211,7 @@ class KiCadWorksheet:
             texts=texts,
             bitmaps=bitmaps,
             _ordered_items=ordered,
+            unknown_elements=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -277,6 +278,7 @@ class KiCadWorksheet:
             if id(bitmap) not in seen:
                 result.append(bitmap.to_sexp())
 
+        append_unclaimed(result, self.unknown_elements)
         return result
 
     # Convenience methods

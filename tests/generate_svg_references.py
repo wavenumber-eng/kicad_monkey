@@ -14,6 +14,8 @@ import subprocess
 import shutil
 from pathlib import Path
 
+from kicad_cli_resolver import run_kicad_cli
+
 log = logging.getLogger(__name__)
 
 # Standard layers to export for footprints
@@ -110,7 +112,7 @@ def generate_footprint_reference_svgs(
 
             try:
                 # Run kicad-cli to export SVG
-                result = subprocess.run(
+                result = run_kicad_cli(
                     [
                         str(kicad_cli),
                         "fp", "export", "svg",

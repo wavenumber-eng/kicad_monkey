@@ -3,8 +3,8 @@
 mod contract;
 
 pub use contract::{
-    SchematicBusExpansionError, SchematicBusExpansionErrorKind, SchematicBusExpansionLimits,
-    SchematicBusPattern, canonical_bus_member_name,
+    SchematicBusExpansionError, SchematicBusExpansionErrorKind, SchematicBusPattern,
+    canonical_bus_member_name,
 };
 
 use std::borrow::Borrow;
@@ -13,34 +13,18 @@ use std::hash::{BuildHasher, Hash};
 
 pub fn parse_schematic_bus_vector(
     text: &str,
-    limits: SchematicBusExpansionLimits,
 ) -> Result<Option<SchematicBusPattern>, SchematicBusExpansionError> {
-    check_input(text, limits)?;
     let Some(vector) = parse_vector_syntax(text) else {
         return Ok(None);
     };
     let count = vector_member_count(&vector)?;
-    if count > limits.max_expanded_members {
-        return Err(resource_error("bus vector member count exceeds its limit"));
-    }
-    let expected_bytes = vector_member_bytes(&vector)?;
-    if expected_bytes > limits.max_parsed_member_bytes {
-        return Err(resource_error("bus member bytes exceed their limit"));
-    }
     let mut members = Vec::new();
     members
         .try_reserve_exact(count)
         .map_err(|_| resource_error("bus vector member allocation failed"))?;
-    let mut retained_bytes = 0_usize;
     for index in vector.begin..=vector.end {
         let member = format!("{}{}{}", vector.prefix, index, vector.suffix);
-        push_bounded(
-            &mut members,
-            &mut retained_bytes,
-            member,
-            limits.max_expanded_members,
-            limits.max_parsed_member_bytes,
-        )?;
+        members.push(member);
     }
     Ok(Some(SchematicBusPattern {
         prefix: vector.prefix,
@@ -57,75 +41,58 @@ fn vector_member_count(vector: &VectorSyntax) -> Result<usize, SchematicBusExpan
     usize::try_from(count).map_err(|_| resource_error("bus vector member count exceeds usize"))
 }
 
-fn vector_member_bytes(vector: &VectorSyntax) -> Result<usize, SchematicBusExpansionError> {
-    let fixed = vector
-        .prefix
-        .len()
-        .checked_add(vector.suffix.len())
-        .ok_or_else(|| resource_error("bus vector member bytes overflowed"))?;
-    (vector.begin..=vector.end).try_fold(0_usize, |total, index| {
-        total
-            .checked_add(fixed)
-            .and_then(|value| value.checked_add(decimal_digits(index)))
-            .ok_or_else(|| resource_error("bus vector member bytes overflowed"))
-    })
-}
-
-fn decimal_digits(mut value: u32) -> usize {
-    let mut digits = 1_usize;
-    while value >= 10 {
-        value /= 10;
-        digits += 1;
-    }
-    digits
-}
-
 pub fn parse_schematic_bus_group(
     text: &str,
-    limits: SchematicBusExpansionLimits,
 ) -> Result<Option<SchematicBusPattern>, SchematicBusExpansionError> {
-    check_input(text, limits)?;
-    parse_group_syntax(text, limits, true)
+    parse_group_syntax(text, true)
 }
 
-pub fn is_schematic_bus_label(
-    text: &str,
-    limits: SchematicBusExpansionLimits,
-) -> Result<bool, SchematicBusExpansionError> {
-    check_input(text, limits)?;
+pub fn is_schematic_bus_label(text: &str) -> Result<bool, SchematicBusExpansionError> {
     if parse_vector_syntax(text).is_some() {
         return Ok(true);
     }
-    Ok(parse_group_syntax(text, limits, false)?.is_some())
+    Ok(parse_group_syntax(text, false)?.is_some())
 }
 
 /// Expand vector, group, and alias bus expressions without recursive calls.
+///
+/// An alias met again inside its own expansion is one scalar member (tracked
+/// internally by `SchematicBusExpansion::repeated_aliases`).
 pub fn expand_schematic_bus_label(
     text: &str,
     aliases: &HashMap<String, Vec<String>>,
-    limits: SchematicBusExpansionLimits,
 ) -> Result<Vec<String>, SchematicBusExpansionError> {
-    expand_schematic_bus_label_from_map(text, aliases, limits)
+    Ok(expand_schematic_bus_label_from_map(text, aliases)?.members)
+}
+
+/// One bus label's expansion.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SchematicBusExpansion {
+    pub(crate) members: Vec<String>,
+    /// Aliases met again inside their own expansion, in the order met. KiCad
+    /// looks a name up as an alias only where it is a bus group member
+    /// (eeschema/sch_connection.cpp:184-205) and configures each alias member
+    /// as a label, so a bare member name is a plain net there and aliases
+    /// cannot loop. KiCad Monkey also expands a bare alias member as an alias;
+    /// a repeated one stays a scalar member, as KiCad keeps a bare member, and
+    /// the compilation reports `bus_alias_cycle`.
+    pub(crate) repeated_aliases: Vec<String>,
 }
 
 pub(crate) fn expand_schematic_bus_label_from_map<K, V, S>(
     text: &str,
     aliases: &HashMap<K, V, S>,
-    limits: SchematicBusExpansionLimits,
-) -> Result<Vec<String>, SchematicBusExpansionError>
+) -> Result<SchematicBusExpansion, SchematicBusExpansionError>
 where
     K: Borrow<str> + Eq + Hash,
     V: AsRef<[String]>,
     S: BuildHasher,
 {
-    check_input(text, limits)?;
     ExpansionState {
         aliases,
-        limits,
         output: Vec::new(),
-        output_bytes: 0,
+        repeated_aliases: Vec::new(),
         active_aliases: HashSet::new(),
-        work_bytes: 0,
         stack: Vec::new(),
     }
     .run(text)
@@ -133,11 +100,9 @@ where
 
 struct ExpansionState<'a, K, V, S> {
     aliases: &'a HashMap<K, V, S>,
-    limits: SchematicBusExpansionLimits,
     output: Vec<String>,
-    output_bytes: usize,
+    repeated_aliases: Vec<String>,
     active_aliases: HashSet<&'a str>,
-    work_bytes: usize,
     stack: Vec<ExpansionTask<'a>>,
 }
 
@@ -147,10 +112,9 @@ where
     V: AsRef<[String]>,
     S: BuildHasher,
 {
-    fn run(mut self, text: &str) -> Result<Vec<String>, SchematicBusExpansionError> {
+    fn run(mut self, text: &str) -> Result<SchematicBusExpansion, SchematicBusExpansionError> {
         self.push_borrowed_expand(text, "", 0)?;
         while let Some(task) = self.stack.pop() {
-            self.work_bytes = self.work_bytes.saturating_sub(task.retained_bytes());
             match task {
                 ExpansionTask::LeaveAlias(alias) => {
                     self.active_aliases.remove(alias);
@@ -162,7 +126,10 @@ where
                 } => self.expand(text, qualifier, depth)?,
             }
         }
-        Ok(self.output)
+        Ok(SchematicBusExpansion {
+            members: self.output,
+            repeated_aliases: self.repeated_aliases,
+        })
     }
 
     fn expand(
@@ -171,24 +138,18 @@ where
         qualifier: String,
         depth: usize,
     ) -> Result<(), SchematicBusExpansionError> {
-        if depth > self.limits.max_nesting_depth {
-            return Err(resource_error("bus expansion nesting exceeds its limit"));
-        }
-        check_input(&text, self.limits)?;
         if let Some((alias_name, members)) = self.aliases.get_key_value(text.as_str()) {
             let alias_name = alias_name.borrow();
             let members = members.as_ref();
             if members.is_empty() {
                 return Ok(());
             }
-            let child_depth = self.child_depth(depth)?;
-            self.preflight_members(members, qualifier.len(), 1)?;
-            if !self.active_aliases.insert(alias_name) {
-                return Err(SchematicBusExpansionError {
-                    kind: SchematicBusExpansionErrorKind::AliasCycle,
-                    message: format!("bus alias cycle includes {text:?}"),
-                });
+            if self.active_aliases.contains(alias_name) {
+                self.repeated_aliases.push(alias_name.to_owned());
+                return push_qualified_output(&mut self.output, &qualifier, &text);
             }
+            let child_depth = self.child_depth(depth)?;
+            self.active_aliases.insert(alias_name);
             self.push_task(ExpansionTask::LeaveAlias(alias_name))?;
             let mut qualifier = Some(qualifier);
             for (offset, member) in members.iter().rev().enumerate() {
@@ -204,10 +165,8 @@ where
         if let Some(vector) = parse_vector_syntax(&text) {
             return self.expand_vector(&vector, &qualifier);
         }
-        if let Some(group) = parse_schematic_bus_group(&text, self.limits)? {
+        if let Some(group) = parse_schematic_bus_group(&text)? {
             let child_depth = self.child_depth(depth)?;
-            let nested_length = joined_qualifier_length(&qualifier, &group.prefix)?;
-            self.preflight_members(&group.members, nested_length, 0)?;
             let mut nested_qualifier = Some(join_qualifier(&qualifier, &group.prefix));
             let member_count = group.members.len();
             for (offset, member) in group.members.into_iter().rev().enumerate() {
@@ -221,13 +180,7 @@ where
             }
             return Ok(());
         }
-        push_qualified_output(
-            &mut self.output,
-            &mut self.output_bytes,
-            &qualifier,
-            &text,
-            self.limits,
-        )
+        push_qualified_output(&mut self.output, &qualifier, &text)
     }
 
     fn expand_vector(
@@ -236,33 +189,6 @@ where
         qualifier: &str,
     ) -> Result<(), SchematicBusExpansionError> {
         let count = vector_member_count(vector)?;
-        let next_count = self
-            .output
-            .len()
-            .checked_add(count)
-            .ok_or_else(|| resource_error("bus member count overflowed"))?;
-        if next_count > self.limits.max_expanded_members {
-            return Err(resource_error("bus member count exceeds its limit"));
-        }
-        let qualification_bytes = if qualifier.is_empty() {
-            0
-        } else {
-            qualifier
-                .len()
-                .checked_add(1)
-                .and_then(|length| length.checked_mul(count))
-                .ok_or_else(|| resource_error("bus member bytes overflowed"))?
-        };
-        let additional_bytes = vector_member_bytes(vector)?
-            .checked_add(qualification_bytes)
-            .ok_or_else(|| resource_error("bus member bytes overflowed"))?;
-        let next_bytes = self
-            .output_bytes
-            .checked_add(additional_bytes)
-            .ok_or_else(|| resource_error("bus member bytes overflowed"))?;
-        if next_bytes > self.limits.max_expanded_output_bytes {
-            return Err(resource_error("bus member bytes exceed their limit"));
-        }
         self.output
             .try_reserve(count)
             .map_err(|_| resource_error("bus member allocation failed"))?;
@@ -270,12 +196,11 @@ where
             let member = format!("{}{}{}", vector.prefix, index, vector.suffix);
             self.output.push(qualify(qualifier, &member));
         }
-        self.output_bytes = next_bytes;
         Ok(())
     }
 
     fn push_task(&mut self, task: ExpansionTask<'a>) -> Result<(), SchematicBusExpansionError> {
-        push_task(&mut self.stack, &mut self.work_bytes, task, self.limits)
+        push_task(&mut self.stack, task)
     }
 
     fn push_borrowed_expand(
@@ -284,12 +209,6 @@ where
         qualifier: &str,
         depth: usize,
     ) -> Result<(), SchematicBusExpansionError> {
-        check_input(text, self.limits)?;
-        let bytes = text
-            .len()
-            .checked_add(qualifier.len())
-            .ok_or_else(|| resource_error("bus expansion work bytes overflowed"))?;
-        self.preflight_work(1, bytes)?;
         self.push_task(ExpansionTask::Expand {
             text: text.to_owned(),
             qualifier: qualifier.to_owned(),
@@ -297,78 +216,11 @@ where
         })
     }
 
-    fn preflight_members(
-        &self,
-        members: &[String],
-        qualifier_bytes: usize,
-        extra_items: usize,
-    ) -> Result<(), SchematicBusExpansionError> {
-        let additional_items = members
-            .len()
-            .checked_add(extra_items)
-            .ok_or_else(|| resource_error("bus expansion work item count overflowed"))?;
-        self.preflight_work_items(additional_items)?;
-        let additional_bytes = members.iter().try_fold(0_usize, |total, member| {
-            check_input(member, self.limits)?;
-            total
-                .checked_add(member.len())
-                .and_then(|value| value.checked_add(qualifier_bytes))
-                .ok_or_else(|| resource_error("bus expansion work bytes overflowed"))
-        })?;
-        self.preflight_work_bytes(additional_bytes)
-    }
-
-    fn preflight_work(
-        &self,
-        additional_items: usize,
-        additional_bytes: usize,
-    ) -> Result<(), SchematicBusExpansionError> {
-        self.preflight_work_items(additional_items)?;
-        self.preflight_work_bytes(additional_bytes)
-    }
-
-    fn preflight_work_items(
-        &self,
-        additional_items: usize,
-    ) -> Result<(), SchematicBusExpansionError> {
-        let next_items = self
-            .stack
-            .len()
-            .checked_add(additional_items)
-            .ok_or_else(|| resource_error("bus expansion work item count overflowed"))?;
-        if next_items > self.limits.max_expansion_work_items {
-            return Err(resource_error(
-                "bus expansion work items exceed their limit",
-            ));
-        }
-        Ok(())
-    }
-
-    fn preflight_work_bytes(
-        &self,
-        additional_bytes: usize,
-    ) -> Result<(), SchematicBusExpansionError> {
-        let next_bytes = self
-            .work_bytes
-            .checked_add(additional_bytes)
-            .ok_or_else(|| resource_error("bus expansion work bytes overflowed"))?;
-        if next_bytes > self.limits.max_expansion_work_bytes {
-            return Err(resource_error(
-                "bus expansion work bytes exceed their limit",
-            ));
-        }
-        Ok(())
-    }
-
     fn child_depth(&self, depth: usize) -> Result<usize, SchematicBusExpansionError> {
         let child = depth
             .checked_add(1)
             .ok_or_else(|| resource_error("bus expansion nesting overflowed"))?;
-        if child > self.limits.max_nesting_depth {
-            Err(resource_error("bus expansion nesting exceeds its limit"))
-        } else {
-            Ok(child)
-        }
+        Ok(child)
     }
 }
 
@@ -399,16 +251,7 @@ enum ExpansionTask<'a> {
     LeaveAlias(&'a str),
 }
 
-impl ExpansionTask<'_> {
-    fn retained_bytes(&self) -> usize {
-        match self {
-            Self::Expand {
-                text, qualifier, ..
-            } => text.len().saturating_add(qualifier.len()),
-            Self::LeaveAlias(_) => 0,
-        }
-    }
-}
+impl ExpansionTask<'_> {}
 
 struct VectorSyntax {
     prefix: String,
@@ -621,7 +464,6 @@ fn parse_index(characters: &[char], index: &mut usize, start: bool) -> Option<u3
 
 fn parse_group_syntax(
     text: &str,
-    limits: SchematicBusExpansionLimits,
     collect_members: bool,
 ) -> Result<Option<SchematicBusPattern>, SchematicBusExpansionError> {
     let characters = text.chars().collect::<Vec<_>>();
@@ -631,7 +473,7 @@ fn parse_group_syntax(
     let Some((prefix, index)) = parse_group_prefix(&characters, text.len()) else {
         return Ok(None);
     };
-    parse_group_members(&characters, index + 1, prefix, limits, collect_members)
+    parse_group_members(&characters, index + 1, prefix, collect_members)
 }
 
 fn parse_group_prefix(characters: &[char], capacity: usize) -> Option<(String, usize)> {
@@ -705,12 +547,10 @@ fn parse_group_members(
     characters: &[char],
     mut index: usize,
     prefix: String,
-    limits: SchematicBusExpansionLimits,
     collect_members: bool,
 ) -> Result<Option<SchematicBusPattern>, SchematicBusExpansionError> {
     let mut members = Vec::new();
     let mut member_count = 0_usize;
-    let mut retained_bytes = 0_usize;
     let mut member = String::new();
     let mut in_quotes = false;
     let mut brace_nesting = 0_i64;
@@ -733,9 +573,7 @@ fn parse_group_members(
                 push_group_member(
                     &mut members,
                     &mut member_count,
-                    &mut retained_bytes,
                     &mut member,
-                    limits,
                     collect_members,
                 )?;
                 return Ok(finish_group(
@@ -753,9 +591,7 @@ fn parse_group_members(
             PrefixAction::Separator => push_group_member(
                 &mut members,
                 &mut member_count,
-                &mut retained_bytes,
                 &mut member,
-                limits,
                 collect_members,
             )?,
             PrefixAction::Push(character) => member.push(character),
@@ -814,32 +650,20 @@ fn consume_quoted_character(
 fn push_group_member(
     members: &mut Vec<String>,
     member_count: &mut usize,
-    retained_bytes: &mut usize,
     member: &mut String,
-    limits: SchematicBusExpansionLimits,
     collect_member: bool,
 ) -> Result<(), SchematicBusExpansionError> {
     if member.is_empty() {
         return Ok(());
-    }
-    if *member_count >= limits.max_group_members {
-        return Err(resource_error("bus member count exceeds its limit"));
     }
     if !collect_member {
         *member_count += 1;
         member.clear();
         return Ok(());
     }
-    let next_bytes = retained_bytes
-        .checked_add(escaped_net_name_bytes(member)?)
-        .ok_or_else(|| resource_error("bus member bytes overflowed"))?;
-    if next_bytes > limits.max_parsed_member_bytes {
-        return Err(resource_error("bus member bytes exceed their limit"));
-    }
     let escaped = escape_net_name(member);
     member.clear();
     *member_count += 1;
-    *retained_bytes = next_bytes;
     members.push(escaped);
     Ok(())
 }
@@ -848,20 +672,6 @@ fn escape_net_name(text: &str) -> String {
     text.replace(' ', "\\ ")
         .replace('/', "{slash}")
         .replace(['\n', '\r'], "")
-}
-
-fn escaped_net_name_bytes(text: &str) -> Result<usize, SchematicBusExpansionError> {
-    text.chars().try_fold(0_usize, |total, character| {
-        let bytes = match character {
-            ' ' => 2,
-            '/' => 7,
-            '\n' | '\r' => 0,
-            _ => character.len_utf8(),
-        };
-        total
-            .checked_add(bytes)
-            .ok_or_else(|| resource_error("bus member bytes overflowed"))
-    })
 }
 
 fn is_format_marker(character: char) -> bool {
@@ -894,102 +704,21 @@ fn join_qualifier(outer: &str, inner: &str) -> String {
     }
 }
 
-fn joined_qualifier_length(outer: &str, inner: &str) -> Result<usize, SchematicBusExpansionError> {
-    match (outer.is_empty(), inner.is_empty()) {
-        (true, _) => Ok(inner.len()),
-        (_, true) => Ok(outer.len()),
-        (false, false) => outer
-            .len()
-            .checked_add(1)
-            .and_then(|length| length.checked_add(inner.len()))
-            .ok_or_else(|| resource_error("bus expansion qualifier bytes overflowed")),
-    }
-}
-
 fn push_qualified_output(
     output: &mut Vec<String>,
-    retained_bytes: &mut usize,
     qualifier: &str,
     member: &str,
-    limits: SchematicBusExpansionLimits,
 ) -> Result<(), SchematicBusExpansionError> {
-    if output.len() >= limits.max_expanded_members {
-        return Err(resource_error("bus member count exceeds its limit"));
-    }
-    let qualified_bytes = if qualifier.is_empty() {
-        member.len()
-    } else {
-        qualifier
-            .len()
-            .checked_add(1)
-            .and_then(|length| length.checked_add(member.len()))
-            .ok_or_else(|| resource_error("bus member bytes overflowed"))?
-    };
-    let next_bytes = retained_bytes
-        .checked_add(qualified_bytes)
-        .ok_or_else(|| resource_error("bus member bytes overflowed"))?;
-    if next_bytes > limits.max_expanded_output_bytes {
-        return Err(resource_error("bus member bytes exceed their limit"));
-    }
     output.push(qualify(qualifier, member));
-    *retained_bytes = next_bytes;
-    Ok(())
-}
-
-fn push_bounded(
-    output: &mut Vec<String>,
-    retained_bytes: &mut usize,
-    member: String,
-    max_members: usize,
-    max_bytes: usize,
-) -> Result<(), SchematicBusExpansionError> {
-    if output.len() >= max_members {
-        return Err(resource_error("bus member count exceeds its limit"));
-    }
-    let next_bytes = retained_bytes
-        .checked_add(member.len())
-        .ok_or_else(|| resource_error("bus member bytes overflowed"))?;
-    if next_bytes > max_bytes {
-        return Err(resource_error("bus member bytes exceed their limit"));
-    }
-    *retained_bytes = next_bytes;
-    output.push(member);
     Ok(())
 }
 
 fn push_task<'a>(
     stack: &mut Vec<ExpansionTask<'a>>,
-    work_bytes: &mut usize,
     task: ExpansionTask<'a>,
-    limits: SchematicBusExpansionLimits,
 ) -> Result<(), SchematicBusExpansionError> {
-    if stack.len() >= limits.max_expansion_work_items {
-        return Err(resource_error(
-            "bus expansion work items exceed their limit",
-        ));
-    }
-    let next_bytes = work_bytes
-        .checked_add(task.retained_bytes())
-        .ok_or_else(|| resource_error("bus expansion work bytes overflowed"))?;
-    if next_bytes > limits.max_expansion_work_bytes {
-        return Err(resource_error(
-            "bus expansion work bytes exceed their limit",
-        ));
-    }
-    *work_bytes = next_bytes;
     stack.push(task);
     Ok(())
-}
-
-fn check_input(
-    text: &str,
-    limits: SchematicBusExpansionLimits,
-) -> Result<(), SchematicBusExpansionError> {
-    if text.len() > limits.max_input_bytes {
-        Err(resource_error("bus expression bytes exceed their limit"))
-    } else {
-        Ok(())
-    }
 }
 
 fn resource_error(message: &str) -> SchematicBusExpansionError {

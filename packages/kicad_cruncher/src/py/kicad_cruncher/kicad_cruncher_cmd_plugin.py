@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+from kicad_cruncher._cruncher_console import CruncherUI
 
 from kicad_cruncher.kicad_cruncher_plugin_installer import (
     DEFAULT_PLUGIN_NAME,
@@ -34,7 +37,11 @@ def cmd_plugin(args: argparse.Namespace) -> int:
         return _cmd_install(args)
     if action == "uninstall":
         return _cmd_uninstall(args)
-    print("plugin subcommand required")
+    plugin_parser = getattr(args, "plugin_parser", None)
+    if plugin_parser is not None:
+        plugin_parser.print_help(sys.stderr)
+    else:
+        print("plugin subcommand required", file=sys.stderr)
     return 2
 
 
@@ -87,7 +94,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         if bool(getattr(args, "best_effort", False)):
             print(f"Skipping KiCad plugin install: {exc}")
             return 0
-        print(f"error: {exc}")
+        CruncherUI.from_args(args).step_err("Plugin install failed:", str(exc))
         return 1
     verb = "Would install" if bool(getattr(args, "dry_run", False)) else "Installed"
     for line in result_lines(results, verb=verb):
@@ -217,7 +224,7 @@ def register_parser(
     uninstall_parser.add_argument("--dry-run", action="store_true")
     uninstall_parser.set_defaults(handler=cmd_plugin)
 
-    parser.set_defaults(handler=cmd_plugin)
+    parser.set_defaults(handler=cmd_plugin, plugin_parser=parser)
     return parser
 
 

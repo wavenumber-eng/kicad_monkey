@@ -17,6 +17,8 @@ pub struct PcbVia {
     pub drill: f64,
     pub layers: Vec<String>,
     pub free: bool,
+    /// `(locked yes)`, or the legacy bare `locked` flag.
+    pub locked: bool,
     pub tenting: Option<PcbFrontBackOptionalBool>,
     pub covering: Option<PcbFrontBackOptionalBool>,
     pub plugging: Option<PcbFrontBackOptionalBool>,
@@ -53,6 +55,7 @@ pub(super) fn via_from_span(
         layers: child_strings(source, &children, "layers", limits.max_layers)?,
         free: optional_child_string(source, &children, "free")?
             .is_some_and(|value| value.eq_ignore_ascii_case("yes")),
+        locked: decode::via_locked(source, span, &header, &children, limits)?,
         tenting: front_back_optional_bool(source, &children, "tenting", limits)?,
         covering: front_back_optional_bool(source, &children, "covering", limits)?,
         plugging: front_back_optional_bool(source, &children, "plugging", limits)?,
@@ -107,7 +110,7 @@ pub(super) fn via_from_span(
     })
 }
 
-fn front_back_optional_bool(
+pub(super) fn front_back_optional_bool(
     source: &str,
     children: &[FormSpan],
     head: &str,

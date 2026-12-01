@@ -1,0 +1,46 @@
+[rack]
+project_root = ".."
+name = "CAD Text Realization"
+version = "1.0"
+description = "Rust policy and Cargo quality gates of the CAD-neutral text engine"
+default_lane = "signoff"
+
+[strata]
+order = ["L99_signoff"]
+default_enabled = ["L99_signoff"]
+
+[concerns.signoff]
+description = "Rust policy and Cargo quality gates"
+
+[lanes.signoff]
+description = "Rust policy, format, clippy, unit/integration/doc tests and rustdoc"
+
+# The package's command inventory: wn-dev-std reads it (Rust command surface,
+# structural hygiene lane) and L99_001 runs it.
+[[signoff_commands]]
+id = "language-policy"
+command = "dev-std audit . --scope language"
+
+[[signoff_commands]]
+id = "format"
+command = "cargo fmt --all -- --check"
+
+[[signoff_commands]]
+id = "check"
+command = "cargo check --all-targets --locked"
+
+[[signoff_commands]]
+id = "clippy"
+command = "cargo clippy --all-targets --locked -- -D warnings"
+
+[[signoff_commands]]
+id = "test"
+command = "cargo test --locked"
+
+[[signoff_commands]]
+id = "doctest"
+command = "cargo test --doc --locked"
+
+[[signoff_commands]]
+id = "rustdoc"
+command = 'RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked'

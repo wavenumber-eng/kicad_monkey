@@ -5,8 +5,7 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    CompiledSchematicGraphLimits, SchematicBundleIndex, SchematicBundleLimits, SourceBundle,
-    SourceBundleErrorKind, SourceBundleLimits, build_compiled_schematic_graph,
+    SchematicBundleIndex, SourceBundle, build_compiled_schematic_graph,
     validate_compiled_schematic_graph,
 };
 
@@ -18,10 +17,8 @@ fn structural_rows_are_deterministic_owned_and_semantically_valid() {
         index.portable_source_path("nested/root.kicad_sch"),
         "root.kicad_sch"
     );
-    let first =
-        build_compiled_schematic_graph(&index, Default::default()).expect("first structural graph");
-    let second = build_compiled_schematic_graph(&index, Default::default())
-        .expect("second structural graph");
+    let first = build_compiled_schematic_graph(&index).expect("first structural graph");
+    let second = build_compiled_schematic_graph(&index).expect("second structural graph");
     validate_compiled_schematic_graph(&first).expect("semantic structural graph");
     assert_eq!(
         serde_json::to_value(&first).expect("first JSON"),
@@ -87,78 +84,6 @@ fn assert_source_ownership(
 }
 
 #[test]
-fn every_structural_row_family_fails_before_one_over_publication() {
-    let index = structural_index();
-    let retained_string_bytes = minimum_retained_string_limit(&index);
-    assert!(retained_string_bytes > 0);
-    let exact = CompiledSchematicGraphLimits {
-        design: Default::default(),
-        max_unit_definitions: 2,
-        max_page_definitions: 2,
-        max_unit_occurrences: 2,
-        max_page_occurrences: 2,
-        max_hierarchy_occurrences: 1,
-        max_component_occurrences: 2,
-        max_local_net_occurrences: 8,
-        max_terminal_occurrences: 8,
-        max_hierarchy_terminal_bindings: 3,
-        max_graphical_artifact_links: 13,
-        max_retained_string_bytes: retained_string_bytes,
-    };
-    build_compiled_schematic_graph(&index, exact).expect("exact structural row limits");
-    for limits in [
-        CompiledSchematicGraphLimits {
-            max_unit_definitions: 1,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_page_definitions: 1,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_unit_occurrences: 1,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_page_occurrences: 1,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_hierarchy_occurrences: 0,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_component_occurrences: 1,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_local_net_occurrences: 7,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_terminal_occurrences: 7,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_hierarchy_terminal_bindings: 2,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_graphical_artifact_links: 12,
-            ..exact
-        },
-        CompiledSchematicGraphLimits {
-            max_retained_string_bytes: retained_string_bytes - 1,
-            ..exact
-        },
-    ] {
-        let error = build_compiled_schematic_graph(&index, limits)
-            .expect_err("one-under structural graph limit");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    }
-}
-
-#[test]
 fn power_ports_link_parent_symbols_while_component_pins_link_rendered_pins() {
     let index = single_index(
         br##"(kicad_sch
@@ -185,8 +110,7 @@ fn power_ports_link_parent_symbols_while_component_pins_link_rendered_pins() {
             (property "Value" "Visible")
             (pin "1" (uuid component-pin))))"##,
     );
-    let graph = build_compiled_schematic_graph(&index, Default::default())
-        .expect("compiled graph pin selectors");
+    let graph = build_compiled_schematic_graph(&index).expect("compiled graph pin selectors");
     validate_compiled_schematic_graph(&graph).expect("valid compiled graph pin selectors");
 
     for (role, expected_element_id) in [
@@ -214,39 +138,6 @@ fn power_ports_link_parent_symbols_while_component_pins_link_rendered_pins() {
             .iter()
             .all(|link| link.element_id != "power-pin")
     );
-}
-
-fn minimum_retained_string_limit(index: &SchematicBundleIndex) -> usize {
-    let mut high = 1_usize;
-    while build_compiled_schematic_graph(
-        index,
-        CompiledSchematicGraphLimits {
-            max_retained_string_bytes: high,
-            ..Default::default()
-        },
-    )
-    .is_err()
-    {
-        high = high.checked_mul(2).expect("finite retained-string limit");
-    }
-    let mut low = 0_usize;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if build_compiled_schematic_graph(
-            index,
-            CompiledSchematicGraphLimits {
-                max_retained_string_bytes: middle,
-                ..Default::default()
-            },
-        )
-        .is_ok()
-        {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    low
 }
 
 fn structural_index() -> SchematicBundleIndex {
@@ -303,10 +194,8 @@ fn structural_index() -> SchematicBundleIndex {
         type_: "kicad_monkey.source_bundle_manifest".to_owned(),
         version: "a0".to_owned(),
     };
-    let bundle = SourceBundle::from_manifest(manifest, buffers, SourceBundleLimits::default())
-        .expect("structural source bundle");
-    SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("structural schematic index")
+    let bundle = SourceBundle::from_manifest(manifest, buffers).expect("structural source bundle");
+    SchematicBundleIndex::build(&bundle).expect("structural schematic index")
 }
 
 fn single_index(root: &[u8]) -> SchematicBundleIndex {
@@ -324,10 +213,9 @@ fn single_index(root: &[u8]) -> SchematicBundleIndex {
         type_: "kicad_monkey.source_bundle_manifest".to_owned(),
         version: "a0".to_owned(),
     };
-    let bundle = SourceBundle::from_manifest(manifest, buffers, SourceBundleLimits::default())
-        .expect("single schematic source bundle");
-    SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("single schematic index")
+    let bundle =
+        SourceBundle::from_manifest(manifest, buffers).expect("single schematic source bundle");
+    SchematicBundleIndex::build(&bundle).expect("single schematic index")
 }
 
 fn descriptor(path: &str, kind: SourceKind, slot: u32, bytes: &[u8]) -> SourceBundleSource {

@@ -949,7 +949,7 @@ model BoardPlotDocument {
   paper: string;
 }
 
-/** Resource-bounded library-symbol plot operation. Source bytes are out of band. */
+/** Library-symbol plot operation. Source bytes are out of band. */
 @jsonSchema
 @id("urn:wavenumber:schema:kicad_monkey.symbol_plot.request:a0")
 @extension("title", "Symbol plot request a0")
@@ -961,15 +961,6 @@ model SymbolPlotRequest {
   style: uint32;
   source_path?: string;
   document_id?: string;
-  max_source_bytes: uint64;
-  max_output_bytes: uint64;
-  max_depth: uint32;
-  max_symbols: uint32;
-  max_subsymbols: uint32;
-  max_operations: uint32;
-  max_points: uint32;
-  max_text_carriers?: uint32;
-  max_text_bytes?: uint64;
   /** Exact-case project variables used only by library-symbol body text. */
   text_variables?: SymbolTextVariable[];
 }

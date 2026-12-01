@@ -3,7 +3,9 @@
   "commands": [
     {
       "name": "bom",
-      "path": ["bom"],
+      "path": [
+        "bom"
+      ],
       "status": "public",
       "summary": "Generate KiCad BOM outputs with shared field alias coalescing, variant-aware DNP handling, grouped review tables, and JLC BOM rows.",
       "design_doc": "docs/design/cli/bom.html",
@@ -25,7 +27,9 @@
     },
     {
       "name": "daemon",
-      "path": ["daemon"],
+      "path": [
+        "daemon"
+      ],
       "status": "public",
       "summary": "Run the local plugin daemon and browser tool center used by KiCad IPC plugin workflows.",
       "design_doc": "docs/design/cli/daemon.html",
@@ -40,14 +44,19 @@
     },
     {
       "name": "design",
-      "path": ["design"],
+      "path": [
+        "design"
+      ],
       "status": "public",
-      "summary": "Generate a design review bundle with KiCad-native design JSON, schematic SVGs, PCB copper-layer SVGs, a manifest, and a README for agents.",
+      "summary": "Generate a design review bundle with Design B0, KiCad source evidence, schematic SVGs, PCB copper-layer SVGs, a manifest, and a README for agents.",
       "design_doc": "docs/design/cli/design.html",
-      "aliases": ["design-review", "dr"],
+      "aliases": [
+        "design-review",
+        "dr"
+      ],
       "output_contracts": [
         {
-          "path": "docs/contracts/design_review_manifest.a0.schema.json",
+          "path": "docs/contracts/design_review_manifest.b0.schema.json",
           "mode": "output",
           "rationale": "design, design-review, and dr write design_review_manifest.json as the strict bundle artifact index."
         }
@@ -62,8 +71,31 @@
       ]
     },
     {
+      "name": "fab",
+      "path": [
+        "fab"
+      ],
+      "status": "public",
+      "summary": "Generate analytic Gerber X2/X1, Excellon NC Drill, IPC-2581 Rev B, Pick-and-Place, BOM, pure-Python Micro-STEP, and all 17 virtual fab layers from KiCadFabView.",
+      "design_doc": "docs/design/cli/fab.html",
+      "aliases": [
+        "gerbz",
+        "ipc2581"
+      ],
+      "verification_refs": [
+        {
+          "kind": "local_pytest",
+          "target": "tests/L0_public_cli/test_L0_020_fab_vdoc_virtual_layers.py",
+          "coverage_mode": "behavior",
+          "rationale": "Verifies kcr fab/gerbz/ipc2581, virtual layers, Micro-STEP, and fab.jsonc config."
+        }
+      ]
+    },
+    {
       "name": "health",
-      "path": ["health"],
+      "path": [
+        "health"
+      ],
       "status": "public",
       "summary": "Scan active project assets, model references, and project-listed local libraries without recursively importing unrelated library folders.",
       "design_doc": "docs/design/cli/health.html",
@@ -78,7 +110,9 @@
     },
     {
       "name": "jlc",
-      "path": ["jlc"],
+      "path": [
+        "jlc"
+      ],
       "status": "public",
       "summary": "Generate paired JLCPCB BOM XLSX and CPL XLSX upload workbooks from the shared BOM/PnP normalization layer.",
       "design_doc": "docs/design/cli/jlc.html",
@@ -100,7 +134,9 @@
     },
     {
       "name": "kicad",
-      "path": ["kicad"],
+      "path": [
+        "kicad"
+      ],
       "status": "public",
       "summary": "Inspect local KiCad installs, running KiCad-family processes, preferences, launch commands, and opt-in stop plans.",
       "design_doc": "docs/design/cli/kicad.html",
@@ -115,11 +151,15 @@
     },
     {
       "name": "lib-extract",
-      "path": ["lib-extract"],
+      "path": [
+        "lib-extract"
+      ],
       "status": "public",
       "summary": "Generate a cleaned lib_cruncher/Alexandria ingestion bundle with stripped symbols, footprints, optional models, and separated metadata JSON.",
       "design_doc": "docs/design/cli/lib-extract.html",
-      "aliases": ["library-extract"],
+      "aliases": [
+        "library-extract"
+      ],
       "verification_refs": [
         {
           "kind": "local_pytest",
@@ -131,7 +171,9 @@
     },
     {
       "name": "megamaid",
-      "path": ["megamaid"],
+      "path": [
+        "megamaid"
+      ],
       "status": "public",
       "summary": "Aggressively dissect a KiCad project into library artifacts, embedded assets, models, design review artifacts, netlists, SVGs, manifests, and README output.",
       "design_doc": "docs/design/cli/megamaid.html",
@@ -146,7 +188,9 @@
     },
     {
       "name": "pcb",
-      "path": ["pcb"],
+      "path": [
+        "pcb"
+      ],
       "status": "public",
       "summary": "Run PCB utility commands, including config-driven PCB cleanup planning and explicit direct-file apply.",
       "design_doc": "docs/design/cli/pcb.html",
@@ -168,7 +212,9 @@
     },
     {
       "name": "pcb-layer-step",
-      "path": ["pcb-layer-step"],
+      "path": [
+        "pcb-layer-step"
+      ],
       "status": "public",
       "summary": "Generate compact colored STEP models for fixture-alignment checks on one KiCad PCB layer.",
       "design_doc": "docs/design/cli/pcb-layer-step.html",
@@ -190,7 +236,9 @@
     },
     {
       "name": "pcb-svg",
-      "path": ["pcb-svg"],
+      "path": [
+        "pcb-svg"
+      ],
       "status": "public",
       "summary": "Generate PCB layer SVG artifacts and configured design views, including geometer-backed assembly HLR overlays.",
       "design_doc": "docs/design/cli/pcb-svg.html",
@@ -212,7 +260,9 @@
     },
     {
       "name": "plugin",
-      "path": ["plugin"],
+      "path": [
+        "plugin"
+      ],
       "status": "public",
       "summary": "Install, inspect, and remove bundled KiCad IPC plugin packages.",
       "design_doc": "docs/design/cli/plugin.html",
@@ -227,7 +277,9 @@
     },
     {
       "name": "pnp",
-      "path": ["pnp"],
+      "path": [
+        "pnp"
+      ],
       "status": "public",
       "summary": "Generate KiCad pick-and-place JSON, CSV, XLSX, and JLC CPL outputs using component-center coordinates relative to the aux axis.",
       "design_doc": "docs/design/cli/pnp.html",
@@ -249,7 +301,9 @@
     },
     {
       "name": "project",
-      "path": ["project"],
+      "path": [
+        "project"
+      ],
       "status": "public",
       "summary": "Scaffold a new KiCad project from flags, a JSONC config, or the interactive TUI form.",
       "design_doc": "docs/design/cli/project.html",
@@ -264,11 +318,17 @@
     },
     {
       "name": "project-lib",
-      "path": ["project-lib"],
+      "path": [
+        "project-lib"
+      ],
       "status": "public",
       "summary": "Extract metadata-preserving project-local symbol and footprint libraries, with optional source relink dry-run/apply reports.",
       "design_doc": "docs/design/cli/project-lib.html",
-      "aliases": ["project-library", "project-local-lib", "local-library"],
+      "aliases": [
+        "project-library",
+        "project-local-lib",
+        "local-library"
+      ],
       "output_contracts": [
         {
           "path": "docs/contracts/library_extraction_bundle.a0.schema.json",
@@ -303,23 +363,66 @@
       ]
     },
     {
-      "name": "schematic",
-      "path": ["schematic"],
+      "name": "toon",
+      "path": [
+        "toon"
+      ],
       "status": "public",
-      "summary": "Run schematic utility commands, currently exposing the deferred schematic cleanup planning stub.",
-      "design_doc": "docs/design/cli/schematic.html",
+      "summary": "Generate shaded top/bottom PCB SVGs with physical board clipping, embedded models, assembly labels and variants.",
+      "design_doc": "docs/design/cli/toon.html",
+      "config_contracts": [
+        {
+          "path": "docs/contracts/pcb_svg_config.a0.schema.json",
+          "mode": "input",
+          "rationale": "Toon uses the shared PCB SVG config with its shaded preset."
+        }
+      ],
+      "output_contracts": [
+        {
+          "path": "docs/contracts/toon_manifest.a0.schema.json",
+          "mode": "output",
+          "rationale": "Portable Toon artifact and timing output."
+        },
+        {
+          "path": "docs/contracts/toon_timings.a0.schema.json",
+          "mode": "output",
+          "rationale": "Portable Toon artifact and timing output."
+        }
+      ],
       "verification_refs": [
         {
           "kind": "local_pytest",
-          "target": "tests/L99_signoff/test_L99_002_design_docs.py::test_cli_command_inventory_matches_parser_manifest_and_design_docs",
-          "coverage_mode": "inventory",
-          "rationale": "L99 verifies parser, manifest, CLI index, and per-command design-doc inventory alignment."
+          "target": "tests/L3_public_workflows/test_L3_014_toon.py",
+          "coverage_mode": "behavior",
+          "rationale": "Checks source policy, placement, config, schema, cache and transaction behavior."
+        }
+      ]
+    },
+    {
+      "name": "vdoc",
+      "path": [
+        "vdoc"
+      ],
+      "status": "public",
+      "summary": "Bake canonical FabView virtual documentation layers onto KiCad User.* layers as grouped native graphics.",
+      "design_doc": "docs/design/cli/vdoc.html",
+      "aliases": [
+        "virtual-doc"
+      ],
+      "verification_refs": [
+        {
+          "kind": "local_pytest",
+          "target": "tests/L0_public_cli/test_L0_020_fab_vdoc_virtual_layers.py",
+          "coverage_mode": "behavior",
+          "rationale": "Verifies kcr vdoc baking, collision guard, clear-only, and S-expr round-trip."
         }
       ]
     },
     {
       "name": "version",
-      "path": ["version"],
+      "path": [
+        "version"
+      ],
       "status": "public",
       "summary": "Print kicad-cruncher and controlled dependency versions.",
       "design_doc": "docs/design/cli/version.html",

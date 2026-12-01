@@ -17,7 +17,8 @@ pub struct KiCadPaper {
 }
 
 /// A KiCad drawing-sheet title block shared by boards and schematics.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KiCadTitleBlock {
     pub title: String,
     pub date: String,

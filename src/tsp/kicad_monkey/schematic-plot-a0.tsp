@@ -28,7 +28,7 @@ model SchematicTextVariable {
   value: string;
 }
 
-/** Resource-bounded schematic plot operation. Source bytes are out of band. */
+/** Schematic plot operation. Source bytes are out of band. */
 @jsonSchema
 @id("urn:wavenumber:schema:kicad_monkey.schematic_plot.request:a0")
 @extension("title", "Schematic plot request a0")
@@ -47,72 +47,6 @@ model SchematicPlotRequest {
   text_variables?: SchematicTextVariable[];
   text_offset_ratio: SchematicTextOffsetRatio;
   default_line_width_nm: SchematicDefaultLineWidthNm;
-  max_source_bytes: uint64;
-  max_worksheet_bytes: uint64;
-  max_output_bytes: uint64;
-  max_depth: uint32;
-  max_parse_nodes: uint32;
-  max_selected_forms: uint32;
-  max_records: uint32;
-  max_operations: uint32;
-  max_points: uint32;
-  max_input_points: uint32;
-  max_text_bytes: uint64;
-  max_metadata_bytes: uint64;
-  max_wires: uint32;
-  max_buses: uint32;
-  max_bus_entries: uint32;
-  max_junctions: uint32;
-  max_no_connects: uint32;
-  max_labels: uint32;
-  max_global_labels: uint32;
-  max_hierarchical_labels: uint32;
-  max_netclass_flags: uint32;
-  max_netclass_flag_properties: uint32;
-  max_texts: uint32;
-  max_text_boxes: uint32;
-  max_text_box_lines: uint32;
-  max_polylines: uint32;
-  max_arcs: uint32;
-  max_circles: uint32;
-  max_rectangles: uint32;
-  max_beziers: uint32;
-  max_rule_areas: uint32;
-  max_images: uint32;
-  max_tables: uint32;
-  max_table_cells: uint32;
-  max_table_cell_lines: uint32;
-  max_image_data_parts: uint32;
-  max_image_encoded_bytes: uint64;
-  max_image_decoded_bytes: uint64;
-  max_image_width_px: uint32;
-  max_image_height_px: uint32;
-  max_image_pixels: uint64;
-  max_image_decode_work: uint64;
-  max_symbols: uint32;
-  max_symbol_overplots: uint32;
-  max_symbol_properties: uint32;
-  max_symbol_pins: uint32;
-  max_library_symbols: uint32;
-  max_library_subsymbols: uint32;
-  max_library_pins: uint32;
-  max_symbol_overlap_checks: uint64;
-  max_sheets: uint32;
-  max_sheet_properties: uint32;
-  max_sheet_pins: uint32;
-  max_text_variables: uint32;
-  max_text_variable_bytes: uint64;
-  max_worksheet_items: uint32;
-  max_worksheet_repeats: uint32;
-  max_worksheet_point_sets: uint32;
-  max_worksheet_points: uint32;
-  max_worksheet_bitmap_data_parts: uint32;
-  max_worksheet_bitmap_encoded_bytes: uint64;
-  max_worksheet_bitmap_decoded_bytes: uint64;
-  max_worksheet_bitmap_width_px: uint32;
-  max_worksheet_bitmap_height_px: uint32;
-  max_worksheet_bitmap_pixels: uint64;
-  max_worksheet_bitmap_decode_work: uint64;
 }
 
 /** Metadata paired with separate schematic plotter-IR JSON bytes. */

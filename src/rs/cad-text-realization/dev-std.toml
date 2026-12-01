@@ -1,0 +1,12 @@
+# The CAD-neutral text engine left KiCad Monkey's Rust policy when it moved
+# here (2588efd3a); it declares its own, like geometer-client. The standard
+# version is the Appz root's.
+standard_version = "2026.10.1"
+profile = "rust-app"
+distribution = "none"
+
+[rust]
+source_root = "src"
+
+[rust.hygiene]
+config = "rust-hygiene.toml"

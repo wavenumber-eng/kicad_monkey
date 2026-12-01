@@ -11,7 +11,7 @@ use kicad_monkey_contracts::{
 fn vectors() -> serde_json::Value {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/font_text_a0_vectors.json"
+        "/../../../tests/L0_foundation/vectors/font_text_a0_vectors.json"
     )))
     .expect("font/text vectors")
 }

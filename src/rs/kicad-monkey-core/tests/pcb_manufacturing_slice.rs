@@ -186,28 +186,6 @@ fn manufacturing_limits_accept_exact_boundaries_and_fail_closed_above_them() {
         .vias()
         .collect::<Result<Vec<_>, _>>()
         .expect("exact via limits");
-
-    for limits in [
-        PcbLimits {
-            max_manufacturing_children: 7,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_teardrop_scalars: 1,
-            ..PcbLimits::default()
-        },
-        PcbLimits {
-            max_zone_layer_connections: 1,
-            ..PcbLimits::default()
-        },
-    ] {
-        let view = PcbView::parse(SOURCE, limits).expect("lazy manufacturing limit");
-        let error = view
-            .pads()
-            .collect::<Result<Vec<_>, _>>()
-            .expect_err("resource limit");
-        assert_eq!(error.kind, ErrorKind::ResourceLimit);
-    }
 }
 
 #[test]

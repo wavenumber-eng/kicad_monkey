@@ -27,8 +27,8 @@ use crate::{
     BoardViaRecord,
 };
 use crate::{
-    BoardPlotSourceArtifact, BoardRenderFacts, PlotDocumentMetadata, PlotDocumentProjectionLimits,
-    PlotProjectionError, PlotProjectionErrorKind,
+    BoardPlotSourceArtifact, BoardRenderFacts, PlotDocumentMetadata, PlotProjectionError,
+    PlotProjectionErrorKind,
 };
 
 #[derive(Clone, Debug)]
@@ -124,18 +124,17 @@ pub fn project_board_plot_document_a0(
 pub fn project_board_plot_document_with_metadata_a0(
     document: crate::BoardPlotDocument,
     metadata: PlotDocumentMetadata,
-    limits: PlotDocumentProjectionLimits,
 ) -> Result<BoardPlotDocumentA0, PlotProjectionError> {
     project_board_plot_document_with_limits_a0(
         document,
         metadata,
         BoardPlotContractLimits {
-            max_records: limits.max_records,
-            max_operations: limits.max_operations,
-            max_points: limits.max_points,
-            max_text_bytes: limits.max_string_bytes,
-            max_nested_items: limits.max_nested_items,
-            max_materialized_bytes: limits.max_materialized_bytes,
+            max_records: usize::MAX,
+            max_operations: usize::MAX,
+            max_points: usize::MAX,
+            max_text_bytes: usize::MAX,
+            max_nested_items: usize::MAX,
+            max_materialized_bytes: usize::MAX,
         },
     )
 }
@@ -188,10 +187,9 @@ fn project_board_plot_document_with_limits_a0(
 pub fn project_board_plot_artifact_a0(
     source: BoardPlotSourceArtifact,
     metadata: PlotDocumentMetadata,
-    limits: PlotDocumentProjectionLimits,
 ) -> Result<ProjectedBoardPlotArtifact, PlotProjectionError> {
     let (document, render_facts) = source.into_parts();
-    let contract = project_board_plot_document_with_metadata_a0(document, metadata, limits)?;
+    let contract = project_board_plot_document_with_metadata_a0(document, metadata)?;
     Ok(ProjectedBoardPlotArtifact {
         document: contract,
         render_facts,

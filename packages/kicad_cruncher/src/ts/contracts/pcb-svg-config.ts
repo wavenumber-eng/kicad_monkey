@@ -1,21 +1,5 @@
 /* Generated from Cruncher TypeSpec. Do not edit. */
 
-export type RotationDirection =
-  | "cw"
-  | "clockwise"
-  | "right"
-  | Positive90
-  | Ninety
-  | "ccw"
-  | "counterclockwise"
-  | CounterClockwiseHyphenated
-  | "left"
-  | Negative90;
-export type Positive90 = "+90";
-export type Ninety = "90";
-export type CounterClockwiseHyphenated = "counter-clockwise";
-export type Negative90 = "-90";
-
 export interface PcbSvgConfig {
   schema: "kicad_cruncher.pcb_svg.config.a0";
   global: PcbSvgConfigGlobal;
@@ -42,6 +26,9 @@ export interface PcbSvgConfigGlobal {
   styles?: StyleTable;
   [k: string]: unknown;
 }
+/**
+ * The one canvas of every view and layer output of a board: bounds "board_outline" fits the Edge.Cuts outline at the global board_outline.line_width_mm, drawn or not (all geometry when the board has no outline); "all_geometry" fits all source geometry. Either grows by margin_mm. Toon keeps its own side frame.
+ */
 export interface PcbSvgConfigGlobalCanvas {
   bounds?: "board_outline" | "all_geometry";
   margin_mm?: number;
@@ -58,6 +45,9 @@ export interface StyleTable {
   pin1_marker?: StyleTablePin1Marker;
   assembly_designators?: StyleTableAssemblyDesignators;
   assembly_hlr?: StyleTableAssemblyHlr;
+  silkscreen_component_graphics?: StyleTableSilkscreen;
+  silkscreen_designators?: StyleTableSilkscreen;
+  silkscreen_board_graphics?: StyleTableSilkscreen;
   [k: string]: unknown;
 }
 export interface StyleTableIllustration {
@@ -75,6 +65,9 @@ export interface StyleTableBoardSubstrate {
 }
 export interface StyleTableSoldermaskFilm {
   enabled?: boolean;
+  /**
+   * The film colour, or "auto": the board's saved solder-mask colour for the view's side.
+   */
   color?: string;
   opacity?: number;
   [k: string]: unknown;
@@ -129,17 +122,20 @@ export interface StyleTablePin1Marker {
   [k: string]: unknown;
 }
 export interface StyleTableAssemblyDesignators {
-  enabled?: boolean;
   color?: string;
+  opacity?: number;
+  stroke_color?: string;
+  stroke_width_mm?: number;
+  stroke_width_pct?: number;
+  enabled?: boolean;
   font_family?: string;
   font_weight?: string | number;
+  /**
+   * The share of the part's label area the designator may fill, clamped to 0.05..1 (a value outside warns), as Altium Cruncher.
+   */
   box_fill_ratio?: number;
-  min_font_size_mm?: number;
   max_font_size_mm?: number;
-  rotation_aspect_threshold?: number;
-  rotation_direction?: RotationDirection;
   selector_overrides?: StyleTableAssemblyDesignatorsSelectorOverrides;
-  opacity?: number;
   [k: string]: unknown;
 }
 export interface StyleTableAssemblyDesignatorsSelectorOverrides {
@@ -152,9 +148,20 @@ export interface StyleTableAssemblyHlr {
   opacity?: number;
   [k: string]: unknown;
 }
+export interface StyleTableSilkscreen {
+  enabled?: boolean;
+  /**
+   * The silkscreen colour, or "contrast": black on a white mask, else near-white, against the view's resolved film colour.
+   */
+  color?: string;
+  [k: string]: unknown;
+}
 export interface PcbSvgConfigAssembly {
-  default_projection?: "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "none";
-  dnp_projection?: "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "none";
+  /**
+   * The projection of standalone ASSEMBLY_HLR_TOP/BOTTOM and ASSEMBLY_DESIGNATORS_* layer outputs only, for a component that sets none; configured views use their assembly_hlr_mode.
+   */
+  default_projection?: "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "pad_shape" | "none";
+  dnp_projection?: "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "pad_shape" | "none";
   designator_color?: string;
   dnp_designator_color?: string;
   [k: string]: unknown;
@@ -183,6 +190,9 @@ export interface PcbSvgConfigPin1 {
   exclude_single_pin?: boolean;
   [k: string]: unknown;
 }
+/**
+ * Per-component overrides. A key that is a designator on the board is an exact, case-sensitive key for that part. Any other key is a selector, matched case-insensitively, as in assembly_designators.selector_overrides: a prefix (a key ending in *, or one of letters only, as "TP" or "TP*") or a range <P><n>-<P2><m> (P any run of non-digits, P2 empty or P, either order, as "U5-U15" or "U$1-U$9"); a key that is neither matches nothing. Every matching entry applies field by field, selector keys in file order with a later key over an earlier one, then the exact key; style mappings merge key by key. A newly written config holds the generated entries of kcr's assembly part rules.
+ */
 export interface PcbSvgConfigComponents {
   [k: string]: unknown;
 }
@@ -240,7 +250,10 @@ export interface PcbSvgConfigViewsItem {
   output_svg?: string;
   layers: string[];
   mirror?: boolean;
-  assembly_hlr_mode?: "outline" | "detail" | "bounding_box" | "model_bounds" | "pad_bounds" | "none";
+  /**
+   * How the view's ASSEMBLY_HLR_* layers draw a component that sets no projection, "detail" when unset; its designators fit the same geometry.
+   */
+  assembly_hlr_mode?: "outline" | "detail" | "bounding_box" | "model_bounds" | "pad_bounds" | "pad_shape" | "none";
   styles?: StyleTable;
   pin1?: Pin1;
   description?: string;

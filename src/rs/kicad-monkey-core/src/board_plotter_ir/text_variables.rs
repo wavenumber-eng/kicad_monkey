@@ -43,6 +43,23 @@ impl BoardTextVariables {
         self.substitute_bounded_with_local(text, &[], max_bytes)
     }
 
+    /// Resolve only whole-field legacy fp_text aliases before ordinary source
+    /// substitution. Authored DTOs and cached strings are never rewritten.
+    pub(crate) fn substitute_footprint_bounded(
+        &self,
+        text: &str,
+        max_bytes: usize,
+    ) -> Result<String, Error> {
+        self.substitute_bounded(
+            match text {
+                "%R" => "${REFERENCE}",
+                "%V" => "${VALUE}",
+                _ => text,
+            },
+            max_bytes,
+        )
+    }
+
     pub(crate) fn get(&self, name: &str) -> Option<&str> {
         self.by_name.get(name).map(AsRef::as_ref)
     }
@@ -111,6 +128,34 @@ impl BoardTextVariables {
 mod tests {
     use super::*;
     use crate::sexpr::ErrorKind;
+
+    #[test]
+    fn whole_footprint_aliases_share_bounded_source_resolution() {
+        let vars = BoardTextVariables::from_entries([("Reference", "U2"), ("Value", "V2")]);
+        for (source, expected) in [
+            ("%R", "U2"),
+            ("%V", "V2"),
+            ("${REFERENCE}", "U2"),
+            ("${VALUE}", "V2"),
+            ("%R/%V", "%R/%V"),
+            ("%r", "%r"),
+        ] {
+            assert_eq!(
+                vars.substitute_footprint_bounded(source, 100).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            vars.substitute_footprint_bounded("%R", 1).unwrap_err().kind,
+            ErrorKind::ResourceLimit
+        );
+        assert_eq!(
+            BoardTextVariables::default()
+                .substitute_footprint_bounded("%R", 100)
+                .unwrap(),
+            "${REFERENCE}"
+        );
+    }
 
     #[test]
     fn substitution_is_linear_on_unterminated_placeholders_and_bounded_before_append() {

@@ -14,6 +14,7 @@ Reference Generation:
 """
 
 import pytest
+from pathlib import Path
 import re
 
 from kicad_monkey import KiCadSchematic, render_schematic_svg
@@ -23,7 +24,8 @@ from kicad_monkey.testing.corpus import get_kicad_topic_dir
 CASES_DIR = get_kicad_topic_dir("schematic_svg")
 INPUT_DIR = CASES_DIR / "input"
 REFERENCE_DIR = CASES_DIR / "reference_output"
-OUTPUT_DIR = CASES_DIR / "output"
+# Generated SVGs stay in the stratum's ignored output tree; the corpus is read-only.
+OUTPUT_DIR = Path(__file__).parent / "output" / "schematic_svg"
 DIFF_DIR = OUTPUT_DIR / "diff"
 
 

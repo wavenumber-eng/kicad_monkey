@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 
-from kicad_cli_resolver import kicad_cli_subprocess_env, resolve_kicad_cli
+from kicad_cli_resolver import kicad_cli_subprocess_env, resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import (
     KiCadDesign,
     KiCadSchematic,
@@ -26,15 +25,19 @@ from kicad_monkey import (
     get_value,
     parse_sexp,
 )
+from kicad_monkey.testing.synthetics import synthetic_case
 
 
-CASE_ROOT = Path(__file__).parents[1] / "cases" / "project_bus_alias_hierarchy"
+CASE_ROOT = synthetic_case("bus_alias", "project_hierarchy")
 INPUT_ROOT = CASE_ROOT / "input"
 REFERENCE_ROOT = CASE_ROOT / "reference_output"
 PROJECT = INPUT_ROOT / "project_bus_alias_hierarchy.kicad_pro"
 SCHEMATIC = INPUT_ROOT / "project_bus_alias_hierarchy.kicad_sch"
 CHILD = INPUT_ROOT / "member_sheet.kicad_sch"
 ORACLE = REFERENCE_ROOT / "project_bus_alias_hierarchy.xml"
+CYCLE_ROOT = synthetic_case("bus_alias", "cycle")
+CYCLE_PROJECT = CYCLE_ROOT / "input" / "bus_alias_cycle.kicad_pro"
+CYCLE_ORACLE = CYCLE_ROOT / "reference_output" / "bus_alias_cycle.xml"
 
 
 def _xml_terminal_map(path: Path) -> dict[str, set[tuple[str, str]]]:
@@ -153,7 +156,7 @@ def test_project_alias_view_and_raw_mutation_remain_one_authoritative_model() ->
     assert '"bus_aliases": {' in design.project.to_text()
 
 
-def test_project_origin_alias_cycle_fails_closed() -> None:
+def test_project_origin_alias_cycle_compiles() -> None:
     design = KiCadDesign.from_project_file(PROJECT)
     assert design.project is not None
     design.project.set_path(
@@ -161,8 +164,34 @@ def test_project_origin_alias_cycle_fails_closed() -> None:
         {"CTRL": ["SECOND"], "SECOND": ["CTRL"]},
     )
 
-    with pytest.raises(ValueError, match="bus alias cycle"):
-        design.refresh_netlist()
+    assert design.refresh_netlist().nets
+
+
+def test_bus_alias_cycle_matches_the_kicad_oracle_and_reports_the_cycle() -> None:
+    """Twin of the Rust ``bus_alias_cycle_fixture_matches_the_kicad_oracle_and_reports_the_cycle``."""
+    design = KiCadDesign.from_project_file(CYCLE_PROJECT)
+    assert design.project is not None
+    assert design.project.bus_aliases == {
+        "CTRL": ["CTRL_A", "CTRL_B", "CYCLE"],
+        "CYCLE": ["CTRL"],
+    }
+
+    assert _xml_terminal_map(CYCLE_ORACLE) == EXPECTED
+    assert _json_terminal_map(design.to_netlist_json()) == EXPECTED
+    rows = [
+        row for row in design.netlist_diagnostics() if row.severity.value != "info"
+    ]
+    assert [row.code for row in rows] == ["bus_alias_cycle", "bus_alias_cycle"]
+    assert {Path(row.source_path).name for row in rows} == {
+        "bus_alias_cycle.kicad_sch",
+        "member_sheet.kicad_sch",
+    }
+    for row in rows:
+        assert row.severity.value == "warning"
+        assert row.object_kind == "label"
+        assert row.object_uuid
+        assert row.occurrence
+        assert '"CTRL" repeats inside its own expansion' in row.message
 
 
 def test_schematic_entrypoint_discovers_adjacent_project_aliases() -> None:
@@ -201,7 +230,7 @@ def test_direct_compiler_accepts_project_alias_context() -> None:
 def test_live_kicad_cli_preserves_reviewed_oracle(tmp_path: Path) -> None:
     cli = resolve_kicad_cli(required_capability="any")
     assert cli is not None
-    version = subprocess.run(
+    version = run_kicad_cli(
         [str(cli), "--version"],
         capture_output=True,
         text=True,
@@ -212,13 +241,12 @@ def test_live_kicad_cli_preserves_reviewed_oracle(tmp_path: Path) -> None:
     match = re.search(r"\b(\d+)\.", version.stdout + version.stderr)
     if version.returncode != 0 or match is None or int(match.group(1)) < 10:
         pytest.skip("live project bus-alias oracle requires KiCad 10 or newer")
+    # kicad-cli writes a .kicad_prl beside the project: run on a scratch copy.
     live_input = tmp_path / "input"
-    live_input.mkdir()
-    for source in (PROJECT, SCHEMATIC, CHILD):
-        shutil.copy2(source, live_input / source.name)
+    shutil.copytree(INPUT_ROOT, live_input)
     live_schematic = live_input / SCHEMATIC.name
     output = tmp_path / "project_bus_alias_hierarchy.xml"
-    completed = subprocess.run(
+    completed = run_kicad_cli(
         [
             str(cli),
             "sch",

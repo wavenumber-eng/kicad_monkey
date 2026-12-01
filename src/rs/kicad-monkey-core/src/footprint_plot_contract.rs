@@ -1,10 +1,8 @@
 //! Typed standalone-footprint projection into the frozen a0 contract.
 
-use crate::plot_document_contract::ProjectionUsage;
 use crate::plotter_contract::contract_footprint_plotter_operation;
 use crate::{
-    FootprintPlotDocument, PlotDocumentMetadata, PlotDocumentProjectionLimits, PlotProjectionError,
-    PlotProjectionErrorKind,
+    FootprintPlotDocument, PlotDocumentMetadata, PlotProjectionError, PlotProjectionErrorKind,
 };
 use kicad_monkey_contracts::JavaScriptSafeInteger;
 use kicad_monkey_contracts::generated::footprint_plot_document::{
@@ -15,27 +13,7 @@ use kicad_monkey_contracts::validate_footprint_plot_document;
 pub fn project_footprint_plot_document_a0(
     document: FootprintPlotDocument,
     metadata: PlotDocumentMetadata,
-    limits: PlotDocumentProjectionLimits,
 ) -> Result<FootprintPlotDocumentA0, PlotProjectionError> {
-    let mut usage = ProjectionUsage {
-        records: 1,
-        ..ProjectionUsage::default()
-    };
-    usage.add_string(&metadata.document_id)?;
-    usage.add_optional_string(metadata.source_path.as_deref())?;
-    usage.add_string(&document.name)?;
-    usage.add_string(&document.generator)?;
-    usage.add_string(&document.generator_version)?;
-    usage.add_string(&document.uuid)?;
-    usage.add_string(&document.layer)?;
-    usage.add_string(&document.descr)?;
-    usage.add_string(&document.tags)?;
-    usage.add_strings(document.attr.iter())?;
-    for operation in &document.operations {
-        usage.add_operation(operation)?;
-    }
-    usage.enforce(limits)?;
-
     let total_operations = u32::try_from(document.operations.len()).map_err(|_| {
         PlotProjectionError::new(
             PlotProjectionErrorKind::NumericRange,

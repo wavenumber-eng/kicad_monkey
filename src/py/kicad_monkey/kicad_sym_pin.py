@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from .kicad_sexpr import QuotedString, SexpList
-from .kicad_base import find_element, find_all_elements, get_value, get_at, has_flag, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects
 from .kicad_sch_enums import PinElectricalType, PinGraphicStyle
 
@@ -73,44 +74,59 @@ class SymPin:
     alternates: List[PinAlternate] = field(default_factory=list)
 
     uuid: Optional[str] = None
+    _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _name_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _number_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymPin':
         """Parse from (pin electrical_type graphic_style (at X Y A) ...)."""
-        # (pin input line (at 0 0 0) (length 2.54) (name "IN" ...) (number "1" ...))
         elec_type = PinElectricalType(sexp[1])
         gfx_style = PinGraphicStyle(sexp[2])
+        reader = SexpReader(sexp, start_index=3)
 
-        x, y, angle = get_at(sexp)
-        length = float(get_value(sexp, 'length', 2.54))
-        # KiCad 10 emits (hide yes); KiCad 9 used a bare `hide` flag.
-        hide = has_flag(sexp, 'hide') or get_value(sexp, 'hide') == 'yes'
-        uuid_val = get_value(sexp, 'uuid')
-        uuid = unquote_string(uuid_val) if uuid_val else None
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = float(at_elem[3]) if len(at_elem) > 3 else 0.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
+        length = float(reader.take_value('length', 2.54))
+        hide_present, hide_val, _ = reader.take_flag('hide')
+        hide = bool(hide_val) if hide_present else False
+        hide_explicit_no = bool(hide_present and hide_val is False)
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         # Pin name
-        name_elem = find_element(sexp, 'name')
+        name_elem = reader.take_last('name')
         name = unquote_string(name_elem[1]) if name_elem and len(name_elem) > 1 else ""
         name_effects = None
+        name_unknown: List[Any] = []
         if name_elem:
-            effects_elem = find_element(name_elem, 'effects')
-            if effects_elem:
-                name_effects = Effects.from_sexp(name_elem)
+            nr = SexpReader(name_elem, start_index=2)
+            ne_elem = nr.take_last('effects')
+            if ne_elem is not None:
+                name_effects = Effects.from_sexp(['name', ne_elem])
+            name_unknown = nr.remaining()
 
         # Pin number
-        number_elem = find_element(sexp, 'number')
+        number_elem = reader.take_last('number')
         number = unquote_string(number_elem[1]) if number_elem and len(number_elem) > 1 else ""
         number_effects = None
+        number_unknown: List[Any] = []
         if number_elem:
-            effects_elem = find_element(number_elem, 'effects')
-            if effects_elem:
-                number_effects = Effects.from_sexp(number_elem)
+            numr = SexpReader(number_elem, start_index=2)
+            nume_elem = numr.take_last('effects')
+            if nume_elem is not None:
+                number_effects = Effects.from_sexp(['number', nume_elem])
+            number_unknown = numr.remaining()
 
         # Alternate functions
-        alternates = []
-        for alt_elem in find_all_elements(sexp, 'alternate'):
-            alternates.append(PinAlternate.from_sexp(alt_elem))
+        alternates = [PinAlternate.from_sexp(alt_elem) for alt_elem in reader.take_all('alternate')]
 
         return cls(
             electrical_type=elec_type,
@@ -123,7 +139,12 @@ class SymPin:
             number_effects=number_effects,
             hide=hide,
             alternates=alternates,
-            uuid=uuid,
+            uuid=uuid or None,
+            _hide_explicit_no=hide_explicit_no,
+            _has_empty_uuid=has_empty_uuid,
+            _name_unknown=name_unknown,
+            _number_unknown=number_unknown,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -134,30 +155,33 @@ class SymPin:
         result.append(['at', self.at_x, self.at_y, self.at_angle])
         result.append(['length', self.length])
 
-        # KiCad 10 emits (hide yes) at pin level (saveSymbolDrawItem in
-        # eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_lib_cache.cpp).
         if self.hide:
             result.append(['hide', 'yes'])
+        elif self._hide_explicit_no:
+            result.append(['hide', 'no'])
 
         # Name with effects
         name_elem = ['name', QuotedString(self.name)]
         if self.name_effects:
             name_elem.append(self.name_effects.to_sexp())
+        append_unclaimed(name_elem, self._name_unknown)
         result.append(name_elem)
 
         # Number with effects
         number_elem = ['number', QuotedString(self.number)]
         if self.number_effects:
             number_elem.append(self.number_effects.to_sexp())
+        append_unclaimed(number_elem, self._number_unknown)
         result.append(number_elem)
 
         # Alternates
         for alt in self.alternates:
             result.append(alt.to_sexp())
 
-        if self.uuid:
-            result.append(['uuid', self.uuid])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', self.uuid or ''])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

@@ -76,7 +76,7 @@ def test_render_op_circle_filled(ctx: KiCadSvgRenderContext) -> None:
     )
     svg = render_op(op, ctx=ctx)
     assert 'fill="#000000"' in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_uses_declarative_fill_color(ctx: KiCadSvgRenderContext) -> None:
@@ -90,7 +90,7 @@ def test_render_op_uses_declarative_fill_color(ctx: KiCadSvgRenderContext) -> No
     )
     svg = render_op(op, ctx=ctx)
     assert 'fill="#FFC86480"' in svg
-    assert 'stroke="#FFC86480"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_uses_declarative_line_style(ctx: KiCadSvgRenderContext) -> None:
@@ -115,17 +115,20 @@ def test_render_op_filled_zero_width_is_fill_only(ctx: KiCadSvgRenderContext) ->
     )
     svg = render_op(op, ctx=ctx)
     assert f'fill="{ctx.sheet_area_color}"' in svg
-    assert 'stroke-width="0"' in svg
+    assert 'stroke="none"' in svg
 
 
-def test_render_op_no_fill_zero_width_uses_default_pen(ctx: KiCadSvgRenderContext) -> None:
+def test_render_op_no_fill_zero_width_draws_no_stroke(ctx: KiCadSvgRenderContext) -> None:
+    # The IR carries the width KiCad's plotter is called with: KiCad resolves
+    # the default pen before that call, and its SVG plotter strokes nothing at
+    # width 0 (common/plotters/SVG_plotter.cpp:268-271).
     op = KiCadPlotterOp.rect(
         x1=0, y1=0, x2=1_000_000, y2=1_000_000,
         fill=KiCadFillType.NO_FILL, width_nm=0,
     )
     svg = render_op(op, ctx=ctx)
     assert 'fill="none"' in svg
-    assert 'stroke-width="0.1524"' in svg
+    assert 'stroke="none"' in svg
 
 
 def test_render_op_circle_diameter_floor_division(ctx: KiCadSvgRenderContext) -> None:

@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 
 def _cli_cache_roots() -> list[Path]:
@@ -50,7 +52,7 @@ def _manifest_short_hashes() -> list[str]:
     return hashes
 
 
-KiCadCliCapability = Literal["any", "pcb_svg", "pcb_bbox", "schematic_svg"]
+KiCadCliCapability = Literal["any", "pcb_svg", "schematic_svg"]
 
 
 def _build_tree_dir(candidate: Path) -> Path | None:
@@ -105,6 +107,44 @@ def kicad_cli_subprocess_env(candidate: Path) -> dict[str, str] | None:
         + env.get("PATH", "")
     )
     return env
+
+
+def kicad_cli_env(
+    cli: str | os.PathLike[str],
+    config_home: str | os.PathLike[str],
+    base: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """``base`` (else ``cli``'s build-tree environment, else this process's)
+    with ``KICAD_CONFIG_HOME`` at ``config_home``."""
+    env = dict(base) if base is not None else (
+        kicad_cli_subprocess_env(Path(cli)) or dict(os.environ)
+    )
+    env["KICAD_CONFIG_HOME"] = str(config_home)
+    return env
+
+
+def run_kicad_cli(
+    command: Sequence[str | os.PathLike[str]],
+    *,
+    env: Mapping[str, str] | None = None,
+    config_home: str | os.PathLike[str] | None = None,
+    **kwargs: Any,
+) -> subprocess.CompletedProcess[Any]:
+    """Run one kicad-cli command that never reads or writes the real KiCad configuration.
+
+    ``KICAD_CONFIG_HOME`` is ``config_home`` when the caller stages a scratch
+    one, else a fresh empty directory made for this call and removed after it.
+    ``env`` is the base environment, as ``subprocess.run`` takes it; the other
+    keywords pass through.
+    """
+    if config_home is not None:
+        return subprocess.run(
+            list(command), env=kicad_cli_env(command[0], config_home, env), **kwargs
+        )
+    with tempfile.TemporaryDirectory(
+        prefix="kicad-config-home-", ignore_cleanup_errors=True
+    ) as home:
+        return subprocess.run(list(command), env=kicad_cli_env(command[0], home, env), **kwargs)
 
 
 def _iter_kicad_cli_candidates() -> list[Path]:
@@ -165,7 +205,7 @@ def _supports_pcb_export_command(candidate: Path, export_command: str) -> bool:
         return False
 
     try:
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(candidate), "pcb", "export", export_command, "--help"],
             capture_output=True,
             text=True,
@@ -188,11 +228,6 @@ def _supports_pcb_svg(candidate: Path) -> bool:
     return _supports_pcb_export_command(candidate, "svg")
 
 
-def _supports_pcb_bbox(candidate: Path) -> bool:
-    """Probe whether a kicad-cli executable can load the PCB bbox exporter."""
-    return _supports_pcb_export_command(candidate, "bbox")
-
-
 def _supports_schematic_svg(candidate: Path) -> bool:
     """Probe whether a kicad-cli executable can load the schematic SVG exporter."""
     if not candidate.exists():
@@ -204,7 +239,7 @@ def _supports_schematic_svg(candidate: Path) -> bool:
         return False
 
     try:
-        result = subprocess.run(
+        result = run_kicad_cli(
             [str(candidate), "sch", "export", "svg", "--help"],
             capture_output=True,
             text=True,
@@ -241,10 +276,6 @@ def resolve_kicad_cli(
             return candidate
         if required_capability == "pcb_svg":
             if _supports_pcb_svg(candidate):
-                return candidate
-            continue
-        if required_capability == "pcb_bbox":
-            if _supports_pcb_bbox(candidate):
                 return candidate
             continue
         if required_capability == "schematic_svg":

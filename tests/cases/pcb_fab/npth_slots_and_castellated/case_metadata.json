@@ -1,0 +1,79 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "npth_slots_and_castellated",
+  "origin": "authored_synthetic_project",
+  "root_project": "npth_slots_and_castellated.kicad_pro",
+  "purpose": "NPTH oval routed slot, rotated PTH oval slot, NPTH mounting hole, and edge-straddling castellated pads.",
+  "min_kicad_version": "kicad9",
+  "feature_tags": [
+    "npth_slot",
+    "pth_slot",
+    "npth_hole",
+    "castellated"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "F.Mask",
+    "B.Mask",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/npth_slots_and_castellated.kicad_pcb",
+      "sha256": "9a6f7d973ce8435dd85423edf766824930dac162567b05f48bcf9cf1d2d9bfe0"
+    },
+    {
+      "path": "input/npth_slots_and_castellated.kicad_pro",
+      "sha256": "c011dedc20c77eb9fdc674fa7c09eb9c63eeebc1782046050351d27d19f7f98d"
+    },
+    {
+      "path": "input/npth_slots_and_castellated.kicad_sch",
+      "sha256": "7320e438f4e411cca1a2de46f07391b1ec6bb69d1ae5019887233c1631bf6953"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/npth_slots_and_castellated-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/npth_slots_and_castellated kicad-cli pcb export gerbers --layers F.Cu --output pcb_gerber npth_slots_and_castellated.kicad_pcb",
+        "sha256": "9e59fe68270a33a6c5041438ae9d4215e11b956e963ce537cfc440643b2e9cc9"
+      },
+      {
+        "path": "reference_output/npth_slots_and_castellated-F_Mask.gts",
+        "kind": "pcb_gerber",
+        "layer": "F.Mask",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/npth_slots_and_castellated kicad-cli pcb export gerbers --layers F.Mask --output pcb_gerber npth_slots_and_castellated.kicad_pcb",
+        "sha256": "2f4911657ff7e5a48be078229135f9dc525ebc7dbf87f98e33b2b630cc98efe2"
+      },
+      {
+        "path": "reference_output/npth_slots_and_castellated-Edge_Cuts.gm1",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_gerber/npth_slots_and_castellated kicad-cli pcb export gerbers --layers Edge.Cuts --output pcb_gerber npth_slots_and_castellated.kicad_pcb",
+        "sha256": "036daf04b86fdf7608d3f5406fe457ab6d1c9024adf654de14ed438958f5092f"
+      },
+      {
+        "path": "reference_output/npth_slots_and_castellated-PTH.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/npth_slots_and_castellated kicad-cli pcb export drill --excellon-separate-th --output pcb_drill npth_slots_and_castellated.kicad_pcb",
+        "sha256": "5c3d157ae13e7b32adb1f03c07a79367d1f51b38839f12e5c2ed3831a50d57fb"
+      },
+      {
+        "path": "reference_output/npth_slots_and_castellated-NPTH.drl",
+        "kind": "pcb_drill",
+        "command": "KICAD_RECORDER_OUTPUT=pcb_drill/npth_slots_and_castellated kicad-cli pcb export drill --excellon-separate-th --output pcb_drill npth_slots_and_castellated.kicad_pcb",
+        "sha256": "694b92185c27d95cd1665527cc4cefb092ad05c3a014d272857e49aa63816053"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8-9-g7b8f21f1, release build",
+    "captured": "2026-11-28"
+  }
+}

@@ -18,6 +18,8 @@ import re
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from kicad_cli_resolver import run_kicad_cli
+
 
 def load_svg_content(svg_path: Path) -> tuple[str, float, float, float, float]:
     """Load SVG and extract its content and viewBox dimensions.
@@ -240,7 +242,7 @@ def generate_kicad_reference_svg(
         raise ValueError(f"Unknown file_type: {file_type}")
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        result = run_kicad_cli(cmd, capture_output=True, text=True, timeout=60)
         return result.returncode == 0
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return False

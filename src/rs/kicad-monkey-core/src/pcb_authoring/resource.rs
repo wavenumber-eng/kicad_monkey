@@ -80,15 +80,29 @@ fn encoded_work_bound(_input_bytes: usize) -> Result<usize, Error> {
     Ok(0)
 }
 
+/// KiCad's own encoding of an embedded file. KiCad 10.0.8 compresses with the
+/// one-shot `ZSTD_compress` at level 15 (common/embedded_files.cpp:274-278),
+/// which records the content size in the frame header; its loader refuses a
+/// frame without one (:327-336), and in a block of several files the refusal
+/// fails the whole embedded-files parse (:440-448), so the board does not
+/// load. The checksum is the MMH3 KiCad 10.0.8 computes (:297-299 and
+/// :355-366, libs/kimath/include/mmh3_hash.h:86-92, which pads the tail to
+/// four bytes); KiCad master accepts it as its V1 hash
+/// (common/embedded_files.cpp:378-395).
 #[cfg(feature = "embedded-resource-zstd")]
 fn encode_bytes(bytes: &[u8]) -> Result<(String, String), Error> {
-    let compressed = zstd::stream::encode_all(bytes, 3).map_err(|error| {
+    const KICAD_ZSTD_LEVEL: i32 = 15;
+    let mut compressed = Vec::with_capacity(zstd::zstd_safe::compress_bound(bytes.len()));
+    zstd::zstd_safe::compress(&mut compressed, bytes, KICAD_ZSTD_LEVEL).map_err(|code| {
         Error::build(
             ErrorKind::InvalidBuildValue,
-            format!("could not zstd-compress embedded resource: {error}"),
+            format!(
+                "could not zstd-compress embedded resource: {}",
+                zstd::zstd_safe::get_error_name(code)
+            ),
         )
     })?;
-    let checksum = crate::embedded_resource::mmh3_128(bytes, false);
+    let checksum = crate::embedded_resource::mmh3_128(bytes, true);
     Ok((checksum, encode_base64(&compressed)))
 }
 

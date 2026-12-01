@@ -1,7 +1,4 @@
-use kicad_monkey_core::{
-    SchematicBundleLimits, SchematicDocument, SchematicDocumentLimits, Sexp, SourceBundleErrorKind,
-    parse,
-};
+use kicad_monkey_core::{SchematicDocument, Sexp, SourceBundleErrorKind, parse};
 use std::io::{Cursor, Write};
 
 const SOURCE: &str = r#"(kicad_sch
@@ -20,9 +17,8 @@ const SOURCE: &str = r#"(kicad_sch
 
 #[test]
 fn owned_schematic_writes_exact_source_and_rebuilds_typed_state() {
-    let document = SchematicDocument::parse(SOURCE.to_owned(), limits()).expect("document");
+    let document = SchematicDocument::parse(SOURCE.to_owned()).expect("document");
     assert_eq!(document.source_path(), "document.kicad_sch");
-    assert_eq!(document.limits(), limits());
     let definition = document.definition().expect("typed definition");
     assert_eq!(definition.uuid.as_deref(), Some("root-id"));
     assert_eq!(definition.symbols.len(), 2);
@@ -38,7 +34,6 @@ fn validated_definition_matches_the_document_rebuild_exactly() {
     let (document, validated) = SchematicDocument::from_named_reader_with_definition(
         "design/root.kicad_sch",
         Cursor::new(SOURCE.as_bytes()),
-        limits(),
     )
     .expect("document and validation definition");
     assert_eq!(document.source(), SOURCE);
@@ -51,9 +46,8 @@ fn validated_definition_matches_the_document_rebuild_exactly() {
 
 #[test]
 fn symbol_property_edits_are_transactional_source_preserving_and_stable() {
-    let mut document =
-        SchematicDocument::parse_named("design/root.kicad_sch", SOURCE.to_owned(), limits())
-            .expect("document");
+    let mut document = SchematicDocument::parse_named("design/root.kicad_sch", SOURCE.to_owned())
+        .expect("document");
     assert!(
         document
             .set_symbol_property("symbol-a", "Value", "New \"value\"")
@@ -106,8 +100,7 @@ fn symbol_property_edits_are_transactional_source_preserving_and_stable() {
 #[test]
 fn insertion_preserves_crlf_and_reparses_one_line_symbols() {
     let source = "(kicad_sch\r\n  (uuid root)\r\n  (symbol (lib_id \"D:R\") (uuid one))\r\n)";
-    let mut document =
-        SchematicDocument::parse(source.to_owned(), limits()).expect("one-line document");
+    let mut document = SchematicDocument::parse(source.to_owned()).expect("one-line document");
     assert!(
         document
             .upsert_symbol_property("one", "Value", "10k")
@@ -153,7 +146,7 @@ fn contains_inserted_property_with_complete_placement(value: &Sexp) -> bool {
 fn ambiguous_identity_and_property_fail_without_changing_source() {
     let duplicate_uuid = SOURCE.replace("symbol-b", "symbol-a");
     let mut document =
-        SchematicDocument::parse(duplicate_uuid.clone(), limits()).expect("duplicate UUID source");
+        SchematicDocument::parse(duplicate_uuid.clone()).expect("duplicate UUID source");
     let error = document
         .set_symbol_property("symbol-a", "Value", "changed")
         .expect_err("ambiguous UUID");
@@ -165,8 +158,8 @@ fn ambiguous_identity_and_property_fail_without_changing_source() {
         "(property \"Value\" \"Old\")",
         "(property \"Value\" \"Old\") (property \"Value\" \"Other\")",
     );
-    let mut document = SchematicDocument::parse(duplicate_property.clone(), limits())
-        .expect("duplicate property source");
+    let mut document =
+        SchematicDocument::parse(duplicate_property.clone()).expect("duplicate property source");
     let error = document
         .upsert_symbol_property("symbol-a", "Value", "changed")
         .expect_err("ambiguous property");
@@ -175,126 +168,24 @@ fn ambiguous_identity_and_property_fail_without_changing_source() {
 }
 
 #[test]
-fn source_property_and_output_limits_fail_before_publication() {
-    let direct_source_error = SchematicDocument::parse(
-        SOURCE.to_owned(),
-        SchematicDocumentLimits {
-            parse: SchematicBundleLimits {
-                max_source_bytes: SOURCE.len() - 1,
-                ..SchematicBundleLimits::default()
-            },
-            ..SchematicDocumentLimits::default()
-        },
-    )
-    .expect_err("direct source ceiling");
-    assert_eq!(
-        direct_source_error.kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
-
-    let exact = SchematicDocumentLimits {
-        parse: SchematicBundleLimits {
-            max_source_bytes: SOURCE.len(),
-            ..SchematicBundleLimits::default()
-        },
-        max_output_bytes: SOURCE.len(),
-    };
-    let mut document =
-        SchematicDocument::from_reader(Cursor::new(SOURCE.as_bytes()), exact).expect("exact read");
-    let original = document.source().to_owned();
-    let error = document
-        .upsert_symbol_property("symbol-b", "Value", "growth")
-        .expect_err("output ceiling");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("max_output_bytes"));
-    assert_eq!(document.source(), original);
-
-    let strict_properties = SchematicDocumentLimits {
-        parse: SchematicBundleLimits {
-            max_symbol_properties_per_symbol: 1,
-            ..SchematicBundleLimits::default()
-        },
-        ..SchematicDocumentLimits::default()
-    };
-    let one_property = "(kicad_sch (symbol (uuid one) (property \"A\" \"1\")))";
-    let mut document = SchematicDocument::parse(one_property.to_owned(), strict_properties)
-        .expect("at property limit");
-    let error = document
-        .upsert_symbol_property("one", "B", "2")
-        .expect_err("property ceiling");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert_eq!(document.source(), one_property);
-
-    let decoded_scalar = "(kicad_sch (symbol (uuid x) (property \"A\" \"12\")))";
-    let error = SchematicDocument::parse(
-        decoded_scalar.to_owned(),
-        SchematicDocumentLimits {
-            parse: SchematicBundleLimits {
-                max_decoded_string_bytes: 1,
-                ..SchematicBundleLimits::default()
-            },
-            ..SchematicDocumentLimits::default()
-        },
-    )
-    .expect_err("decoded scalar ceiling");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-}
-
-#[test]
-fn named_reader_reports_named_utf8_io_and_source_limit_failures() {
-    let error = SchematicDocument::from_named_reader(
-        "named.kicad_sch",
-        Cursor::new([b'(', 0xff, b')']),
-        limits(),
-    )
-    .expect_err("UTF-8");
+fn named_reader_reports_named_utf8_and_io_failures() {
+    let error =
+        SchematicDocument::from_named_reader("named.kicad_sch", Cursor::new([b'(', 0xff, b')']))
+            .expect_err("UTF-8");
     assert_eq!(error.kind, SourceBundleErrorKind::Utf8);
     assert_eq!(error.source_path.as_deref(), Some("named.kicad_sch"));
 
-    let error = SchematicDocument::from_named_reader("named.kicad_sch", FailingReader, limits())
+    let error = SchematicDocument::from_named_reader("named.kicad_sch", FailingReader)
         .expect_err("read error");
     assert_eq!(error.kind, SourceBundleErrorKind::Schematic);
-    assert_eq!(error.source_path.as_deref(), Some("named.kicad_sch"));
-
-    let strict = SchematicDocumentLimits {
-        parse: SchematicBundleLimits {
-            max_source_bytes: SOURCE.len() - 1,
-            ..SchematicBundleLimits::default()
-        },
-        ..SchematicDocumentLimits::default()
-    };
-    let error = SchematicDocument::from_named_reader(
-        "named.kicad_sch",
-        Cursor::new(SOURCE.as_bytes()),
-        strict,
-    )
-    .expect_err("source ceiling");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
     assert_eq!(error.source_path.as_deref(), Some("named.kicad_sch"));
 }
 
 #[test]
-fn writer_io_failure_is_structured_and_absent_removal_obeys_output_limit() {
-    let document = SchematicDocument::parse(SOURCE.to_owned(), limits()).expect("document");
+fn writer_io_failure_is_structured() {
+    let document = SchematicDocument::parse(SOURCE.to_owned()).expect("document");
     let error = document.write_to(FailingWriter).expect_err("write error");
     assert_eq!(error.kind, SourceBundleErrorKind::Schematic);
-
-    let mut document = SchematicDocument::parse(
-        SOURCE.to_owned(),
-        SchematicDocumentLimits {
-            max_output_bytes: SOURCE.len() - 1,
-            ..limits()
-        },
-    )
-    .expect("read allowed");
-    let error = document
-        .remove_symbol_property("symbol-a", "Missing")
-        .expect_err("bounded no-op");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-}
-
-fn limits() -> SchematicDocumentLimits {
-    SchematicDocumentLimits::default()
 }
 
 struct FailingReader;

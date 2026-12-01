@@ -1,9 +1,8 @@
 //! Test-only corpus runner used by the package-local Rack gate.
 //!
 //! Absolute corpus paths are supplied one per line on stdin. Keeping corpus
-//! discovery in Rack/Python preserves the package's canonical archive and
-//! `KM_CORPUS` resolution rules without adding archive or CLI dependencies
-//! to the production parser crate.
+//! discovery in Rack/Python keeps the `WN_TEST_CORPUS` resolution rules out
+//! of the production parser crate and adds no CLI dependencies.
 
 use kicad_monkey_core::{ErrorPhase, build, parse_bytes};
 use serde::Serialize;

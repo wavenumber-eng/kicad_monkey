@@ -1,0 +1,27 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.1
+      },
+      "rules": {}
+    }
+  },
+  "meta": {
+    "filename": "copper_and_mask_text.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default"
+      }
+    ]
+  },
+  "sheets": [
+    [
+      "00000000-0000-0000-0000-000000000001",
+      "Root"
+    ]
+  ]
+}

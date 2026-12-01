@@ -22,10 +22,11 @@ This is the schematic-level form; the lib-symbol equivalent is
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_at, get_value, parse_maybe_absent_bool, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects, Stroke
 from .kicad_sym_rectangle import SymFill
 
@@ -43,10 +44,6 @@ class SchTextBox:
     at_angle: float = 0.0
     size_x: float = 0.0
     size_y: float = 0.0
-    # ``margins`` is None when the source omitted ``(margins ...)``; KiCad's
-    # parser at sch_io_kicad_sexpr_parser.cpp:5021 then falls back to
-    # ``SCH_TEXTBOX::GetLegacyTextMargin()`` (stroke/2 + size_y*0.75), so
-    # we must elide the field on emit to round-trip through that fallback.
     margins: Optional[Tuple[float, float, float, float]] = None
     exclude_from_sim: bool = False
     stroke: Stroke = field(default_factory=Stroke)
@@ -55,21 +52,31 @@ class SchTextBox:
     uuid: str = ""
     locked: bool = False
 
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchTextBox':
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        exclude_from_sim = parse_maybe_absent_bool(sexp, 'exclude_from_sim') or False
+        efs_present, efs_val, _ = reader.take_flag('exclude_from_sim')
+        exclude_from_sim = bool(efs_val) if efs_present else False
 
-        x, y, angle = get_at(sexp)
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = float(at_elem[3]) if len(at_elem) > 3 else 0.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
 
-        size_elem = find_element(sexp, 'size')
+        size_elem = reader.take_last('size')
         size_x = float(size_elem[1]) if size_elem and len(size_elem) > 1 else 0.0
         size_y = float(size_elem[2]) if size_elem and len(size_elem) > 2 else 0.0
 
-        margins_elem = find_element(sexp, 'margins')
+        margins_elem = reader.take_last('margins')
         margins: Optional[Tuple[float, float, float, float]] = None
         if margins_elem and len(margins_elem) >= 5:
             margins = (
@@ -79,14 +86,17 @@ class SchTextBox:
                 float(margins_elem[4]),
             )
 
-        stroke = Stroke.from_sexp(sexp)
-        fill = SymFill.from_sexp(sexp)
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['text_box', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['text_box', fill_elem]) if fill_elem is not None else SymFill()
 
-        effects_elem = find_element(sexp, 'effects')
-        effects = Effects.from_sexp(sexp) if effects_elem else None
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['text_box', effects_elem]) if effects_elem is not None else None
 
-        uuid = unquote_string(get_value(sexp, 'uuid', ''))
-        locked = parse_maybe_absent_bool(sexp, 'locked') or False
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
 
         return cls(
             text=text,
@@ -98,13 +108,14 @@ class SchTextBox:
             effects=effects,
             uuid=uuid,
             locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
     def to_sexp(self) -> list:
         result: list = ['text_box', QuotedString(self.text)]
 
-        # saveTextBox writes exclude_from_sim unconditionally via FormatBool.
         result.append(['exclude_from_sim', 'yes' if self.exclude_from_sim else 'no'])
 
         result.append(['at', self.at_x, self.at_y, self.at_angle])
@@ -119,12 +130,13 @@ class SchTextBox:
         if self.effects:
             result.append(self.effects.to_sexp())
 
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
 
         if self.locked:
             result.append(['locked', 'yes'])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

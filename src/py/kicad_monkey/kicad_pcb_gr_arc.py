@@ -7,18 +7,16 @@ Represents an arc defined by start, mid, and end points with stroke width.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from .kicad_base import (
     EDGE_CUTS_LAYER,
     ToPolyMixin,
-    Stroke,
-    StrokeType,
     QuotedString,
-    find_element,
-    get_value,
     unquote_string,
 )
+from .kicad_primitives import Stroke
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
 from .kicad_pcb_polygon_ops import PolygonSet, arc_to_polygon, DEFAULT_ERROR_MM
 
 if TYPE_CHECKING:
@@ -42,24 +40,27 @@ class GrArc(ToPolyMixin):
     layer: str = EDGE_CUTS_LAYER
     stroke: Stroke = field(default_factory=Stroke)
     uuid: Optional[str] = None
+    locked: bool = field(default=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'GrArc':
         """Parse from s-expression."""
-        start = find_element(sexp, 'start')
-        mid = find_element(sexp, 'mid')
-        end = find_element(sexp, 'end')
+        from .kicad_graphic_source import _graphic_locked
 
-        # Parse stroke
-        stroke_elem = find_element(sexp, 'stroke')
-        if stroke_elem:
-            width = float(get_value(stroke_elem, 'width', 0.0))
-            type_str = get_value(stroke_elem, 'type', 'default')
-            stroke_type = StrokeType(type_str) if type_str else StrokeType.DEFAULT
-            stroke = Stroke(width=width, type=stroke_type)
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        start = reader.take_last('start')
+        mid = reader.take_last('mid')
+        end = reader.take_last('end')
+
+        stroke_elem = reader.take_last('stroke')
+        if stroke_elem is not None:
+            stroke = Stroke.from_sexp(['gr_arc', stroke_elem])
         else:
-            width = float(get_value(sexp, 'width', 0.0))
+            width = float(reader.take_value('width', 0.0))
             stroke = Stroke(width=width)
 
         return cls(
@@ -69,9 +70,11 @@ class GrArc(ToPolyMixin):
             mid_y=float(mid[2]) if mid else 0.0,
             end_x=float(end[1]) if end else 0.0,
             end_y=float(end[2]) if end else 0.0,
-            layer=unquote_string(get_value(sexp, 'layer', EDGE_CUTS_LAYER)),
+            layer=unquote_string(reader.take_value('layer', EDGE_CUTS_LAYER)),
             stroke=stroke,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=preserve_uuid(reader.take_value('uuid')),
+            locked=locked,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -81,11 +84,12 @@ class GrArc(ToPolyMixin):
                   ['start', self.start_x, self.start_y],
                   ['mid', self.mid_x, self.mid_y],
                   ['end', self.end_x, self.end_y],
-                  ['stroke',
-                   ['width', self.stroke.width],
-                   ['type', self.stroke.type.value]],
-                  ['layer', QuotedString(self.layer)]]
-        if self.uuid:
+                  self.stroke.to_sexp()]
+        if self.locked:
+            result.append(['locked', 'yes'])
+        result.append(['layer', QuotedString(self.layer)])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
         return result
 

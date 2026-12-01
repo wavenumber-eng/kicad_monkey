@@ -1,0 +1,23 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "assembly",
+  "case": "hlr",
+  "origin": "authored_synthetic_project",
+  "root_project": "hlr_test.kicad_pro",
+  "purpose": "One TPS7A2018PDBVR on a SOT23-5 footprint whose STEP model is embedded with a non-default offset and rotation: the Cruncher's design, PCB SVG assembly and HLR, Toon and Geometer workflows.",
+  "files": [
+    {
+      "path": "input/hlr_test.kicad_pcb",
+      "sha256": "f5a045cdf056cfc791a5b5cb288c9f1067cabd27e91dc930257518de33de1b58"
+    },
+    {
+      "path": "input/hlr_test.kicad_pro",
+      "sha256": "cb2ad8a5c734fc186b9e7641c82af4ead93a4010cc677dbf8e54276ceb2bd6ce"
+    },
+    {
+      "path": "input/hlr_test.kicad_sch",
+      "sha256": "97b35c47692f279826023393bcbbfc7023f03ed31413bb7b4a287aa842e19043"
+    }
+  ],
+  "references": {}
+}

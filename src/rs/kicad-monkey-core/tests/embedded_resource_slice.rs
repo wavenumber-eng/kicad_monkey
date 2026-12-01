@@ -2,9 +2,43 @@ use kicad_monkey_core::{
     EmbeddedDataPresence, EmbeddedFileOwner, PcbFamily, PcbLimits, PcbSelection, PcbView,
 };
 #[cfg(feature = "embedded-resource-zstd")]
-use kicad_monkey_core::{EmbeddedDecodeLimits, FootprintLimits, FootprintView};
+use kicad_monkey_core::{FootprintLimits, FootprintView};
 #[cfg(feature = "embedded-resource-zstd")]
 use sha2::{Digest, Sha256};
+
+#[cfg(feature = "embedded-resource-zstd")]
+#[test]
+fn shared_python_source_decoder_vectors_match_native_stream_and_checksum_policy() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/L1_parsing/vectors/embedded_resource_decode_vectors.a0.json"
+    ))
+    .unwrap();
+    for row in fixture["vectors"].as_array().unwrap() {
+        let name = row["case"].as_str().unwrap();
+        let data = row["encoded"]
+            .as_str()
+            .map(|encoded| format!("(data |{encoded}|)"))
+            .unwrap_or_default();
+        let source = format!(
+            r#"(footprint "A" (embedded_files (file (name "{name}.bin") (type other) {data} (checksum "{}"))))"#,
+            row["checksum"].as_str().unwrap()
+        );
+        let view = FootprintView::parse(&source, FootprintLimits::default()).unwrap();
+        let file = view.embedded_files().next().unwrap().unwrap();
+        let result = view.decode_embedded_file(&file);
+        if row["error"].is_string() {
+            let error = result.expect_err(name);
+            assert!(error.message.contains(name), "{name}: {error}");
+        } else {
+            let value = result.unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                value.as_deref().map(base64),
+                row["decoded_base64"].as_str().map(str::to_owned),
+                "{name}"
+            );
+        }
+    }
+}
 
 #[cfg(feature = "embedded-resource-zstd")]
 #[test]
@@ -49,14 +83,14 @@ fn board_and_embedded_footprint_resources_keep_owner_and_decode_lazily() {
     );
     assert_eq!(files[0].data_presence, EmbeddedDataPresence::Encoded);
     assert_eq!(
-        view.decode_embedded_file(&files[0], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&files[0])
             .expect("footprint payload")
             .expect("present payload"),
         footprint_payload
     );
     assert_eq!(files[1].data_presence, EmbeddedDataPresence::Absent);
     assert_eq!(
-        view.decode_embedded_file(&files[1], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&files[1])
             .expect("metadata-only declaration"),
         None
     );
@@ -66,13 +100,13 @@ fn board_and_embedded_footprint_resources_keep_owner_and_decode_lazily() {
         EmbeddedFileOwner::EmbeddedFootprint { footprint_index: 1 }
     );
     assert_eq!(
-        view.decode_embedded_file(&files[3], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&files[3])
             .expect("board payload")
             .expect("present payload"),
         board_payload
     );
     let error = view
-        .decode_embedded_file(&files[4], EmbeddedDecodeLimits::default())
+        .decode_embedded_file(&files[4])
         .expect_err("malformed nonempty payload");
     assert!(error.message.contains("broken.bin"));
     assert_eq!(error.token.as_deref(), Some("broken.bin"));
@@ -140,18 +174,17 @@ fn standalone_resources_distinguish_absent_empty_and_encoded_payloads() {
         None
     );
     assert_eq!(
-        view.decode_embedded_file(&files[0], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&files[0])
             .expect("decode")
             .expect("present"),
         payload
     );
     assert_eq!(
-        view.decode_embedded_file(&files[1], EmbeddedDecodeLimits::default())
-            .expect("empty payload"),
+        view.decode_embedded_file(&files[1]).expect("empty payload"),
         Some(Vec::new())
     );
     assert_eq!(
-        view.decode_embedded_file(&files[2], EmbeddedDecodeLimits::default())
+        view.decode_embedded_file(&files[2])
             .expect("absent payload"),
         None
     );
@@ -184,15 +217,9 @@ fn explicit_payload_access_enforces_the_caller_limit() {
     assert!(error.message.contains("bounded.bin"));
 
     let error = view
-        .decode_embedded_file(
-            &file,
-            EmbeddedDecodeLimits {
-                max_compressed_bytes: 0,
-                ..EmbeddedDecodeLimits::default()
-            },
-        )
-        .expect_err("compressed payload limit");
-    assert_eq!(error.kind, kicad_monkey_core::ErrorKind::ResourceLimit);
+        .decode_embedded_file(&file)
+        .expect_err("no compressed-byte ceiling; the checksum check applies");
+    assert_eq!(error.kind, kicad_monkey_core::ErrorKind::UnexpectedToken);
     assert!(error.message.contains("bounded.bin"));
 
     let mut forged = file.clone();
@@ -206,7 +233,7 @@ fn explicit_payload_access_enforces_the_caller_limit() {
 
 #[cfg(feature = "embedded-resource-zstd")]
 #[test]
-fn malformed_zstd_checksum_and_decoded_limits_are_resource_specific() {
+fn malformed_zstd_and_checksum_are_resource_specific_and_size_is_unbounded() {
     let payload = b"decoded-limit";
     let source = format!(
         r#"(kicad_pcb (embedded_files
@@ -227,23 +254,18 @@ fn malformed_zstd_checksum_and_decoded_limits_are_resource_specific() {
 
     for (index, expected_name) in [(0, "bad-zstd.bin"), (1, "bad-checksum.bin")] {
         let error = view
-            .decode_embedded_file(&files[index], EmbeddedDecodeLimits::default())
+            .decode_embedded_file(&files[index])
             .expect_err("malformed payload");
         assert!(error.message.contains(expected_name));
         assert_eq!(error.token.as_deref(), Some(expected_name));
     }
 
-    let error = view
-        .decode_embedded_file(
-            &files[2],
-            EmbeddedDecodeLimits {
-                max_decoded_bytes: payload.len() - 1,
-                ..EmbeddedDecodeLimits::default()
-            },
-        )
-        .expect_err("decoded limit");
-    assert_eq!(error.kind, kicad_monkey_core::ErrorKind::ResourceLimit);
-    assert!(error.message.contains("too-large.bin"));
+    assert_eq!(
+        view.decode_embedded_file(&files[2],)
+            .expect("decoding has no decoded-byte ceiling")
+            .as_deref(),
+        Some(&payload[..])
+    );
 }
 
 #[cfg(feature = "embedded-resource-zstd")]
@@ -261,7 +283,7 @@ fn nonempty_payload_requires_a_source_checksum() {
         .expect("file")
         .expect("metadata");
     let error = view
-        .decode_embedded_file(&file, EmbeddedDecodeLimits::default())
+        .decode_embedded_file(&file)
         .expect_err("nonempty payload without integrity evidence");
     assert_eq!(error.kind, kicad_monkey_core::ErrorKind::UnexpectedToken);
     assert_eq!(error.token.as_deref(), Some("missing-checksum.bin"));

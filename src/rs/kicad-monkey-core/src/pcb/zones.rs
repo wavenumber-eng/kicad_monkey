@@ -57,7 +57,11 @@ pub struct PcbZoneLayerProperty {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbZonePolygon {
+    /// The outline's vertices: each `xy` element, and an `arc` element's
+    /// start, mid and end points (a chord path through the arc).
     pub points: Vec<PcbPoint>,
+    /// The authored elements in order, arcs as stored.
+    pub polygon_points: Vec<PcbPolygonPoint>,
     pub source_range: Range<usize>,
 }
 
@@ -88,6 +92,17 @@ pub struct PcbZone {
     pub min_thickness: f64,
     pub filled_areas_thickness: bool,
     pub fill_enabled: bool,
+    pub fill_mode: Option<String>,
+    pub hatch_thickness: Option<f64>,
+    pub hatch_gap: Option<f64>,
+    pub hatch_orientation: Option<f64>,
+    /// KiCad's hatch-fill refinements, as stored (`hatch_smoothing_level`,
+    /// `hatch_smoothing_value`, `hatch_border_algorithm`,
+    /// `hatch_min_hole_area`); absent when the file omits them.
+    pub hatch_smoothing_level: Option<i64>,
+    pub hatch_smoothing_value: Option<f64>,
+    pub hatch_border_algorithm: Option<String>,
+    pub hatch_min_hole_area: Option<f64>,
     pub thermal_gap: f64,
     pub thermal_bridge_width: f64,
     pub island_removal_mode: Option<i64>,
@@ -104,12 +119,24 @@ pub struct PcbZone {
     pub source_range: Range<usize>,
 }
 
+/// One zone or rule area owned by an embedded board footprint. Its outline
+/// is in board coordinates, as KiCad stores it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbFootprintZone {
+    pub footprint_index: usize,
+    pub zone: PcbZone,
+}
+
 struct ZoneCollections {
     layer_properties: Vec<PcbZoneLayerProperty>,
     polygons: Vec<PcbZonePolygon>,
     filled_polygons: Vec<PcbZoneFilledPolygon>,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "PCB zone decoder validates outline, fill, keepout, and hatch fields in one bounded pass"
+)]
 pub(super) fn zone_from_span(
     source: &str,
     span: &FormSpan,
@@ -146,12 +173,54 @@ pub(super) fn zone_from_span(
         .map(|item| bounded_scalar_values(source, item, 2))
         .transpose()?
         .unwrap_or_default();
-    let connect_pads = child(&children, "connect_pads");
-    let connect_pads_mode = connect_pads
-        .map(|item| first_string(source, item))
-        .transpose()?
-        .flatten();
-    let connect_pads_clearance = nested_f64(source, connect_pads, "clearance", 0.5, limits)?;
+    let mut connect_pads_mode = None;
+    let mut connect_pads_clearance = 0.5;
+    for declaration in children
+        .iter()
+        .filter(|field| field.head.as_deref() == Some("connect_pads"))
+    {
+        for value in bounded_scalar_values(source, declaration, limits.max_object_children)? {
+            if value.kind != TokenKind::Atom
+                || !matches!(value.lexeme, "yes" | "no" | "thru_hole_only")
+            {
+                return Err(source_error(
+                    "Expected known connect_pads mode atom",
+                    declaration.start,
+                ));
+            }
+            connect_pads_mode = Some(value.lexeme.to_owned());
+        }
+        for field in direct_children(source, declaration, limits.max_object_children, limits)? {
+            let values = bounded_scalar_values(source, &field, limits.max_object_children)?;
+            let head = Lexer::new(field.text(source)?).nth(1).transpose()?;
+            if field.head.as_deref() != Some("clearance")
+                || !head.is_some_and(|token| token.kind == TokenKind::Atom)
+                || !direct_children(source, &field, limits.max_object_children, limits)?.is_empty()
+            {
+                return Err(source_error(
+                    "Expected connect_pads clearance child",
+                    field.start,
+                ));
+            }
+            let [value] = values.as_slice() else {
+                return Err(source_error(
+                    "Expected one connect_pads clearance number",
+                    field.start,
+                ));
+            };
+            if !matches!(value.kind, TokenKind::Integer | TokenKind::Float) {
+                return Err(source_error(
+                    "Expected connect_pads clearance number",
+                    field.start,
+                ));
+            }
+            connect_pads_clearance = required_f64(
+                Some(value),
+                "Expected finite connect_pads clearance",
+                &field,
+            )?;
+        }
+    }
     let fill = child(&children, "fill");
     let fill_enabled = fill
         .map(|item| bounded_scalar_values(source, item, 1))
@@ -187,6 +256,18 @@ pub(super) fn zone_from_span(
         filled_areas_thickness: optional_child_string(source, &children, "filled_areas_thickness")?
             .is_some_and(|value| value == "yes"),
         fill_enabled,
+        fill_mode: optional_child_string(source, &fill_children, "mode")?,
+        hatch_thickness: optional_child_f64(source, &fill_children, "hatch_thickness")?,
+        hatch_gap: optional_child_f64(source, &fill_children, "hatch_gap")?,
+        hatch_orientation: optional_child_f64(source, &fill_children, "hatch_orientation")?,
+        hatch_smoothing_level: optional_child_i64(source, &fill_children, "hatch_smoothing_level")?,
+        hatch_smoothing_value: optional_child_f64(source, &fill_children, "hatch_smoothing_value")?,
+        hatch_border_algorithm: optional_child_string(
+            source,
+            &fill_children,
+            "hatch_border_algorithm",
+        )?,
+        hatch_min_hole_area: optional_child_f64(source, &fill_children, "hatch_min_hole_area")?,
         thermal_gap: optional_child_f64(source, &fill_children, "thermal_gap")?.unwrap_or(0.5),
         thermal_bridge_width: optional_child_f64(source, &fill_children, "thermal_bridge_width")?
             .unwrap_or(0.5),
@@ -209,10 +290,22 @@ fn unmodeled_fill_settings(source: &str, children: &[FormSpan]) -> Result<Vec<St
             continue;
         };
         match head {
-            "thermal_gap" | "thermal_bridge_width" | "island_removal_mode" | "island_area_min" => {}
+            "thermal_gap"
+            | "thermal_bridge_width"
+            | "island_removal_mode"
+            | "island_area_min"
+            | "hatch_thickness"
+            | "hatch_gap"
+            | "hatch_orientation"
+            | "hatch_smoothing_level"
+            | "hatch_smoothing_value"
+            | "hatch_border_algorithm"
+            | "hatch_min_hole_area" => {}
             "mode" => {
+                // KiCad writes `hatch` (or nothing, polygons) and still reads
+                // the deprecated `segment` as polygons.
                 let mode = first_string(source, child)?.unwrap_or_default();
-                if mode != "polygon" {
+                if !matches!(mode.as_str(), "polygon" | "hatch" | "segment") {
                     result.push(format!("mode={mode}"));
                 }
             }
@@ -246,8 +339,11 @@ fn zone_collections(
             }
             Some("polygon") => {
                 ensure_polygon_capacity(&result, limits)?;
+                let (points, polygon_points) =
+                    polygon_points(source, item, limits, &mut point_count)?;
                 result.polygons.push(PcbZonePolygon {
-                    points: polygon_points(source, item, limits, &mut point_count)?,
+                    points,
+                    polygon_points,
                     source_range: item.range.clone(),
                 });
             }
@@ -258,13 +354,14 @@ fn zone_collections(
                 result.filled_polygons.push(PcbZoneFilledPolygon {
                     layer: optional_child_string(source, &item_children, "layer")?
                         .unwrap_or_default(),
-                    island: child(&item_children, "island").is_some(),
+                    island: filled_island(source, &item_children, limits)?,
                     points: polygon_points_from_children(
                         source,
                         &item_children,
                         limits,
                         &mut point_count,
-                    )?,
+                    )?
+                    .0,
                     source_range: item.range.clone(),
                 });
             }
@@ -292,18 +389,41 @@ fn ensure_polygon_capacity(result: &ZoneCollections, limits: PcbLimits) -> Resul
     }
 }
 
-fn nested_f64(
-    source: &str,
-    parent: Option<&FormSpan>,
-    head: &str,
-    default: f64,
-    limits: PcbLimits,
-) -> Result<f64, Error> {
-    let Some(parent) = parent else {
-        return Ok(default);
+fn filled_island(source: &str, children: &[FormSpan], limits: PcbLimits) -> Result<bool, Error> {
+    let rows = children
+        .iter()
+        .filter(|row| row.head.as_deref() == Some("island"))
+        .collect::<Vec<_>>();
+    let Some(row) = rows.first() else {
+        return Ok(false);
     };
-    let children = direct_children(source, parent, limits.max_object_children, limits)?;
-    Ok(optional_child_f64(source, &children, head)?.unwrap_or(default))
+    if rows.len() != 1
+        || !direct_children(source, row, limits.max_object_children, limits)?.is_empty()
+    {
+        return Err(source_error(
+            "Repeated or nested island forms are unqualified",
+            row.start,
+        ));
+    }
+    let head = Lexer::new(row.text(source)?).nth(1).transpose()?;
+    if !head.is_some_and(|token| token.kind == TokenKind::Atom) {
+        return Err(source_error("Expected island atom", row.start));
+    }
+    match bounded_scalar_values(source, row, limits.max_object_children)?.as_slice() {
+        [] => Ok(true),
+        [value] if value.kind == TokenKind::Atom => match value.lexeme {
+            "yes" | "true" => Ok(true),
+            "no" | "false" => Ok(false),
+            _ => Err(source_error(
+                "Expected island yes/no/true/false atom",
+                row.start,
+            )),
+        },
+        _ => Err(source_error(
+            "Expected one island boolean atom or bare form",
+            row.start,
+        )),
+    }
 }
 
 fn keepout_from_children(
@@ -311,28 +431,74 @@ fn keepout_from_children(
     children: &[FormSpan],
     limits: PcbLimits,
 ) -> Result<Option<PcbZoneKeepout>, Error> {
-    let Some(keepout) = child(children, "keepout") else {
+    let declarations = children
+        .iter()
+        .filter(|field| field.head.as_deref() == Some("keepout"))
+        .collect::<Vec<_>>();
+    if declarations.is_empty() {
         return Ok(None);
+    }
+    let mut result = PcbZoneKeepout {
+        tracks: "not_allowed".into(),
+        vias: "not_allowed".into(),
+        pads: "allowed".into(),
+        copperpour: "not_allowed".into(),
+        footprints: "allowed".into(),
+        has_tracks: false,
+        has_vias: false,
+        has_pads: false,
+        has_copperpour: false,
+        has_footprints: false,
     };
-    let values = direct_children(source, keepout, limits.max_object_children, limits)?;
-    let setting = |head, default: &str| {
-        optional_child_string(source, &values, head)
-            .map(|value| value.unwrap_or_else(|| default.to_owned()))
-    };
-    // KiCad 10.0.6 parseZONE's T_keepout branch initializes pads/footprints
-    // to allowed for older source files where those two tokens are absent.
-    Ok(Some(PcbZoneKeepout {
-        tracks: setting("tracks", "not_allowed")?,
-        vias: setting("vias", "not_allowed")?,
-        pads: setting("pads", "allowed")?,
-        copperpour: setting("copperpour", "not_allowed")?,
-        footprints: setting("footprints", "allowed")?,
-        has_tracks: child(&values, "tracks").is_some(),
-        has_vias: child(&values, "vias").is_some(),
-        has_pads: child(&values, "pads").is_some(),
-        has_copperpour: child(&values, "copperpour").is_some(),
-        has_footprints: child(&values, "footprints").is_some(),
-    }))
+    // Pinned parseZONE updates every restriction in authored order and resets
+    // the two newer omitted defaults at each keepout stanza.
+    for declaration in declarations {
+        if !scalar_values(source, declaration)?.is_empty() {
+            return Err(source_error(
+                "Expected keepout restriction child",
+                declaration.start,
+            ));
+        }
+        result.pads = "allowed".into();
+        result.footprints = "allowed".into();
+        result.has_pads = false;
+        result.has_footprints = false;
+        for field in direct_children(source, declaration, limits.max_object_children, limits)? {
+            let atoms = bounded_scalar_values(source, &field, limits.max_object_children)?;
+            let head = Lexer::new(field.text(source)?).nth(1).transpose()?;
+            if !head.is_some_and(|token| token.kind == TokenKind::Atom)
+                || !direct_children(source, &field, limits.max_object_children, limits)?.is_empty()
+            {
+                return Err(source_error(
+                    "Expected keepout restriction atom",
+                    field.start,
+                ));
+            }
+            let [value] = atoms.as_slice() else {
+                return Err(source_error(
+                    "Expected one keepout allowed/not_allowed atom",
+                    field.start,
+                ));
+            };
+            if value.kind != TokenKind::Atom || !matches!(value.lexeme, "allowed" | "not_allowed") {
+                return Err(source_error(
+                    "Expected keepout allowed/not_allowed atom",
+                    field.start,
+                ));
+            }
+            let (target, present) = match field.head.as_deref() {
+                Some("tracks") => (&mut result.tracks, &mut result.has_tracks),
+                Some("vias") => (&mut result.vias, &mut result.has_vias),
+                Some("pads") => (&mut result.pads, &mut result.has_pads),
+                Some("copperpour") => (&mut result.copperpour, &mut result.has_copperpour),
+                Some("footprints") => (&mut result.footprints, &mut result.has_footprints),
+                _ => return Err(source_error("Unknown keepout restriction", field.start)),
+            };
+            *target = value.lexeme.to_owned();
+            *present = true;
+        }
+    }
+    Ok(Some(result))
 }
 
 fn placement_from_children(
@@ -352,44 +518,53 @@ fn placement_from_children(
             placement.start,
         ));
     }
+    if !scalar_values(source, placement)?.is_empty() {
+        return Err(source_error("Expected placement child", placement.start));
+    }
     let values = direct_children(source, placement, limits.max_object_children, limits)?;
-    let (source_type, source_value) = if let Some(value) = child(&values, "sheetname") {
-        (
-            PcbZonePlacementSource::SheetName,
-            first_string(source, value)?.unwrap_or_default(),
-        )
-    } else if let Some(value) = child(&values, "component_class") {
-        (
-            PcbZonePlacementSource::ComponentClass,
-            first_string(source, value)?.unwrap_or_default(),
-        )
-    } else if let Some(value) = child(&values, "group") {
-        (
-            PcbZonePlacementSource::Group,
-            first_string(source, value)?.unwrap_or_default(),
-        )
-    } else {
-        (PcbZonePlacementSource::SheetName, String::new())
-    };
+    let mut source_type = PcbZonePlacementSource::SheetName;
+    let mut source_value = String::new();
     let mut has_enabled = false;
     let mut enabled_value = false;
-    for field in values
-        .iter()
-        .filter(|field| field.head.as_deref() == Some("enabled"))
-    {
-        has_enabled = true;
-        // KiCad applies repeated enabled declarations in source order. Do not
-        // mistake a later active value for an earlier explicitly disabled one.
-        enabled_value = match first_string(source, field)?.as_deref() {
-            Some("yes") => true,
-            Some("no") => false,
-            _ => {
-                return Err(source_error(
-                    "Expected placement enabled yes or no",
-                    field.start,
-                ));
-            }
+    for field in values {
+        let atoms = bounded_scalar_values(source, &field, limits.max_object_children)?;
+        let head = Lexer::new(field.text(source)?).nth(1).transpose()?;
+        if !head.is_some_and(|token| token.kind == TokenKind::Atom)
+            || !direct_children(source, &field, limits.max_object_children, limits)?.is_empty()
+        {
+            return Err(source_error("Expected placement scalar child", field.start));
+        }
+        let [value] = atoms.as_slice() else {
+            return Err(source_error("Expected one placement value", field.start));
         };
+        match field.head.as_deref() {
+            Some("enabled") => {
+                if value.kind != TokenKind::Atom {
+                    return Err(source_error("Expected enabled yes/no atom", field.start));
+                }
+                enabled_value = match value.lexeme {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err(source_error("Expected enabled yes/no atom", field.start)),
+                };
+                has_enabled = true;
+            }
+            Some("sheetname" | "component_class" | "group") => {
+                if !matches!(value.kind, TokenKind::QuotedString | TokenKind::Atom) {
+                    return Err(source_error(
+                        "Expected placement selector string",
+                        field.start,
+                    ));
+                }
+                source_type = match field.head.as_deref() {
+                    Some("sheetname") => PcbZonePlacementSource::SheetName,
+                    Some("component_class") => PcbZonePlacementSource::ComponentClass,
+                    _ => PcbZonePlacementSource::Group,
+                };
+                source_value = token_string(value);
+            }
+            _ => return Err(source_error("Unknown placement child", field.start)),
+        }
     }
     Ok(Some(PcbZonePlacement {
         enabled: enabled_value,
@@ -431,19 +606,21 @@ fn polygon_points(
     polygon: &FormSpan,
     limits: PcbLimits,
     total: &mut usize,
-) -> Result<Vec<PcbPoint>, Error> {
+) -> Result<(Vec<PcbPoint>, Vec<PcbPolygonPoint>), Error> {
     let children = direct_children(source, polygon, limits.max_object_children, limits)?;
     polygon_points_from_children(source, &children, limits, total)
 }
 
+/// A contour's vertices (an arc as its start, mid and end) and its authored
+/// elements, arcs as stored.
 fn polygon_points_from_children(
     source: &str,
     children: &[FormSpan],
     limits: PcbLimits,
     total: &mut usize,
-) -> Result<Vec<PcbPoint>, Error> {
+) -> Result<(Vec<PcbPoint>, Vec<PcbPolygonPoint>), Error> {
     let Some(points) = child(children, "pts") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let remaining = limits.max_zone_points.saturating_sub(*total);
     let point_spans = direct_children(source, points, remaining, limits).map_err(|error| {
@@ -459,19 +636,42 @@ fn polygon_points_from_children(
         }
     })?;
     let mut decoded = Vec::with_capacity(point_spans.len());
+    let mut elements = Vec::with_capacity(point_spans.len());
     for point in point_spans {
-        if point.head.as_deref() != Some("xy") {
-            return Err(source_error(
-                "Zone outline and filled-polygon readers currently require XY elements; arc or unknown elements are not omitted",
-                point.start,
-            ));
+        match point.head.as_deref() {
+            Some("xy") => {
+                let values = bounded_scalar_values(source, &point, 2)?;
+                let xy = PcbPoint {
+                    x: required_f64(values.first(), "Expected zone point x", &point)?,
+                    y: required_f64(values.get(1), "Expected zone point y", &point)?,
+                };
+                decoded.push(xy);
+                elements.push(PcbPolygonPoint::Xy(xy));
+            }
+            Some("arc") => {
+                let fields = direct_children(source, &point, limits.max_object_children, limits)?;
+                let start = required_point(source, &fields, "start", &point)?;
+                let mid = required_point(source, &fields, "mid", &point)?;
+                let end = required_point(source, &fields, "end", &point)?;
+                decoded.extend([start, mid, end]);
+                elements.push(PcbPolygonPoint::Arc { start, mid, end });
+            }
+            _ => {
+                return Err(source_error(
+                    "Expected zone polygon xy or arc element",
+                    point.start,
+                ));
+            }
         }
-        let values = bounded_scalar_values(source, &point, 2)?;
-        decoded.push(PcbPoint {
-            x: required_f64(values.first(), "Expected zone point x", &point)?,
-            y: required_f64(values.get(1), "Expected zone point y", &point)?,
-        });
     }
     *total += decoded.len();
-    Ok(decoded)
+    if *total > limits.max_zone_points {
+        return Err(Error::at(
+            ErrorPhase::Tree,
+            ErrorKind::ResourceLimit,
+            "PCB zone points exceed max_zone_points",
+            points.start,
+        ));
+    }
+    Ok((decoded, elements))
 }

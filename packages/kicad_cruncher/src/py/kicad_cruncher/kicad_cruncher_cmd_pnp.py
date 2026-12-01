@@ -4,9 +4,11 @@ import argparse
 import csv
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.bom_pnp_cli_common import (
     configured_output_root,
     load_optional_bom_pnp_config,
@@ -350,30 +352,23 @@ def cmd_pnp(args: argparse.Namespace) -> int:
     Returns:
         Exit code (0 for success, 1 for error).
     """
+    ui = CruncherUI.from_args(args)
+    started = time.perf_counter()
+
     if write_config_template_if_requested(
         getattr(args, "write_config", None),
         getattr(args, "file", None),
         log,
     ):
+        ui.step_ok("Wrote BOM/PnP config template", target=str(getattr(args, "write_config", "")))
         return 0
 
-    input_file = _resolve_pnp_input_file(getattr(args, "file", None))
+    raw_file = getattr(args, "file", None)
+    input_file = _resolve_pnp_input_file(raw_file)
     if input_file is None:
         return 1
-    design = KiCadManufacturingDesign.from_file(input_file)
-
-    available_variants = design.get_variants()
-    _log_available_variants(available_variants)
 
     config, config_mode = _load_pnp_command_config(args)
-    variants_to_process = select_variant_names(
-        available_variants,
-        config,
-        cli_variant=getattr(args, "variant", None),
-        cli_all_variants=getattr(args, "all_variants", False),
-    )
-    warn_for_unknown_variants(log, variants_to_process, available_variants)
-
     units = _pnp_units(args, config)
     position_mode = _pnp_position_mode(args, config)
     exclude_no_bom = _pnp_exclude_no_bom(args, config)
@@ -386,12 +381,46 @@ def cmd_pnp(args: argparse.Namespace) -> int:
     )
     if option_error:
         log.error(option_error)
+        ui.step_err("Option error:", option_error)
         return 1
     output_dir = (
         configured_output_root(args.output)
         if config_mode
         else resolve_output_dir(args.output, "pnp")
     )
+
+    header_rows: list[tuple[str, str]] = []
+    if raw_file:
+        header_rows.append(("Input", str(input_file)))
+    header_rows.append(("Output", str(output_dir)))
+    ui.header(
+        "Pick & Place",
+        input_file.name,
+        rows=header_rows,
+        auto_detected=input_file.name if not raw_file else None,
+    )
+
+    t_load = time.perf_counter()
+    with ui.spinner(f"Loading {input_file.name}..."):
+        design = KiCadManufacturingDesign.from_file(input_file)
+
+    available_variants = design.get_variants()
+    _log_available_variants(available_variants)
+    variant_detail = (
+        f"{len(available_variants)} variant(s): {', '.join(available_variants)}"
+        if available_variants
+        else "no variants defined"
+    )
+    ui.step_ok("Loaded project", variant_detail, elapsed_s=time.perf_counter() - t_load)
+
+    variants_to_process = select_variant_names(
+        available_variants,
+        config,
+        cli_variant=getattr(args, "variant", None),
+        cli_all_variants=getattr(args, "all_variants", False),
+    )
+    warn_for_unknown_variants(log, variants_to_process, available_variants)
+
     project_parameters = project_parameters_from_design(design)
 
     files_written = 0
@@ -408,12 +437,23 @@ def cmd_pnp(args: argparse.Namespace) -> int:
             position_mode=position_mode,
             exclude_no_bom=exclude_no_bom,
             project_parameters=project_parameters,
+            ui=ui,
         )
         if variant_files is None:
             return 1
         files_written += variant_files
 
     log.info(f"Generated {files_written} PnP file(s) in {output_dir}")
+    ui.summary_banner(
+        "Pick & Place",
+        "complete",
+        elapsed_s=time.perf_counter() - started,
+        ok=True,
+        kv_rows=(
+            ("Output", str(output_dir)),
+            ("Files", f"{files_written} PnP file(s) written"),
+        ),
+    )
     return 0
 
 
@@ -477,8 +517,13 @@ def _write_pnp_variant(
     position_mode: str,
     exclude_no_bom: bool,
     project_parameters: Mapping[str, TemplateValue],
+    ui: CruncherUI | None = None,
 ) -> int | None:
     """Write configured or legacy PnP artifacts for one variant."""
+    t_var = time.perf_counter()
+    variant_label = variant or "base"
+    if ui is not None:
+        ui.section("Variant", variant_label)
     try:
         pnp = design.to_pnp(
             variant=variant,
@@ -488,6 +533,8 @@ def _write_pnp_variant(
         )
     except ValueError as e:
         log.error("PnP generation failed: %s", e)
+        if ui is not None:
+            ui.step_err("PnP generation failed:", str(e))
         return None
 
     if config_mode:
@@ -503,6 +550,7 @@ def _write_pnp_variant(
         )
         output_names = ", ".join(path.name for path in written)
         files_written = len(written)
+        written_paths = list(written)
     else:
         output_file = _write_legacy_pnp_output(
             output_dir,
@@ -515,8 +563,18 @@ def _write_pnp_variant(
         )
         output_names = output_file.name
         files_written = 1
+        written_paths = [output_file]
 
-    log.info("PnP (%s): %s placements -> %s", variant or "base", len(pnp), output_names)
+    log.info("PnP (%s): %s placements -> %s", variant_label, len(pnp), output_names)
+    if ui is not None:
+        elapsed = time.perf_counter() - t_var
+        for idx, path in enumerate(written_paths):
+            ui.step_ok(
+                "PnP",
+                f"{len(pnp)} placement(s)" if idx == 0 else "",
+                target=path.name,
+                elapsed_s=elapsed if idx == 0 else None,
+            )
     return files_written
 
 
@@ -637,6 +695,12 @@ def register_parser(
         "--exclude-no-bom",
         action="store_true",
         help="exclude placement-eligible parts that are not BOM-eligible",
+    )
+    pnp_parser.add_argument(
+        "--no-color",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="disable ANSI colors and animated spinners",
     )
     pnp_parser.set_defaults(handler=cmd_pnp)
     return pnp_parser

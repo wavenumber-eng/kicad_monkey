@@ -6,6 +6,47 @@ use crate::{KiCadColor, KiCadFont};
 const MAX_PROPERTY_HEADER_SCALARS: usize = 256;
 const MAX_EFFECTS_FLAGS: usize = 64;
 
+/// Source text-position grammar, including the legacy inline rotation flag.
+/// Existing raw records retain their flag fields; effective readers use the
+/// separately returned authored flag without modifying those records.
+pub(super) fn footprint_text_position(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<([f64; 3], bool), Error> {
+    let Some(at) = child(children, "at") else {
+        return Ok(([0.; 3], false));
+    };
+    if !direct_children(source, at, limits.max_object_children, limits)?.is_empty() {
+        return Err(source_error(
+            "primary placement has an invalid trailing token",
+            at.start,
+        ));
+    }
+    let values = bounded_scalar_values(source, at, limits.max_object_children)?;
+    let mut result = [0.; 3];
+    result[0] = required_f64(values.first(), "Expected footprint text X coordinate", at)?;
+    result[1] = required_f64(values.get(1), "Expected footprint text Y coordinate", at)?;
+    let mut tail = 2;
+    if values
+        .get(tail)
+        .is_some_and(|token| token_string(token) != "unlocked")
+    {
+        result[2] = required_f64(values.get(tail), "Expected footprint text angle", at)?;
+        tail += 1;
+    }
+    let unlocked = values
+        .get(tail)
+        .is_some_and(|token| token.kind == TokenKind::Atom && token.lexeme == "unlocked");
+    if values.len() != tail + usize::from(unlocked) {
+        return Err(source_error(
+            "primary placement has an invalid trailing token",
+            at.start,
+        ));
+    }
+    Ok((result, unlocked))
+}
+
 /// One source-authored property owned by an embedded board footprint.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbFootprintProperty {
@@ -128,13 +169,7 @@ pub(super) fn footprint_text_from_span(
         MAX_PROPERTY_HEADER_SCALARS.min(limits.max_object_children),
     )?;
     let children = direct_children(source, &indexed.span, limits.max_object_children, limits)?;
-    let at = optional_vector(
-        source,
-        &children,
-        "at",
-        [0.0, 0.0, 0.0],
-        limits.max_object_children,
-    )?;
+    let at = footprint_text_position(source, &children, limits)?.0;
     let effects = text_effects_from_children(source, &children, limits)?.unwrap_or_default();
     let (layer, knockout) = text_layer(source, &children, limits.max_object_children)?;
     Ok(PcbFootprintText {
@@ -211,7 +246,7 @@ pub(super) fn footprint_text_box_from_span(
     })
 }
 
-fn text_effects_from_children(
+pub(super) fn text_effects_from_children(
     source: &str,
     children: &[FormSpan],
     limits: PcbLimits,
@@ -291,7 +326,7 @@ fn optional_color(
     }))
 }
 
-fn text_layer(
+pub(super) fn text_layer(
     source: &str,
     children: &[FormSpan],
     maximum: usize,
@@ -397,13 +432,7 @@ pub(super) fn footprint_property_from_span(
         MAX_PROPERTY_HEADER_SCALARS.min(limits.max_object_children),
     )?;
     let children = direct_children(source, &indexed.span, limits.max_object_children, limits)?;
-    let at = optional_vector(
-        source,
-        &children,
-        "at",
-        [0.0, 0.0, 0.0],
-        limits.max_object_children,
-    )?;
+    let at = footprint_text_position(source, &children, limits)?.0;
     let graphical = child(&children, "at").is_some() && child(&children, "layer").is_some();
     let (layer, knockout) = text_layer(source, &children, limits.max_object_children)?;
     let effects = text_effects_from_children(source, &children, limits)?.unwrap_or_default();

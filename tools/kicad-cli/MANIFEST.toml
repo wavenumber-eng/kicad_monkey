@@ -5,70 +5,50 @@
 # authoritative pointer: tests/kicad_cli_resolver.py prefers builds in
 # the order they are listed here over any other staged build found by
 # mtime. The cache can contain stale experimental builds that must not
-# be picked up just because their mtime is newer.
+# be picked up just because their mtime is newer; the kicad-win-builder
+# stagings 99c64afbf83f and 00911f90fd99 are such builds and must not be
+# used as oracles.
 #
 # To add a new staged version, build kicad-cli from a clean checkout,
 # copy the resulting release tree to
 #   <cache-root>/<short-hash>/{bin,share,lib,etc}
-# and append a [[versions]] block here.
+# and add a [[versions]] block here.
 
 cache_layout = "<short-hash>/{bin,share,lib,etc}"
 license = "GPL-2.0-or-later"
 
 [[versions]]
-short_hash     = "f11d3da6771a"
-kicad_commit   = "f11d3da6771a56ac3df742bbfc069d20e2c24cde"
-kicad_version  = "10.99.0"
+short_hash     = "kicad-cli-10.0.8-recorder-7b8f21f121b4"
+kicad_commit   = "7b8f21f121b4c6dfe466f205b08c8875de9bf692"
+kicad_version  = "10.0.8"
 build_type     = "RelWithDebInfo"
 platform       = "win32-x64"
-staged_on      = "2026-05-12"
-sch_format_max = 20260410
+staged_on      = "2026-11-18"
+sch_format_max = 20260306
+pcb_format_max = 20260206
 recorder       = true
 notes = """
-Active schematic SVG/IR oracle build (RECORDER_PLOTTER patches +
-eeschema KICAD_RECORDER_OUTPUT hook). Schematic-only staging: no
-_pcbnew.dll, so the resolver's pcb_svg capability probe skips it.
-"""
+Active schematic SVG, PCB SVG and plotter recorder oracle build: KiCad
+10.0.8 (tag commit e432beac26) plus the Wavenumber recorder patches on
+branch wn/ir-recorder-10.0.8, tag ir-recorder-10.0.8-2026.11.18, in the
+Wavenumber KiCad fork. c21d6fc6,
+f28742a2 and 3bc2c479 are backports of the ir_recorder patches
+b99e88d6d1, d39cce95f5 and b70f2b514a from the Wavenumber KiCad fork
+(RECORDER_PLOTTER, the KICAD_RECORDER_OUTPUT hook and high-level
+schematic text ops). 20dca5f1
+adds the RECORDING_PLOTTER<BASE> proxy, e2438ada makes five
+GERBER_PLOTTER entry points virtual, c27a9866 and 84706d7a create the
+pcbnew and eeschema plotters through it, 2e98954a removes the old
+RECORDER_PLOTTER, and 7b8f21f1 holds local build presets only.
 
-[[versions]]
-short_hash     = "76f8839fd232"
-kicad_commit   = "76f8839fd232594f81180f644e3370c390025144"
-kicad_version  = "10.99.0"
-build_type     = "RelWithDebInfo"
-platform       = "win32-x64"
-staged_on      = "2026-05-09"
-sch_format_max = 20260410
-notes = """
-Active PCB SVG oracle build. Self-contained release tree (bin + share)
-built from canonical KiCad source. Includes upstream commit 934a5bac34
-(FROM_CHARS_FLAGS): scientific notation in .kicad_pcb round-trips
-correctly, unlike the kicad-win-builder stagings (99c64afbf83f /
-00911f90fd99), which are stale and must not be used as oracles. The
-win-builder builds also compute SVG page origin with half-stroke
-inflation, producing a constant 0.025 mm draw-item shift vs the
-reference output used by L3_016.
-"""
+With KICAD_RECORDER_OUTPUT=<prefix> set, every plotter output (schematic
+SVG/PDF/PS/DXF, symbol and footprint SVG, PCB Gerber/DXF/PDF/SVG/PS,
+drill maps, drill and placement Gerber) still writes its real file and
+also writes <prefix>.<output-file-name>.json (kicad.plotter_recorder.v1).
+With it unset, outputs equal stock 10.0.8.
 
-[[versions]]
-short_hash     = "b70f2b514aa2-irbbox"
-kicad_commit   = "b70f2b514aa2c83c0726590a8df5c080fbc614c0"
-kicad_version  = "10.99.0"
-build_type     = "RelWithDebInfo"
-platform       = "win32-x64"
-staged_on      = "2026-06-19"
-sch_format_max = 20260410
-pcb_format_max = 20260410
-recorder       = true
-bbox_oracle    = true
-source_dirty   = true
-r2_bucket      = "wn-build-deps"
-r2_prefix      = "deps/v1/kicad-monkey/kicad-cli/10.99.0-b70f2b514aa2-irbbox/native/windows-x64/kicad-cli-10.99.0-b70f2b514aa2-irbbox-native-windows-x64-relwithdebinfo-recipe-64a838113c327636/"
-r2_archive     = "kicad-cli-bundle.zip"
-r2_sha256      = "4e469a92deeb140e3b172689b868d1fa0b29498e627d3d1489e443f510e9c95a"
-notes = """
-Bbox oracle build from the local ir_recorder branch at upstream commit
-b70f2b514aa2 with Wavenumber local patches. Provides
-`kicad-cli pcb export bbox` emitting `kicad.pcb_bbox.v1`. Appended after
-the active PCB SVG oracle so existing pcb_svg resolver behavior continues
-to prefer 76f8839fd232.
+Includes upstream commit 934a5bac34 (FROM_CHARS_FLAGS, in 10.0.0-rc2
+and later), so scientific notation in .kicad_pcb reads correctly. There
+is no `pcb export bbox`: L3_017 reads KiCad bounding boxes through stock
+KiCad 10's bundled Python. Not in R2.
 """

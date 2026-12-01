@@ -1,0 +1,426 @@
+// kicad-cruncher pcb-svg configuration.
+//
+// This file is JSONC. Comments and trailing commas are accepted.
+// Configured views render physical and virtual layers in the listed draw order.
+// The generated default writes only configured views.
+// The generated default emits top_assy_view, bottom_assy_view,
+// top_diode_view, and bottom_diode_view.
+// Default assembly views include cutouts, drills, slots, board silkscreen,
+// Geometer outline HLR, translucent 3D illustrations, bold monospace assembly
+// designators, and pin-1 markers.
+// Physical layer tokens include F.Cu, B.Cu, F.SilkS, B.SilkS, F.Fab, B.Fab,
+// F.Paste, B.Paste, F.Mask, B.Mask, Edge.Cuts, TOP, and BOTTOM.
+// Virtual layer tokens include BOARD_OUTLINE, BOARD_CUTOUTS, DRILLS, SLOTS,
+// PIN1_TOP, PIN1_BOTTOM, DIODES_TOP, DIODES_BOTTOM, ILLUSTRATION_TOP,
+// ILLUSTRATION_BOTTOM, assembly HLR/detail/bounds tokens, and designators.
+// Component overrides live under components.<designator>.
+// Exact component settings merge over global and per-view styles.
+{
+  /* Required config contract id. */
+  "schema": "kicad_cruncher.pcb_svg.config.a0",
+  /* Global rendering options and default style table. */
+  "global": {
+    /* SVG canvas bounds and margin policy. */
+    "canvas": {
+      /* Canvas bounds mode Options: board_outline, all_geometry. */
+      "bounds": "board_outline",
+      /* Extra margin around the selected canvas bounds. */
+      "margin_mm": 1.0
+    },
+    /* Emit data-* metadata in generated SVG elements. */
+    "include_metadata": true,
+    /* Write physical layer SVGs even when no geometry is present. */
+    "show_empty_layers": false,
+    /* Clip rendered copper/layers to the board outline when possible. */
+    "clip_to_outline": true,
+    /* Clip drill and slot holes out of rendered copper layers. */
+    "clip_holes_from_copper": true,
+    /* Mirror bottom-side composed views into a board-front reading orientation. */
+    "mirror_bottom_view": true,
+    /* SVG user-unit scale factor per mm. */
+    "svg_scale": 10.0,
+    /* Optional SVG width/height unit suffix; empty string keeps raw user units. */
+    "svg_size_unit": "",
+    /* Remove prior generated outputs before writing the new render set. */
+    "clean_output": false,
+    /* Global style table. */
+    /* Per-view styles and component overrides merge over these defaults. */
+    "styles": {
+      "board_substrate": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#B6A26B",
+        /* Opacity from 0 to 1. */
+        "opacity": 1.0
+      },
+      /* Board perimeter style derived from Edge.Cuts geometry. */
+      "board_outline": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#000000",
+        /* Stroke width in mm. */
+        "line_width_mm": 0.1,
+        /* Maximum sampled chord length for board-outline arcs. */
+        /* Smaller values are smoother and larger. */
+        "max_arc_segment_mm": 1.0,
+        /* Maximum sampled segment length for board-outline curves. */
+        "max_curve_segment_mm": 0.5,
+        /* Maximum sampled chord length for board-outline circles. */
+        "max_circle_segment_mm": 1.0,
+        /* Minimum segment count when sampling arcs. */
+        "min_arc_segments": 6,
+        /* Minimum segment count when sampling curves. */
+        "min_curve_segments": 8,
+        /* Minimum segment count when sampling circles. */
+        "min_circle_segments": 64,
+        /* Maximum segment count when sampling arcs. */
+        "max_arc_segments": 2048,
+        /* Maximum segment count when sampling curves. */
+        "max_curve_segments": 2048,
+        /* Maximum segment count when sampling circles. */
+        "max_circle_segments": 2048
+      },
+      /* Internal board cutout style derived from smaller closed Edge.Cuts regions. */
+      "board_cutouts": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#880000EE",
+        /* Draw a hatch fill when true. */
+        "hatch": true,
+        /* Hatch line spacing in mm. */
+        "hatch_spacing_mm": 0.5,
+        /* Hatch angle in degrees. */
+        "hatch_angle_deg": 45.0,
+        /* Hatch stroke width in mm. */
+        "hatch_line_width_mm": 0.08,
+        "hatch_color": "#880000EE",
+        "hatch_opacity": 0.55,
+        /* Cutout outline style Options: solid, dashed. */
+        "outline_style": "dashed",
+        /* Dash length for dashed outlines in mm. */
+        "outline_dash_mm": 0.5,
+        /* Cutout outline stroke width in mm. */
+        "outline_width_mm": 0.05,
+        "outline_opacity": 0.1
+      },
+      /* Circular drill overlay style. */
+      "drills": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color for plated drill/slot geometry. */
+        "plated_color": "#D0D0D0",
+        /* CSS color for non-plated drill/slot geometry. */
+        "non_plated_color": "#ADD8E6",
+        /* Opacity from 0 to 1. */
+        "opacity": 1.0,
+        "outline": false,
+        /* Hole outline stroke width in mm, drawn when outline is true. */
+        "outline_width_mm": 0.1,
+        "respect_tenting": false
+      },
+      /* Slotted drill overlay style. */
+      "slots": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color for plated drill/slot geometry. */
+        "plated_color": "#D0D0D0",
+        /* CSS color for non-plated drill/slot geometry. */
+        "non_plated_color": "#ADD8E6",
+        /* Opacity from 0 to 1. */
+        "opacity": 1.0,
+        "outline": false,
+        /* Hole outline stroke width in mm, drawn when outline is true. */
+        "outline_width_mm": 0.1,
+        "respect_tenting": false
+      },
+      "soldermask_film": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "auto",
+        /* Opacity from 0 to 1. */
+        "opacity": 0.75
+      },
+      "copper_traces": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#EEEEEE"
+      },
+      "vias": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#EEEEEE"
+      },
+      "copper_polygons": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#EEEEEE"
+      },
+      "smd_pads": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#DDDDDD"
+      },
+      "through_hole_pads": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#DDDDDD"
+      },
+      "silkscreen_component_graphics": {
+        /* Enable this feature or output block. */
+        "enabled": false,
+        /* CSS color used for this rendered feature. */
+        "color": "#000000"
+      },
+      "silkscreen_designators": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#000000"
+      },
+      "silkscreen_board_graphics": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#AAAAAA"
+      },
+      /* Pin-1 marker style for synthesized PIN1_TOP/PIN1_BOTTOM overlays. */
+      "pin1_marker": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#FF0000BB",
+        /* Fixed pin-1 dot diameter in mm. */
+        "dot_diameter_mm": 0.35,
+        /* Pin-1 dot diameter as a ratio of selected pad size. */
+        "pad_diameter_ratio": 0.6,
+        /* Minimum pin-1 dot diameter in mm. */
+        "min_dot_diameter_mm": 0.25,
+        /* Maximum pin-1 dot diameter in mm. */
+        "max_dot_diameter_mm": 1.0
+      },
+      /* Assembly reference designator text style. */
+      "assembly_designators": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#0094FFA0",
+        /* CSS font-family for assembly designator text. */
+        "font_family": "Consolas, 'Liberation Mono', 'Courier New', monospace",
+        "font_weight": "700",
+        /* Fraction of the fitted region's largest label box used by the text. */
+        "box_fill_ratio": 0.8,
+        /* Maximum fitted designator font size in mm. */
+        "max_font_size_mm": 5.0,
+        /* Opacity from 0 to 1. */
+        "opacity": 1.0
+      },
+      "keepout": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#CC00CC"
+      },
+      /* Geometer-backed assembly projection style. */
+      "assembly_hlr": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* CSS color used for this rendered feature. */
+        "color": "#009EFF",
+        /* Stroke width in mm. */
+        "line_width_mm": 0.08,
+        /* Opacity from 0 to 1. */
+        "opacity": 0.75,
+        /* Decimal digits retained in generated SVG geometry. */
+        "round_digits": 3,
+        /* Include outline/silhouette geometry. */
+        "include_outline": true,
+        /* Detail algorithm Options: fast, poly, exact. */
+        "projection_algorithm": "fast",
+        /* Outline algorithm Options: fast-mesh-shadow, mesh-shadow, hlr. */
+        "outline_algorithm": "fast-mesh-shadow"
+      },
+      "illustration": {
+        /* Enable this feature or output block. */
+        "enabled": true,
+        /* Opacity from 0 to 1. */
+        "opacity": 0.25,
+        /* Model illustration outline stroke width in mm. */
+        "outline_width_mm": 0.025,
+        "detail_width_mm": 0.01375
+      }
+    }
+  },
+  /* Default assembly projection and designator color policy. */
+  "assembly": {
+    /* Projection for standalone ASSEMBLY_HLR_* and ASSEMBLY_DESIGNATORS_* layer outputs when a part sets none; views use their assembly_hlr_mode. Options: detail, outline, bounding_box, model_bounds, pad_bounds, pad_shape, none. */
+    "default_projection": "pad_bounds",
+    /* Projection mode used for DNP components Options: detail, outline, bounding_box, model_bounds, pad_bounds, pad_shape, none. */
+    "dnp_projection": "bounding_box",
+    /* Fallback color for fitted assembly designators. */
+    "designator_color": "#0094FFA0",
+    /* Fallback color for DNP assembly designators. */
+    "dnp_designator_color": "#FF0000"
+  },
+  /* DNP hatch/marker style for DNP review overlays. */
+  "dnp": {
+    /* CSS color used for this rendered feature. */
+    "color": "#FF0000",
+    /* Draw a hatch fill when true. */
+    "hatch": true,
+    /* Hatch line spacing in mm. */
+    "hatch_spacing_mm": 1.5,
+    /* Hatch angle in degrees. */
+    "hatch_angle_deg": 45.0,
+    /* Hatch stroke width in mm. */
+    "hatch_line_width_mm": 0.08
+  },
+  /* Diode/cathode marker detection and rendering options. */
+  "diodes": {
+    /* Enable this feature or output block. */
+    "enabled": true,
+    "line_art": true,
+    "marker_color": "#FF0000",
+    /* Numeric cathode pad name used when no named cathode pad is present. */
+    "numeric_cathode_pad": "2",
+    /* Named pads treated as cathode markers. */
+    "cathode_pad_names": ["K", "C"],
+    /* Designator prefixes treated as diode-like parts. */
+    "designator_prefixes": ["D", "LED"],
+    /* Case-insensitive parameter text terms treated as diode-like parts. */
+    "parameter_terms": ["diode", "schottky", "zener", "tvs", "led"]
+  },
+  /* Global pin-1 marker selection policy. */
+  /* Per-view pin1 overrides merge over this object. */
+  "pin1": {
+    /* Exact, prefix, wildcard, or range selectors excluded from pin-1 markers. */
+    "exclude_designators": ["R", "C", "L", "F", "FB", "FU", "SW"],
+    /* Suppress pin-1 markers for one-pin footprints. */
+    "exclude_single_pin": true
+  },
+  /* Per-component overrides. A key that is a designator on the board, for example */
+  /* J1 or U5, matches only that part, case-sensitively. Any other key is a selector, */
+  /* matched case-insensitively: a prefix (TP* or letters only, TP) or a range */
+  /* (U5-U15, U$1-U$9). Selectors apply in file order, a later one over an earlier, */
+  /* then the exact designator's key. */
+  "components": {},
+  /* Standalone per-layer and virtual-layer SVG output settings. */
+  /* Default is disabled so the command writes configured views only. */
+  /* To enable standalone layer outputs, set enabled to true. Example: */
+  /* "layer_outputs": { */
+  /*   "enabled": true, */
+  /*   "layers": "auto", */
+  /*   "include_special_layers": ["BOARD_OUTLINE", "DRILLS", "SLOTS"], */
+  /*   "output_dir": "layers" */
+  /* } */
+  "layer_outputs": {
+    /* Enable this feature or output block. */
+    "enabled": false,
+    /* Physical layers to write, or auto for active board layers. */
+    /* Set global.show_empty_layers to true to also write table-only physical layers. */
+    "layers": "auto",
+    /* Include raw Edge.Cuts context in each non-Edge.Cuts physical layer output. */
+    "add_edge_cuts_to_physical_layers": true,
+    /* Include computed round drill overlays as context in physical layer outputs. */
+    "add_drills_to_physical_layers": true,
+    /* Include computed slot overlays as context in physical layer outputs. */
+    "add_slots_to_physical_layers": true,
+    /* Write standalone __virtual__ SVG files for selected virtual layers. */
+    "write_virtual_layers": true,
+    /* Virtual layers to write when write_virtual_layers is true Options: ASSEMBLY_BOUNDS_BOTTOM_MODEL, ASSEMBLY_BOUNDS_BOTTOM_PADS, ASSEMBLY_BOUNDS_TOP_MODEL, ASSEMBLY_BOUNDS_TOP_PADS, ASSEMBLY_DESIGNATORS_BOTTOM, ASSEMBLY_DESIGNATORS_TOP, ASSEMBLY_HLR_BOTTOM, ASSEMBLY_HLR_BOTTOM_DETAIL, ASSEMBLY_HLR_BOTTOM_OUTLINE, ASSEMBLY_HLR_TOP, ASSEMBLY_HLR_TOP_DETAIL, ASSEMBLY_HLR_TOP_OUTLINE, ASSEMBLY_OUTLINES_BOTTOM, ASSEMBLY_OUTLINES_TOP, BOARD_CUTOUTS, BOARD_OUTLINE, CAPACITORS_BOTTOM, CAPACITORS_TOP, DIODES_BOTTOM, DIODES_TOP, DRILLS, INDUCTORS_BOTTOM, INDUCTORS_TOP, PAD_LABELS_BOTTOM, PAD_LABELS_TOP, PIN1_BOTTOM, PIN1_TOP, RESISTORS_BOTTOM, RESISTORS_TOP, SLOTS, VIRTUAL_CUTOUTS. */
+    "include_special_layers": ["BOARD_OUTLINE", "BOARD_CUTOUTS", "DRILLS", "SLOTS", "ASSEMBLY_HLR_TOP_OUTLINE", "ASSEMBLY_HLR_TOP_DETAIL", "ASSEMBLY_HLR_BOTTOM_OUTLINE", "ASSEMBLY_HLR_BOTTOM_DETAIL", "ASSEMBLY_BOUNDS_TOP_MODEL", "ASSEMBLY_BOUNDS_BOTTOM_MODEL", "ASSEMBLY_BOUNDS_TOP_PADS", "ASSEMBLY_BOUNDS_BOTTOM_PADS", "ASSEMBLY_DESIGNATORS_TOP", "ASSEMBLY_DESIGNATORS_BOTTOM"],
+    /* Directory for per-layer SVG outputs relative to the selected output root. */
+    "output_dir": "layers"
+  },
+  /* Composed SVG views. Each view's layers array is the draw order. */
+  "views": [
+    {
+      /* Stable view name used by --views filtering and default output paths. */
+      "name": "top_assy_view",
+      /* Enable this feature or output block. */
+      "enabled": true,
+      /* SVG group id for this composed view. */
+      "group_id": "pcb-svg-view-top",
+      /* Output path template relative to the selected output root. */
+      /* Supports {board} and {view}. */
+      "output_svg": "views/{board}__top_assy_view.svg",
+      /* Ordered physical and virtual layer tokens rendered into this view. */
+      "layers": ["BOARD_OUTLINE", "BOARD_CUTOUTS", "F.Cu", "DRILLS", "SLOTS", "F.SilkS", "ASSEMBLY_HLR_TOP", "ILLUSTRATION_TOP", "ASSEMBLY_DESIGNATORS_TOP", "PIN1_TOP"],
+      /* View projection mode for ASSEMBLY_HLR_TOP/BOTTOM tokens Options: detail, outline, bounding_box, model_bounds, pad_bounds, pad_shape, none. */
+      "assembly_hlr_mode": "outline",
+      /* Mirror bottom-side views into board-front reading orientation. */
+      "mirror": false,
+      /* Per-view style overrides merged over global styles. */
+      "styles": {
+        "silkscreen_designators": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      /* Stable view name used by --views filtering and default output paths. */
+      "name": "bottom_assy_view",
+      /* Enable this feature or output block. */
+      "enabled": true,
+      /* SVG group id for this composed view. */
+      "group_id": "pcb-svg-view-bottom",
+      /* Output path template relative to the selected output root. */
+      /* Supports {board} and {view}. */
+      "output_svg": "views/{board}__bottom_assy_view.svg",
+      /* Ordered physical and virtual layer tokens rendered into this view. */
+      "layers": ["BOARD_OUTLINE", "BOARD_CUTOUTS", "B.Cu", "DRILLS", "SLOTS", "B.SilkS", "ASSEMBLY_HLR_BOTTOM", "ILLUSTRATION_BOTTOM", "ASSEMBLY_DESIGNATORS_BOTTOM", "PIN1_BOTTOM"],
+      /* View projection mode for ASSEMBLY_HLR_TOP/BOTTOM tokens Options: detail, outline, bounding_box, model_bounds, pad_bounds, pad_shape, none. */
+      "assembly_hlr_mode": "outline",
+      /* Mirror bottom-side views into board-front reading orientation. */
+      "mirror": true,
+      /* Per-view style overrides merged over global styles. */
+      "styles": {
+        "silkscreen_designators": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      /* Stable view name used by --views filtering and default output paths. */
+      "name": "top_diode_view",
+      /* Enable this feature or output block. */
+      "enabled": true,
+      /* SVG group id for this composed view. */
+      "group_id": "pcb-svg-view-top-diodes",
+      /* Output path template relative to the selected output root. */
+      /* Supports {board} and {view}. */
+      "output_svg": "views/{board}__top_diode_view.svg",
+      /* Ordered physical and virtual layer tokens rendered into this view. */
+      "layers": ["BOARD_OUTLINE", "BOARD_CUTOUTS", "F.Cu", "DRILLS", "SLOTS", "DIODES_TOP"],
+      /* View projection mode for ASSEMBLY_HLR_TOP/BOTTOM tokens Options: detail, outline, bounding_box, model_bounds, pad_bounds, pad_shape, none. */
+      "assembly_hlr_mode": "outline",
+      /* Mirror bottom-side views into board-front reading orientation. */
+      "mirror": false
+    },
+    {
+      /* Stable view name used by --views filtering and default output paths. */
+      "name": "bottom_diode_view",
+      /* Enable this feature or output block. */
+      "enabled": true,
+      /* SVG group id for this composed view. */
+      "group_id": "pcb-svg-view-bottom-diodes",
+      /* Output path template relative to the selected output root. */
+      /* Supports {board} and {view}. */
+      "output_svg": "views/{board}__bottom_diode_view.svg",
+      /* Ordered physical and virtual layer tokens rendered into this view. */
+      "layers": ["BOARD_OUTLINE", "BOARD_CUTOUTS", "B.Cu", "DRILLS", "SLOTS", "DIODES_BOTTOM"],
+      /* View projection mode for ASSEMBLY_HLR_TOP/BOTTOM tokens Options: detail, outline, bounding_box, model_bounds, pad_bounds, pad_shape, none. */
+      "assembly_hlr_mode": "outline",
+      /* Mirror bottom-side views into board-front reading orientation. */
+      "mirror": true
+    }
+  ]
+}

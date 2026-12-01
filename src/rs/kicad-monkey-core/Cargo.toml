@@ -21,6 +21,7 @@ embedded-resource-zstd = ["dep:zstd"]
 schematic-embedded-zstd = ["embedded-resource-zstd"]
 
 [dependencies]
+cad-text-realization.workspace = true
 harfrust.workspace = true
 kicad-monkey-contracts = { path = "../kicad-monkey-contracts" }
 read-fonts.workspace = true

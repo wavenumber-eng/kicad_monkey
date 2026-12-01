@@ -5,10 +5,18 @@ from __future__ import annotations
 import argparse
 import logging
 
+from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.kicad_cruncher_cmd_megamaid import (
     _add_common_library_args,
     _add_model_validation_args,
+    _resolve_input_project,
     _run_library_extraction,
+)
+from kicad_cruncher.kicad_cruncher_common import resolve_output_dir
+from kicad_cruncher.kicad_cruncher_pcb_embed_models import (
+    EmbedModelsOptions,
+    _render_result_ui,
+    embed_models_in_file,
 )
 
 log = logging.getLogger(__name__)
@@ -28,7 +36,7 @@ def cmd_project_lib(args: argparse.Namespace) -> int:
         log.error("--repair-cache-links requires --relink-dry-run or --relink-sources")
         return 2
 
-    return _run_library_extraction(
+    exit_code = _run_library_extraction(
         args,
         command_label="Project library extraction",
         output_default="project-lib",
@@ -57,6 +65,34 @@ def cmd_project_lib(args: argparse.Namespace) -> int:
         ),
         source_relink_repair_cache_links=bool(args.repair_cache_links),
     )
+    if exit_code != 0 or not bool(getattr(args, "embed_board_models", False)):
+        return exit_code
+
+    project_path = _resolve_input_project(getattr(args, "file", None))
+    if project_path is None:
+        return 1
+    out_dir = resolve_output_dir(
+        getattr(args, "output", None),
+        "project-lib",
+        default_dir="local-library",
+    )
+    models_dir = out_dir / "models"
+    search_dirs = (models_dir,) if models_dir.is_dir() else ()
+    ui = CruncherUI.from_args(args)
+    try:
+        embed_result = embed_models_in_file(
+            project_path,
+            options=EmbedModelsOptions(
+                dry_run=bool(args.relink_dry_run),
+                search_dirs=search_dirs,
+            ),
+        )
+    except Exception as exc:
+        log.error("Embedding board STEP models failed: %s", exc)
+        ui.step_err("embed-board-models:", str(exc))
+        return 1
+    _render_result_ui(embed_result, ui)
+    return 0
 
 
 def register_parser(
@@ -100,6 +136,14 @@ def register_parser(
         "--include-models",
         action="store_true",
         help="write decoded embedded STEP/STP model files into models/",
+    )
+    parser.add_argument(
+        "--embed-board-models",
+        action="store_true",
+        help=(
+            "after extraction, embed resolved external STEP models natively into the "
+            "project .kicad_pcb at deduplicated board scope (dry-run when --relink-dry-run is set)"
+        ),
     )
     parser.add_argument(
         "--no-update-library-tables",

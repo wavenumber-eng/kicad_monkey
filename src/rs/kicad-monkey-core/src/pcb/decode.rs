@@ -206,11 +206,13 @@ fn apply_footprint_metadata(
         Some("descr") => result.description = first_string(source, child)?.unwrap_or_default(),
         Some("tags") => result.tags = first_string(source, child)?.unwrap_or_default(),
         Some("attr") => {
-            result.attributes =
-                bounded_scalar_values(source, child, limits.max_footprint_attributes)?
-                    .iter()
-                    .map(token_string)
-                    .collect();
+            // Flags accumulate across declarations. Charge the existing bound
+            // before growing the complete acquired attribute list.
+            let remaining = limits
+                .max_footprint_attributes
+                .saturating_sub(result.attributes.len());
+            let values = bounded_scalar_values(source, child, remaining)?;
+            result.attributes.extend(values.iter().map(token_string));
         }
         Some("component_classes") => {
             result.component_classes =
@@ -390,13 +392,22 @@ pub(super) fn segment_from_span(
         end_y: end.1,
         width: optional_child_f64(source, &children, "width")?,
         layer: optional_child_string(source, &children, "layer")?,
-        locked: has_flag(&header, "locked"),
+        layers: child(&children, "layers")
+            .map(|_| child_strings(source, &children, "layers", limits.max_object_children))
+            .transpose()?,
+        solder_mask_margin: optional_child_f64(source, &children, "solder_mask_margin")?,
+        locked: routing_locked(source, span, &header, &children, limits)?,
         net: child_net_ref_or_zero(source, &children)?,
         uuid: optional_uuid(source, &children)?,
         source_range: span.range.clone(),
     })
 }
 
+#[allow(
+    clippy::cognitive_complexity,
+    clippy::too_many_lines,
+    reason = "PCB graphic decoder handles every KiCad gr_*/fp_* graphic form in one dispatch"
+)]
 pub(super) fn graphic_from_span(
     source: &str,
     span: &FormSpan,
@@ -471,11 +482,120 @@ pub(super) fn graphic_from_span(
     } else {
         None
     };
+    let mut extra_declarations = Vec::new();
+    for declaration in &children {
+        match declaration.head.as_deref() {
+            Some(name @ ("effects" | "render_cache" | "hide" | "text"))
+                if !matches!(kind, PcbGraphicKind::Text | PcbGraphicKind::TextBox) =>
+            {
+                extra_declarations.push(name.to_owned());
+            }
+            Some("effects") => {
+                for token in bounded_scalar_values(source, declaration, limits.max_object_children)?
+                    .iter()
+                    .map(|token| (token.kind, token_string(token)))
+                {
+                    let (kind, token) = token;
+                    if kind != TokenKind::Atom || token != "hide" {
+                        extra_declarations.push(format!("effects.{token}"));
+                    }
+                }
+                for field in
+                    direct_children(source, declaration, limits.max_object_children, limits)?
+                {
+                    match field.head.as_deref() {
+                        Some("font") => {
+                            for token in
+                                bounded_scalar_values(source, &field, limits.max_object_children)?
+                                    .iter()
+                                    .map(|token| (token.kind, token_string(token)))
+                            {
+                                let (kind, token) = token;
+                                if kind != TokenKind::Atom
+                                    || !matches!(token.as_str(), "bold" | "italic")
+                                {
+                                    extra_declarations.push(format!("effects.font.{token}"));
+                                }
+                            }
+                            for font_field in
+                                direct_children(source, &field, limits.max_object_children, limits)?
+                            {
+                                if let Some(name) = font_field.head.as_deref().filter(|name| {
+                                    !matches!(
+                                        *name,
+                                        "face"
+                                            | "size"
+                                            | "line_spacing"
+                                            | "thickness"
+                                            | "bold"
+                                            | "italic"
+                                    )
+                                }) {
+                                    extra_declarations.push(format!("effects.font.{name}"));
+                                }
+                            }
+                        }
+                        Some("justify") => {
+                            for token in
+                                bounded_scalar_values(source, &field, limits.max_object_children)?
+                                    .iter()
+                                    .map(|token| (token.kind, token_string(token)))
+                            {
+                                let (kind, token) = token;
+                                if kind != TokenKind::Atom
+                                    || !matches!(
+                                        token.as_str(),
+                                        "left" | "right" | "top" | "bottom" | "mirror"
+                                    )
+                                {
+                                    extra_declarations.push(format!("effects.justify.{token}"));
+                                }
+                            }
+                            for token in
+                                direct_children(source, &field, limits.max_object_children, limits)?
+                            {
+                                if let Some(name) = token.head.as_deref().filter(|name| {
+                                    !matches!(*name, "left" | "right" | "top" | "bottom" | "mirror")
+                                }) {
+                                    extra_declarations.push(format!("effects.justify.{name}"));
+                                }
+                            }
+                        }
+                        Some("hide") => {}
+                        Some(name) => extra_declarations.push(format!("effects.{name}")),
+                        None => {}
+                    }
+                }
+            }
+            Some(
+                "start" | "mid" | "end" | "center" | "pts" | "width" | "fill" | "layer" | "layers"
+                | "uuid" | "tstamp" | "locked" | "net" | "at" | "border" | "text" | "radius"
+                | "solder_mask_margin" | "render_cache" | "hide",
+            ) => {}
+            Some("stroke") => {
+                for field in
+                    direct_children(source, declaration, limits.max_object_children, limits)?
+                {
+                    if let Some(name) = field
+                        .head
+                        .as_deref()
+                        .filter(|name| !matches!(*name, "width" | "type"))
+                    {
+                        extra_declarations.push(format!("stroke.{name}"));
+                    }
+                }
+            }
+            Some(name) => extra_declarations.push(name.to_owned()),
+            None => {}
+        }
+    }
     Ok(PcbGraphic {
         kind,
-        text: matches!(kind, PcbGraphicKind::Text | PcbGraphicKind::TextBox)
-            .then(|| header.first().map(token_string))
-            .flatten(),
+        text: match kind {
+            PcbGraphicKind::Text => Some(board_text_value(&header, span)?),
+            PcbGraphicKind::TextBox => header.first().map(token_string),
+            _ => None,
+        },
         at: optional_child_point(source, &children, "at")?,
         start: optional_child_point(source, &children, "start")?,
         mid: optional_child_point(source, &children, "mid")?,
@@ -494,12 +614,212 @@ pub(super) fn graphic_from_span(
         solder_mask_margin: optional_child_f64(source, &children, "solder_mask_margin")?,
         stroke_width,
         stroke_kind,
+        extra_declarations,
         fill,
         border,
-        locked: has_flag(&header, "locked") || child_bool(source, &children, "locked")?,
+        locked: if kind == PcbGraphicKind::TextBox {
+            has_flag(&header, "locked") || child_bool(source, &children, "locked")?
+        } else {
+            graphic_locked(source, span, &header, &children, limits)?
+        },
         uuid: optional_uuid(source, &children)?,
         source_range: span.range.clone(),
     })
+}
+
+pub(super) fn board_text_value(header: &[Token<'_>], span: &FormSpan) -> Result<String, Error> {
+    let leading_locked = header
+        .first()
+        .is_some_and(|token| token.kind == TokenKind::Atom && token.lexeme == "locked");
+    required_string(
+        header.get(usize::from(leading_locked)),
+        "Expected board text",
+        span,
+    )
+}
+
+pub(super) fn graphic_locked(
+    source: &str,
+    span: &FormSpan,
+    header: &[Token<'_>],
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<bool, Error> {
+    let mut locked = false;
+    for (index, token) in header.iter().enumerate() {
+        if token.kind == TokenKind::Atom && token.lexeme == "locked" {
+            let offset = span.range.start + token.position.offset;
+            if index != 0
+                || children
+                    .first()
+                    .is_some_and(|first| offset >= first.range.start)
+            {
+                return Err(source_error(
+                    "Graphic bare locked token must precede its geometry",
+                    span.start,
+                ));
+            }
+            locked = true;
+        }
+    }
+    // A child declaration updates the same source shape in authored order.
+    // Validate every row, even when an earlier bare flag has already set true.
+    for field in children
+        .iter()
+        .filter(|field| field.head.as_deref() == Some("locked"))
+    {
+        let values = bounded_scalar_values(source, field, limits.max_object_children)?;
+        if !direct_children(source, field, limits.max_object_children, limits)?.is_empty() {
+            return Err(source_error(
+                "Graphic locked requires one boolean token or an empty form",
+                field.start,
+            ));
+        }
+        locked = match values.as_slice() {
+            [] if span.head.as_deref() == Some("gr_text") => {
+                return Err(source_error(
+                    "Graphic text locked requires one boolean token",
+                    field.start,
+                ));
+            }
+            [] => true,
+            [token] if token.kind == TokenKind::Atom => match token.lexeme {
+                "yes" | "true" => true,
+                "no" | "false" => false,
+                _ => {
+                    return Err(source_error(
+                        "Graphic locked requires yes/no/true/false",
+                        field.start,
+                    ));
+                }
+            },
+            _ => {
+                return Err(source_error(
+                    "Graphic locked requires one boolean token or an empty form",
+                    field.start,
+                ));
+            }
+        };
+    }
+    Ok(locked)
+}
+
+fn routing_locked(
+    source: &str,
+    span: &FormSpan,
+    header: &[Token<'_>],
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<bool, Error> {
+    // parsePCB_TRACK/parseARC accept a legacy bare flag at any loop position,
+    // then require the next token to open a declaration.
+    ordered_locked(source, span, header, children, limits, LockOwner::Routing)
+}
+
+/// A via's lock, read as KiCad 10.0.8's parsePCB_VIA reads it
+/// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr_parser.cpp:7549-7559 and
+/// 7707-7709): a legacy bare `locked` sets it, and `(locked)`, `(locked yes)`
+/// or `(locked no)` set it in source order, as for a track. After a bare flag
+/// KiCad reads either a declaration or a bare via token (`blind`, `buried`,
+/// `micro`, or `locked` again).
+pub(super) fn via_locked(
+    source: &str,
+    span: &FormSpan,
+    header: &[Token<'_>],
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<bool, Error> {
+    ordered_locked(source, span, header, children, limits, LockOwner::Via)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LockOwner {
+    Routing,
+    Via,
+}
+
+impl LockOwner {
+    const fn bare_flag_error(self) -> &'static str {
+        match self {
+            Self::Routing => "Routing bare locked must precede a declaration",
+            Self::Via => "Via bare locked must precede a declaration or a via type",
+        }
+    }
+
+    const fn form_error(self) -> &'static str {
+        match self {
+            Self::Routing => "Routing locked requires an empty form or one boolean token",
+            Self::Via => "Via locked requires an empty form or one boolean token",
+        }
+    }
+
+    const fn token_error(self) -> &'static str {
+        match self {
+            Self::Routing => "Routing locked requires yes/no/true/false",
+            Self::Via => "Via locked requires yes/no/true/false",
+        }
+    }
+}
+
+// Child bools update the bare flag's value in authored order; validate all
+// rows before reducing it.
+fn ordered_locked(
+    source: &str,
+    span: &FormSpan,
+    header: &[Token<'_>],
+    children: &[FormSpan],
+    limits: PcbLimits,
+    owner: LockOwner,
+) -> Result<bool, Error> {
+    let mut updates = Vec::new();
+    for token in header {
+        if token.kind != TokenKind::Atom || token.lexeme != "locked" {
+            continue;
+        }
+        let offset = span.range.start + token.position.offset;
+        let next_child = children.iter().find(|child| child.range.start > offset);
+        let next_scalar = header
+            .iter()
+            .find(|candidate| span.range.start + candidate.position.offset > offset);
+        let scalar_first = next_scalar.is_some_and(|scalar| {
+            next_child
+                .is_none_or(|child| span.range.start + scalar.position.offset < child.range.start)
+        });
+        let follows = if scalar_first {
+            owner == LockOwner::Via
+                && next_scalar.is_some_and(|scalar| {
+                    scalar.kind == TokenKind::Atom
+                        && matches!(scalar.lexeme, "blind" | "buried" | "micro" | "locked")
+                })
+        } else {
+            next_child.is_some()
+        };
+        if !follows {
+            return Err(source_error(owner.bare_flag_error(), span.start));
+        }
+        updates.push((offset, true));
+    }
+    for field in children
+        .iter()
+        .filter(|field| field.head.as_deref() == Some("locked"))
+    {
+        let values = bounded_scalar_values(source, field, limits.max_object_children)?;
+        if !direct_children(source, field, limits.max_object_children, limits)?.is_empty() {
+            return Err(source_error(owner.form_error(), field.start));
+        }
+        let value = match values.as_slice() {
+            [] => true,
+            [token] if token.kind == TokenKind::Atom => match token.lexeme {
+                "yes" | "true" => true,
+                "no" | "false" => false,
+                _ => return Err(source_error(owner.token_error(), field.start)),
+            },
+            _ => return Err(source_error(owner.form_error(), field.start)),
+        };
+        updates.push((field.range.start, value));
+    }
+    updates.sort_by_key(|update| update.0);
+    Ok(updates.last().is_some_and(|update| update.1))
 }
 
 pub(super) fn routing_arc_from_span(
@@ -507,6 +827,7 @@ pub(super) fn routing_arc_from_span(
     span: &FormSpan,
     limits: PcbLimits,
 ) -> Result<PcbRoutingArc, Error> {
+    let header = bounded_scalar_values(source, span, limits.max_object_children)?;
     let children = direct_children(source, span, limits.max_object_children, limits)?;
     Ok(PcbRoutingArc {
         start: required_point(source, &children, "start", span)?,
@@ -514,6 +835,11 @@ pub(super) fn routing_arc_from_span(
         end: required_point(source, &children, "end", span)?,
         width: optional_child_f64(source, &children, "width")?,
         layer: optional_child_string(source, &children, "layer")?,
+        layers: child(&children, "layers")
+            .map(|_| child_strings(source, &children, "layers", limits.max_object_children))
+            .transpose()?,
+        solder_mask_margin: optional_child_f64(source, &children, "solder_mask_margin")?,
+        locked: routing_locked(source, span, &header, &children, limits)?,
         net: child_net_ref_or_zero(source, &children)?,
         uuid: optional_uuid(source, &children)?,
         source_range: span.range.clone(),
@@ -526,10 +852,13 @@ pub(super) fn dimension_from_span(
     limits: PcbLimits,
 ) -> Result<PcbDimension, Error> {
     let children = direct_children(source, span, limits.max_object_children, limits)?;
-    let points = child(&children, "pts")
-        .map(|points| dimension_points_from_span(source, points, limits))
-        .transpose()?
-        .unwrap_or_default();
+    let mut points = Vec::new();
+    for span in children
+        .iter()
+        .filter(|span| span.head.as_deref() == Some("pts"))
+    {
+        points = dimension_points_from_span(source, span, limits)?;
+    }
     let format = dimension_format(source, &children, limits)?;
     let style = dimension_style(source, &children, limits)?;
     let text = child(&children, "gr_text")
@@ -543,7 +872,7 @@ pub(super) fn dimension_from_span(
         points,
         height: optional_child_f64(source, &children, "height")?.unwrap_or(0.0),
         leader_length: optional_child_f64(source, &children, "leader_length")?,
-        orientation: optional_child_i64(source, &children, "orientation")?,
+        orientation: dimension_orientation(source, &children, limits)?,
         format,
         style,
         text,
@@ -551,6 +880,35 @@ pub(super) fn dimension_from_span(
         uuid: optional_uuid(source, &children)?,
         source_range: span.range.clone(),
     })
+}
+
+fn dimension_orientation(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<Option<i64>, Error> {
+    let mut result = None;
+    for span in children
+        .iter()
+        .filter(|span| span.head.as_deref() == Some("orientation"))
+    {
+        let values = scalar_values(source, span)?;
+        if values.len() != 1
+            || values[0].kind != TokenKind::Integer
+            || !direct_children(source, span, limits.max_object_children, limits)?.is_empty()
+        {
+            return Err(Error::build(
+                ErrorKind::UnexpectedToken,
+                "dimension orientation requires one unquoted integer",
+            ));
+        }
+        result = Some(required_i64(
+            values.first(),
+            "Expected integer dimension orientation",
+            span,
+        )?);
+    }
+    Ok(result)
 }
 
 fn dimension_points_from_span(
@@ -561,16 +919,33 @@ fn dimension_points_from_span(
     let mut result = Vec::new();
     for point in direct_children(source, span, limits.max_graphic_points, limits)? {
         if point.head.as_deref() != Some("xy") {
-            continue;
+            return Err(source_error(
+                "Expected dimension witness point row",
+                point.end,
+            ));
         }
         let values = scalar_values(source, &point)?;
-        if values.len() < 2 {
-            continue;
+        if values.len() != 2
+            || values
+                .iter()
+                .any(|value| !matches!(value.kind, TokenKind::Integer | TokenKind::Float))
+            || !direct_children(source, &point, limits.max_object_children, limits)?.is_empty()
+        {
+            return Err(source_error(
+                "Expected two finite unquoted dimension coordinates",
+                point.end,
+            ));
         }
         result.push(PcbPoint {
             x: required_f64(values.first(), "Expected point x", &point)?,
             y: required_f64(values.get(1), "Expected point y", &point)?,
         });
+    }
+    if result.len() != 2 {
+        return Err(source_error(
+            "Expected two dimension witness points",
+            span.end,
+        ));
     }
     Ok(result)
 }
@@ -584,16 +959,47 @@ fn dimension_format(
         return Ok(PcbDimensionFormat::default());
     };
     let fields = direct_children(source, format, limits.max_object_children, limits)?;
+    let flags = scalar_values(source, format)?;
     Ok(PcbDimensionFormat {
         prefix: optional_child_string(source, &fields, "prefix")?.unwrap_or_default(),
         suffix: optional_child_string(source, &fields, "suffix")?.unwrap_or_default(),
         units: optional_child_i64(source, &fields, "units")?.unwrap_or(2),
         units_format: optional_child_i64(source, &fields, "units_format")?.unwrap_or(1),
         precision: optional_child_i64(source, &fields, "precision")?.unwrap_or(4),
-        override_value: optional_child_string(source, &fields, "override_value")?
-            .filter(|value| !value.is_empty()),
-        suppress_zeroes: dimension_bool(source, &fields, "suppress_zeroes", false)?,
+        override_value: dimension_override_value(source, children, limits)?,
+        suppress_zeroes: dimension_flag(source, &flags, &fields, "suppress_zeroes")?,
     })
+}
+
+fn dimension_override_value(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<Option<String>, Error> {
+    let mut value = None;
+    for format in children
+        .iter()
+        .filter(|span| span.head.as_deref() == Some("format"))
+    {
+        let fields = direct_children(source, format, limits.max_object_children, limits)?;
+        for declaration in fields
+            .iter()
+            .filter(|span| span.head.as_deref() == Some("override_value"))
+        {
+            let values = scalar_values(source, declaration)?;
+            if values.len() != 1
+                || !direct_children(source, declaration, limits.max_object_children, limits)?
+                    .is_empty()
+            {
+                return Err(source_error(
+                    "dimension override_value requires one scalar",
+                    declaration.end,
+                ));
+            }
+            value = Some(token_string(&values[0]));
+        }
+    }
+    Ok(value)
 }
 
 fn dimension_style(
@@ -605,6 +1011,7 @@ fn dimension_style(
         return Ok(PcbDimensionStyle::default());
     };
     let fields = direct_children(source, style, limits.max_object_children, limits)?;
+    let flags = scalar_values(source, style)?;
     Ok(PcbDimensionStyle {
         thickness: optional_child_f64(source, &fields, "thickness")?.unwrap_or(0.2),
         arrow_length: optional_child_f64(source, &fields, "arrow_length")?.unwrap_or(1.27),
@@ -614,7 +1021,7 @@ fn dimension_style(
         extension_height: optional_child_f64(source, &fields, "extension_height")?
             .unwrap_or(0.58642),
         extension_offset: optional_child_f64(source, &fields, "extension_offset")?.unwrap_or(0.0),
-        keep_text_aligned: dimension_bool(source, &fields, "keep_text_aligned", false)?,
+        keep_text_aligned: dimension_flag(source, &flags, &fields, "keep_text_aligned")?,
         text_frame: optional_child_i64(source, &fields, "text_frame")?,
     })
 }
@@ -660,12 +1067,30 @@ fn dimension_text_from_span(
         solder_mask_margin: None,
         stroke_width: None,
         stroke_kind: None,
+        extra_declarations: Vec::new(),
         fill: None,
         border: None,
         locked: has_flag(&header, "locked") || child_bool(source, &children, "locked")?,
         uuid: optional_uuid(source, &children)?,
         source_range: span.range.clone(),
     })
+}
+
+/// A dimension format or style flag. KiCad 8 writes it as a bare token, which
+/// KiCad 10.0.8 reads as true; KiCad 10 writes `(head yes)`. Both go through
+/// `parseMaybeAbsentBool( true )` (pcbnew/pcb_io/kicad_sexpr/
+/// pcb_io_kicad_sexpr_parser.cpp:4843-4844 for `suppress_zeroes`, :4918-4919
+/// for `keep_text_aligned`; the helper at :265-290).
+fn dimension_flag(
+    source: &str,
+    flags: &[Token<'_>],
+    children: &[FormSpan],
+    head: &str,
+) -> Result<bool, Error> {
+    if has_flag(flags, head) {
+        return Ok(true);
+    }
+    dimension_bool(source, children, head, false)
 }
 
 fn dimension_bool(

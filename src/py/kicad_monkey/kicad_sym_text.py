@@ -5,10 +5,11 @@ Text element in a symbol.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, get_at, has_flag, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects
 
 
@@ -29,33 +30,37 @@ class SymText:
     effects: Optional[Effects] = None
     hide: bool = False
     uuid: Optional[str] = None
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymText':
         """Parse from (text "content" (at X Y A) (effects ...))."""
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        reader = SexpReader(sexp, start_index=2)
 
-        x, y, angle = get_at(sexp)
-        angle = angle / 10.0
+        at_elem = reader.take_last('at')
+        if at_elem:
+            x = float(at_elem[1]) if len(at_elem) > 1 else 0.0
+            y = float(at_elem[2]) if len(at_elem) > 2 else 0.0
+            angle = (float(at_elem[3]) if len(at_elem) > 3 else 0.0) / 10.0
+        else:
+            x, y, angle = 0.0, 0.0, 0.0
 
-        effects_elem = find_element(sexp, 'effects')
-        effects = Effects.from_sexp(sexp) if effects_elem else None
-        # KiCad files can carry text hide as either a sibling or nested inside
-        # effects.  KiCad 10 rejects sibling hide for graphical symbol text in
-        # standalone symbol libraries, so emit the nested form below.
-        hide = (
-            has_flag(sexp, 'hide')
-            or get_value(sexp, 'hide') == 'yes'
-            or (effects is not None and effects.hide)
-        )
+        effects_elem = reader.take_last('effects')
+        effects = Effects.from_sexp(['text', effects_elem]) if effects_elem is not None else None
+        hide_present, hide_val, _ = reader.take_flag('hide')
+        hide = (bool(hide_val) if hide_present else False) or (effects is not None and effects.hide)
 
-        uuid = unquote_string(get_value(sexp, 'uuid')) if get_value(sexp, 'uuid') else None
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             text=text,
             at_x=x, at_y=y, at_angle=angle,
-            effects=effects, hide=hide, uuid=uuid,
+            effects=effects, hide=hide, uuid=uuid or None,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -73,14 +78,18 @@ class SymText:
                 justify=self.effects.justify,
                 hide=hidden,
                 href=self.effects.href,
+                _hide_style=self.effects._hide_style,
+                _hide_explicit_no=self.effects._hide_explicit_no,
+                _unknown_sexp=self.effects._unknown_sexp,
             ).to_sexp()
             result.append(effects_emit)
         elif hidden:
             result.append(Effects(hide=True).to_sexp())
 
-        if self.uuid:
-            result.append(['uuid', self.uuid])
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', self.uuid or ''])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
     def get_bounds(self) -> 'BoundingBox':

@@ -23,23 +23,25 @@ target = "tests/L3_public_workflows/test_L3_006_megamaid_workflow.py"
 
 # DESIGN-REQ-001: Agent Compiled-Graph Linkage
 
-Status: accepted and released in `2026.8.10`
+Updated for Design B0 (Appz #726); originally released in `2026.8.10`.
 
-The `design`, `design-review`, and `dr` commands must write the exact
-`compiled_schematic_graph` object returned in the single Design JSON producer
-call as `<input-stem>_compiled_schematic_graph.json`. Cruncher validates and
-serializes that object directly; it must not rebuild, translate, repair, or
-allocate graph identity.
+The `design`, `design-review`, and `dr` commands write the governed Design B0
+and its exact `compiled_schematic_graph` realization as a standalone artifact.
+The sole compiled netlist owns electrical membership. Source-specific Monkey
+payloads remain distinctly named source evidence, not another generic authority.
 
-Every schematic SVG must embed the Monkey-owned page view and pass Monkey's
-final SVG selector validation before bundle success. The manifest records the
-graph schema/type/identity namespace, collection counts, linkage contract, and
-per-page link/resolved-identity counts. `--no-indexes` retains this contract.
+Each schematic SVG points to a drawing companion with an actual IR2D scene,
+B0 graphical bindings, validated final-SVG correspondence and coverage issues.
+Every advertised drawable selector must resolve in its owning scene, then to
+one unique final SVG element. Missing projection coverage is explicit; complete
+source drawings remain visible. The manifest records B0 version, netlist
+reference, counts, drawing artifacts and page ownership. `--no-indexes` only
+changes the optional source-sidecar indexes.
 
-Megamaid reuses this writer under `design_review/` and advertises the one nested
-graph from its top manifest. It must not emit a second semantic graph.
+Megamaid reuses this writer under `design_review/` and advertises the nested
+graph from its top manifest. It does not emit a second semantic graph.
 
-Acceptance requires an artifact-only consumer to traverse SVG element to graph
-link, terminal, local net, connected terminals/components, and back from graph
-targets to their owning page SVG. No join may depend on designator, displayed
-net name, text, list position, DOM order, or geometry.
+An artifact consumer must traverse an SVG element through its actual scene
+binding to bodies, contacts, islands, compiled terminal/net membership and
+hierarchy, then back to the owning page drawing. No join may depend on names,
+source UUID reuse, displayed text, list position, DOM order or geometry.

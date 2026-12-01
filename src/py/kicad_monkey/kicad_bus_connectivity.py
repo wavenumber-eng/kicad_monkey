@@ -66,6 +66,7 @@ class BusDriver:
     coord: CoordKey
     priority: KiCadDriverPriority
     kind: KiCadDriverKind
+    uuid: str = ""
 
 
 @dataclass
@@ -86,6 +87,8 @@ class BusSubgraph:
       driver, used by the cross-sheet merge.
     * ``members`` â€” the ordered list of expanded member names per
       :func:`expand_bus_label`. Empty when no chosen-name.
+    * ``repeated_aliases`` â€” aliases the chosen name's expansion met again
+      inside their own expansion; each is one scalar member of ``members``.
     """
 
     coords: Set[CoordKey] = field(default_factory=set)
@@ -95,6 +98,7 @@ class BusSubgraph:
     chosen_priority: KiCadDriverPriority = KiCadDriverPriority.NONE
     chosen_kind: KiCadDriverKind = KiCadDriverKind.NONE
     members: List[str] = field(default_factory=list)
+    repeated_aliases: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -317,6 +321,7 @@ def _attach_schematic_bus_drivers(
                     coord=snap_mm_to_iu(label.at_x, label.at_y),
                     priority=priority,
                     kind=kind,
+                    uuid=str(getattr(label, "uuid", "") or ""),
                 ),
                 out,
                 orphans,
@@ -334,6 +339,7 @@ def _attach_schematic_bus_drivers(
                     coord=snap_mm_to_iu(pin.at_x, pin.at_y),
                     priority=KiCadDriverPriority.SHEET_PIN,
                     kind=KiCadDriverKind.SHEET_PIN,
+                    uuid=str(getattr(pin, "uuid", "") or ""),
                 ),
                 out,
                 orphans,
@@ -375,7 +381,12 @@ def _resolve_bus_subgraph_names(
         subgraph.chosen_name = best.text
         subgraph.chosen_priority = best.priority
         subgraph.chosen_kind = best.kind
-        subgraph.members = list(expand_bus_label(best.text, bus_aliases))
+        subgraph.repeated_aliases = []
+        subgraph.members = list(
+            expand_bus_label(
+                best.text, bus_aliases, repeated_aliases=subgraph.repeated_aliases
+            )
+        )
 
 
 # ---------------------------------------------------------------------------

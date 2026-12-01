@@ -207,6 +207,13 @@ class TestExpandFormatCodes:
         )
         assert out == "Title: My Schematic, Date: 2026-05-09, Rev: A"
 
+    def test_nested_variables_resolve_six_times_like_kicad(self):
+        # KiCad's m_ResolveTextRecursionDepth defaults to 6
+        # (common/advanced_config.cpp:326; common/common.cpp:338-345).
+        chain = {f"V{index}": f"${{V{index + 1}}}" for index in range(8)}
+        chain["V8"] = "end"
+        assert expand_format_codes("${V0}", project_vars=chain) == "${V6}"
+
     def test_expands_paper_and_kicad_version(self):
         out = expand_format_codes(
             "${KICAD_VERSION} - ${PAPER}",
@@ -806,7 +813,9 @@ class TestSheetHeaderIntegration:
         assert "Rev: R2" in joined
         assert "Id: 1/2" in joined
 
-    def test_root_sheetname_expands_empty_but_child_sheetname_expands(self, tmp_path):
+    def test_root_and_child_sheetname_expand_to_their_sheet_names(self, tmp_path):
+        # KiCad 10.0.8 names the root sheet too (eeschema_helpers.cpp:188-195);
+        # the 10.99 builds left ${SHEETNAME} empty on the root page.
         from kicad_monkey import KiCadSchematic, schematic_to_ir
 
         (tmp_path / "custom.kicad_wks").write_text(
@@ -866,8 +875,7 @@ class TestSheetHeaderIntegration:
                 if (o.kind.value if hasattr(o.kind, "value") else o.kind) == "Text"
             ]
 
-        assert "Sheet=" in header_texts(root_doc)
-        assert "Sheet=RootName" not in header_texts(root_doc)
+        assert "Sheet=RootName" in header_texts(root_doc)
         assert "Sheet=ChildName" in header_texts(child_doc)
 
     def test_schematic_to_ir_loads_embedded_project_worksheet(self, tmp_path):

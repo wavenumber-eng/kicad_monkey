@@ -200,11 +200,14 @@ def _append_footprint_optional_settings(result: list, footprint: "Footprint") ->
 
 
 def _append_footprint_embedded_files(result: list, footprint: "Footprint") -> None:
+    from .kicad_sexp_preserve import append_unclaimed
+
     result.append(['embedded_fonts', 'yes' if footprint.embedded_fonts else 'no'])
 
-    if footprint.embedded_files:
+    if footprint.embedded_files or footprint._has_embedded_files or footprint._embedded_files_unknown:
         ef_elem: list = ['embedded_files']
         _append_object_sexps(ef_elem, footprint.embedded_files)
+        append_unclaimed(ef_elem, footprint._embedded_files_unknown)
         result.append(ef_elem)
 
 
@@ -252,6 +255,9 @@ class Footprint:
     clearance: Optional[float] = None
     zone_connect: Optional[int] = None
     unknown_elements: List[UnknownElement] = field(default_factory=list)
+    _has_embedded_files: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _embedded_files_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_atoms: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
@@ -265,8 +271,13 @@ class Footprint:
         descr = unquote_string(get_value(sexp, 'descr'))
         tags = unquote_string(get_value(sexp, 'tags'))
 
-        attr_elem = find_element(sexp, 'attr')
-        attr = list(attr_elem[1:]) if attr_elem else []
+        # KiCad accumulates footprint attribute flags across all declarations.
+        # Keep the acquired token order and multiplicity; membership is additive.
+        attr = [
+            value
+            for element in find_all_elements(sexp, 'attr')
+            for value in element[1:]
+        ]
 
         component_classes: List[ComponentClassRef] = []
         component_classes_elem = find_element(sexp, "component_classes")
@@ -297,10 +308,15 @@ class Footprint:
         embedded_fonts = get_value(sexp, 'embedded_fonts') == 'yes'
 
         embedded_files_elem = find_element(sexp, 'embedded_files')
+        has_embedded_files = embedded_files_elem is not None
         embedded_files = []
+        embedded_files_unknown: List[Any] = []
         if embedded_files_elem:
-            for file_elem in find_all_elements(embedded_files_elem, 'file'):
-                embedded_files.append(EmbeddedFile.from_sexp(file_elem))
+            for child in embedded_files_elem[1:]:
+                if isinstance(child, list) and child and child[0] == 'file':
+                    embedded_files.append(EmbeddedFile.from_sexp(child))
+                else:
+                    embedded_files_unknown.append(child)
 
         net_tie_pad_groups: List[PadNameGroup] = []
         net_tie_elem = find_element(sexp, "net_tie_pad_groups")
@@ -347,11 +363,15 @@ class Footprint:
         }
         unknown_elements = [
             UnknownElement(name=elem[0], raw_sexp=elem)
-            for elem in sexp[1:]
+            for elem in sexp[2:]
             if isinstance(elem, list) and len(elem) > 0 and elem[0] not in known_elements
         ]
+        unknown_atoms = [
+            elem for elem in sexp[2:]
+            if type(elem) is str and elem not in ("locked", "placed")
+        ]
 
-        return cls(
+        footprint = cls(
             library_link=library_link,
             layer=layer,
             at_x=x, at_y=y, at_angle=angle,
@@ -388,8 +408,15 @@ class Footprint:
             clearance=clearance,
             zone_connect=zone_connect,
             unknown_elements=unknown_elements,
+            _has_embedded_files=has_embedded_files,
+            _embedded_files_unknown=embedded_files_unknown,
+            _unknown_atoms=unknown_atoms,
             _raw_sexp=sexp
         )
+        from .kicad_footprint_primary_fields import _capture_primary_source_snapshot
+
+        _capture_primary_source_snapshot(footprint)
+        return footprint
 
     def to_sexp(self) -> list:
         result: list = ['footprint', QuotedString(self.library_link)]
@@ -404,6 +431,8 @@ class Footprint:
 
         _append_footprint_embedded_files(result, self)
         _append_object_sexps(result, self.unknown_elements)
+        for atom in self._unknown_atoms:
+            result.append(atom)
 
         return result
 

@@ -31,13 +31,13 @@ ships 63 footprints; pos export emits 56 (7 are excluded via
 from __future__ import annotations
 
 import csv
-import subprocess
+import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import KiCadSchematic, KiCadPcb, assemble
 from kicad_monkey.testing.corpus import get_kicad_upstream_qa_dir
 
@@ -74,9 +74,19 @@ def kicad_cli() -> Path:
     return Path(cli)
 
 
+def _staged_input(path: Path, out_dir: Path) -> Path:
+    """Copy the input's project folder; kicad-cli may write sidecar files next
+    to its input, and the corpus is read-only."""
+    stage = out_dir / "input"
+    if not stage.is_dir():
+        shutil.copytree(path.parent, stage)
+    return stage / path.name
+
+
 def _run_kicad_cli_pos(
     cli: Path, pcb_path: Path, out_dir: Path, variant: str | None,
 ) -> Path:
+    pcb_path = _staged_input(pcb_path, out_dir)
     out_path = out_dir / f"pos_{variant or 'default'}.csv"
     cmd = [str(cli), "pcb", "export", "pos", "--format", "csv"]
     if variant:
@@ -86,7 +96,7 @@ def _run_kicad_cli_pos(
         "-o", str(out_path),
         str(pcb_path),
     ])
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = run_kicad_cli(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(
             f"kicad-cli pos failed (rc={proc.returncode}):\n"

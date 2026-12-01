@@ -1,0 +1,62 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "drawing_rules",
+  "case": "strokes",
+  "origin": "hand_authored_synthetic_project",
+  "root_project": "strokes.kicad_pro",
+  "purpose": "Stroke widths and colours as a KiCad 10.0.8 schematic plot draws them, in a project whose default line width is 10 mil: a sheet with a white background, a border of no width and three sheet pins on its edges; a no-connect marker; a notes rectangle of no width and a notes line thinner than kicad-cli's plot minimum; a table whose border and separators have no width; an inductor whose black arcs start at its pins; and a symbol whose 10 mil bar has a 6 mil line and a pin ending at its middle.",
+  "license": "Project-authored test fixture",
+  "notes": [
+    "input/strokes.kicad_pcb is a shell board: tests/data/kicad_10_0_8_default_board.kicad_pcb (what kicad-cli 10.0.8 `pcb upgrade --force` saves from a header-only board) plus one Edge.Cuts gr_rect added through KiCad Monkey's KiCadPcb.add_object.",
+    "input/child.kicad_sch is the sheet's empty child page."
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg/strokes.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg strokes.kicad_sch",
+        "sha256": "25872b041920ce27e09f0f4df4341b1f36290588589c220676198a98a079a0dd"
+      },
+      {
+        "path": "reference_output/svg_bare/strokes.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare strokes.kicad_sch",
+        "sha256": "77a064a9728a4e424a623bb27d6e43b2e55d3f1067a8c9f46bdaaa3dc0d21f91"
+      },
+      {
+        "path": "reference_output/svg/strokes-Child.svg",
+        "kind": "sch_svg",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --output svg strokes.kicad_sch",
+        "sha256": "deba2c25381ccc9cac3dab19ca803ab017882a778d28ce0f141a25f59e51214c"
+      },
+      {
+        "path": "reference_output/svg_bare/strokes-Child.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare strokes.kicad_sch",
+        "sha256": "0bf65880cc832578e8539e8f191979096bdae5a92dd1ba9a392b821fbc58a4e3"
+      }
+    ],
+    "kicad_cli_version": "10.0.8",
+    "kicad_cli_about_version": "10.0.8, release build",
+    "captured": "2026-11-19"
+  },
+  "files": [
+    {
+      "path": "input/child.kicad_sch",
+      "sha256": "d9d1fc88054393e0ca5822c8d80fe07481ca850e670ebcd2f1cc1b4844eb16c7"
+    },
+    {
+      "path": "input/strokes.kicad_pcb",
+      "sha256": "0ff5df473cf1889e2c817a702ba970aba27aca5305293c0009b991f451197d2e"
+    },
+    {
+      "path": "input/strokes.kicad_pro",
+      "sha256": "d5ad999a76cb18adf3e056b389639671276d75f69d1414e4c40cd80d55f4c8d1"
+    },
+    {
+      "path": "input/strokes.kicad_sch",
+      "sha256": "456ef951a43d5309fd836d93f9eee82696c8cfc983c369bfe5b1e8619754d554"
+    }
+  ]
+}

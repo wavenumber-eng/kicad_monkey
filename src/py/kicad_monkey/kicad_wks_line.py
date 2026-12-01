@@ -9,54 +9,53 @@ S-expression format:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_base import find_element, get_value, unquote_string
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_base import find_element, unquote_string
 from .kicad_wks_primitives import WksPoint, WksRepeat, parse_option
 
 
-# Sentinel for "linewidth not set" — the parsed-from-source case where the
-# field is absent (so emit must skip it). 0.0 is an in-range value (KiCad
-# writes a non-zero linewidth only when it diverges from the model default,
-# and won't write 0.0), so float NaN is the safest sentinel.
+# Sentinel for "linewidth not set"
 import math
 _LINEWIDTH_UNSET = float('nan')
 
 
 @dataclass
 class WksLine:
-    """Line element in a worksheet.
-
-    Lines are drawn from start to end position, with optional
-    corner reference for each endpoint.
-    """
+    """Line element in a worksheet."""
     start: WksPoint = field(default_factory=WksPoint)
     end: WksPoint = field(default_factory=WksPoint)
-    # Track "absent vs. explicit" so we can round-trip files that omit
-    # (linewidth) (KiCad only emits when non-default per
-    # ds_data_model_io.cpp:345).
     linewidth: float = field(default=_LINEWIDTH_UNSET)
     name: str = ""
     comment: str = ""
     option: str = ""  # "" / "page1only" / "notonpage1"
     repeat: WksRepeat = field(default_factory=WksRepeat)
 
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'WksLine':
         """Parse from (line ...) element."""
-        # Parse start and end points
-        start = cls._parse_point(sexp, 'start')
-        end = cls._parse_point(sexp, 'end')
+        reader = SexpReader(sexp, start_index=1)
+        start_elem = reader.take_last('start')
+        end_elem = reader.take_last('end')
+        start = cls._parse_point(['line', start_elem] if start_elem else [], 'start')
+        end = cls._parse_point(['line', end_elem] if end_elem else [], 'end')
 
-        lw_elem = find_element(sexp, 'linewidth')
+        lw_elem = reader.take_last('linewidth')
         linewidth = float(lw_elem[1]) if lw_elem and len(lw_elem) > 1 else _LINEWIDTH_UNSET
-        name = unquote_string(get_value(sexp, 'name', ''))
-        comment = unquote_string(get_value(sexp, 'comment', ''))
-        option = parse_option(sexp)
-        repeat = WksRepeat.from_sexp(sexp)
+        name = unquote_string(reader.take_value('name', ''))
+        comment = unquote_string(reader.take_value('comment', ''))
+        opt_elem = reader.take_last('option')
+        option = parse_option(['line', opt_elem] if opt_elem else [])
+        repeat_count = int(reader.take_value('repeat', 1))
+        incr_x = float(reader.take_value('incrx', 0.0))
+        incr_y = float(reader.take_value('incry', 0.0))
+        incr_label = int(reader.take_value('incrlabel', 0))
+        repeat = WksRepeat(count=repeat_count, incr_x=incr_x, incr_y=incr_y, incr_label=incr_label)
 
         return cls(
             start=start,
@@ -66,6 +65,7 @@ class WksLine:
             comment=comment,
             option=option,
             repeat=repeat,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -110,4 +110,5 @@ class WksLine:
         if self.comment:
             result.append(['comment', QuotedString(self.comment)])
 
+        append_unclaimed(result, self._unknown_sexp)
         return result

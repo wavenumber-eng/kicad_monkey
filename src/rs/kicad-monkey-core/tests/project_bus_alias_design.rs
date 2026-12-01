@@ -1,11 +1,17 @@
 use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
+use kicad_monkey_core::testing::synthetics::synthetic_case;
 use kicad_monkey_core::{
-    SchematicBundleIndex, SchematicBundleLimits, SchematicDesignNetLimits, SourceBundle,
-    SourceBundleErrorKind, SourceBundleLimits, build_schematic_scalar_design_nets,
+    KiCadDiagnosticCode, KiCadDiagnosticSeverity, KiCadSchematicCompilation, SchematicBundleIndex,
+    SourceBundle, build_schematic_scalar_design_nets,
 };
 use std::path::PathBuf;
+
+/// The `bus_alias/project_hierarchy` case and its project stem.
+const HIERARCHY: (&str, &str) = ("project_hierarchy", "project_bus_alias_hierarchy");
+/// The `bus_alias/cycle` case and its project stem.
+const CYCLE: (&str, &str) = ("cycle", "bus_alias_cycle");
 
 #[test]
 fn project_only_alias_fixture_matches_the_kicad_hierarchy_oracle() {
@@ -17,8 +23,7 @@ fn project_only_alias_fixture_matches_the_kicad_hierarchy_oracle() {
             members: vec!["CTRL_A".to_owned(), "CTRL_B".to_owned()],
         }]
     );
-    let design = build_schematic_scalar_design_nets(&index, 1, Default::default())
-        .expect("project bus-alias design");
+    let design = build_schematic_scalar_design_nets(&index, 1).expect("project bus-alias design");
     let terminals = design
         .nets
         .iter()
@@ -27,74 +32,6 @@ fn project_only_alias_fixture_matches_the_kicad_hierarchy_oracle() {
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(terminals["/CTRL_A"], ["TP1.1", "TP101.1"]);
     assert_eq!(terminals["/CTRL_B"], ["TP102.1", "TP2.1"]);
-}
-
-#[test]
-fn project_alias_bundle_and_design_limits_accept_exact_and_reject_one_under() {
-    let bundle = fixture_bundle();
-    let exact = SchematicBundleLimits {
-        max_bus_aliases_per_source: 1,
-        max_bus_alias_members_per_source: 2,
-        ..SchematicBundleLimits::default()
-    };
-    SchematicBundleIndex::build(&bundle, exact).expect("exact project alias limits");
-    for limits in [
-        SchematicBundleLimits {
-            max_bus_aliases_per_source: 0,
-            ..exact
-        },
-        SchematicBundleLimits {
-            max_bus_alias_members_per_source: 1,
-            ..exact
-        },
-    ] {
-        let error = SchematicBundleIndex::build(&bundle, limits).expect_err("one under");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    }
-
-    let compact = project_alias_limit_bundle();
-    SchematicBundleIndex::build(
-        &compact,
-        SchematicBundleLimits {
-            max_bus_aliases_per_source: 1,
-            max_bus_alias_members_per_source: 2,
-            max_decoded_string_bytes: 3,
-            ..exact
-        },
-    )
-    .expect("exact project alias string budget");
-    let error = SchematicBundleIndex::build(
-        &compact,
-        SchematicBundleLimits {
-            max_bus_aliases_per_source: 1,
-            max_bus_alias_members_per_source: 2,
-            max_decoded_string_bytes: 2,
-            ..exact
-        },
-    )
-    .expect_err("one-under project alias string budget");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-
-    let index = fixture_index();
-    build_schematic_scalar_design_nets(
-        &index,
-        1,
-        SchematicDesignNetLimits {
-            max_design_bus_aliases: 1,
-            ..SchematicDesignNetLimits::default()
-        },
-    )
-    .expect("exact project alias design limit");
-    let error = build_schematic_scalar_design_nets(
-        &index,
-        1,
-        SchematicDesignNetLimits {
-            max_design_bus_aliases: 0,
-            ..SchematicDesignNetLimits::default()
-        },
-    )
-    .expect_err("one-under project alias design limit");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
 }
 
 #[test]
@@ -116,24 +53,94 @@ fn project_aliases_override_legacy_and_keep_unrelated_legacy_aliases() {
     assert_eq!(merged_net_count(&unrelated), 2);
 }
 
+/// Two project aliases that refer to each other no longer stop connectivity:
+/// the repeat is one scalar bus member, and every net compiles.
 #[test]
-fn project_origin_alias_cycle_fails_closed() {
+fn project_origin_alias_cycle_compiles() {
     let bundle = modified_fixture_bundle(
         serde_json::json!({"CTRL": ["SECOND"], "SECOND": ["CTRL"]}),
         &[],
     );
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("cyclic aliases remain valid project JSON");
-    let error = build_schematic_scalar_design_nets(&index, 1, Default::default())
-        .expect_err("project alias cycle");
-    assert_eq!(error.kind, SourceBundleErrorKind::Schematic);
-    assert!(error.message.contains("bus alias cycle"));
+    let index =
+        SchematicBundleIndex::build(&bundle).expect("cyclic aliases remain valid project JSON");
+    let design = build_schematic_scalar_design_nets(&index, 1).expect("a cycle compiles");
+    assert!(!design.nets.is_empty());
+}
+
+/// `bus_alias/cycle`: `CTRL` lists `CYCLE`, which lists `CTRL`. The
+/// terminal-bearing members keep KiCad's nets (its CLI 10.0.8 netlist in
+/// `reference_output/`), and each bus that chose `{CTRL}` reports one
+/// `bus_alias_cycle` warning on its label.
+#[test]
+fn bus_alias_cycle_fixture_matches_the_kicad_oracle_and_reports_the_cycle() {
+    let compilation = KiCadSchematicCompilation::build(case_bundle(CYCLE, "bus-alias-cycle"))
+        .expect("the cycle fixture compiles");
+    let mut nets = compilation
+        .scalar()
+        .nets
+        .iter()
+        .filter(|net| !net.terminals.is_empty())
+        .map(|net| (net.name.as_str(), terminal_refs(net)))
+        .collect::<Vec<_>>();
+    nets.sort();
+    assert_eq!(
+        nets,
+        [
+            ("/CTRL_A", vec!["TP1.1".to_owned(), "TP101.1".to_owned()]),
+            ("/CTRL_B", vec!["TP102.1".to_owned(), "TP2.1".to_owned()]),
+        ]
+    );
+    let oracle =
+        std::fs::read_to_string(case_root(CYCLE.0).join("../reference_output/bus_alias_cycle.xml"))
+            .expect("KiCad oracle");
+    for (name, nodes) in [("/CTRL_A", ["TP1", "TP101"]), ("/CTRL_B", ["TP102", "TP2"])] {
+        let net = oracle
+            .split("<net ")
+            .find(|net| net.contains(&format!("name=\"{name}\"")))
+            .expect("oracle net");
+        for node in nodes {
+            assert!(
+                net.contains(&format!("ref=\"{node}\" pin=\"1\"")),
+                "{name} {node}"
+            );
+        }
+    }
+    let rows = compilation
+        .diagnostics()
+        .iter()
+        .filter(|row| row.severity() != KiCadDiagnosticSeverity::Info)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    for row in &rows {
+        assert_eq!(row.code, KiCadDiagnosticCode::BusAliasCycle);
+        assert_eq!(row.severity(), KiCadDiagnosticSeverity::Warning);
+        assert_eq!(row.object_kind, "label");
+        assert!(row.object_uuid.is_some());
+        assert!(row.occurrence.is_some());
+        assert!(
+            row.message
+                .contains("\"CTRL\" repeats inside its own expansion"),
+            "{}",
+            row.message
+        );
+        assert!(!row.code.concerns_drawing());
+    }
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.source_path.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        [
+            "bus-alias-cycle/bus_alias_cycle.kicad_sch",
+            "bus-alias-cycle/member_sheet.kicad_sch",
+        ]
+        .into_iter()
+        .collect()
+    );
 }
 
 fn merged_net_count(bundle: &SourceBundle) -> usize {
-    let index = SchematicBundleIndex::build(bundle, SchematicBundleLimits::default())
-        .expect("project alias index");
-    build_schematic_scalar_design_nets(&index, 1, Default::default())
+    let index = SchematicBundleIndex::build(bundle).expect("project alias index");
+    build_schematic_scalar_design_nets(&index, 1)
         .expect("project alias design")
         .nets
         .iter()
@@ -149,24 +156,32 @@ fn terminal_refs(net: &kicad_monkey_core::SchematicDesignNet) -> Vec<String> {
 }
 
 fn fixture_index() -> SchematicBundleIndex {
-    SchematicBundleIndex::build(&fixture_bundle(), SchematicBundleLimits::default())
-        .expect("project bus-alias schematic index")
+    SchematicBundleIndex::build(&fixture_bundle()).expect("project bus-alias schematic index")
+}
+
+/// The `input/` folder of the `bus_alias/<case>` synthetic case.
+fn case_root(case: &str) -> PathBuf {
+    synthetic_case("bus_alias", case)
+        .expect("bus_alias synthetic case")
+        .join("input")
 }
 
 fn fixture_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join("tests/cases/project_bus_alias_hierarchy/input")
+    case_root(HIERARCHY.0)
 }
 
 fn fixture_bundle() -> SourceBundle {
-    let root = fixture_root();
+    case_bundle(HIERARCHY, "project-bus-alias")
+}
+
+/// One alias case's project, root and child sheet under `folder` in the bundle.
+fn case_bundle((case, stem): (&str, &str), folder: &str) -> SourceBundle {
+    let root = case_root(case);
+    let project = format!("{stem}.kicad_pro");
+    let schematic = format!("{stem}.kicad_sch");
     let files = [
-        ("project_bus_alias_hierarchy.kicad_pro", SourceKind::Project),
-        (
-            "project_bus_alias_hierarchy.kicad_sch",
-            SourceKind::Schematic,
-        ),
+        (project.as_str(), SourceKind::Project),
+        (schematic.as_str(), SourceKind::Schematic),
         ("member_sheet.kicad_sch", SourceKind::Schematic),
     ];
     let buffers = files
@@ -175,22 +190,9 @@ fn fixture_bundle() -> SourceBundle {
         .collect::<Vec<_>>();
     let paths = files
         .iter()
-        .map(|(name, kind)| (format!("project-bus-alias/{name}"), *kind))
+        .map(|(name, kind)| (format!("{folder}/{name}"), *kind))
         .collect::<Vec<_>>();
     source_bundle(&paths, buffers)
-}
-
-fn project_alias_limit_bundle() -> SourceBundle {
-    source_bundle(
-        &[
-            ("limits/design.kicad_pro".to_owned(), SourceKind::Project),
-            ("limits/design.kicad_sch".to_owned(), SourceKind::Schematic),
-        ],
-        vec![
-            br#"{"schematic":{"bus_aliases":{"A":["B","C"]}}}"#.to_vec(),
-            b"(kicad_sch)".to_vec(),
-        ],
-    )
 }
 
 fn modified_fixture_bundle(
@@ -259,7 +261,6 @@ fn source_bundle(paths: &[(String, SourceKind)], buffers: Vec<Vec<u8>>) -> Sourc
             version: "a0".to_owned(),
         },
         buffers,
-        SourceBundleLimits::default(),
     )
     .expect("project alias source bundle")
 }

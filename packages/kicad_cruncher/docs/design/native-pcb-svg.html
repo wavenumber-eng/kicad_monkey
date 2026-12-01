@@ -4,7 +4,8 @@
 <body><main>
 <h1>Native PCB SVG foundation</h1>
 <p>The native <code>toon</code> command is public. The native <code>pcb-svg</code>
-adapter remains under development. Their shared Rust infrastructure retains
+command is dispatched, and <code>toon</code> is one of its built-in configs drawn
+through the same pipeline. Their shared Rust infrastructure retains
 one typed, source-bound board plotter artifact. Physical rendering uses
 <code>kicad-monkey-svg</code> directly; equal viewport and presentation requests
 reuse the completed artifact. Layer geometry remains available through the typed
@@ -18,10 +19,11 @@ generate JSON Schema, TypeScript editor types and Rust data types; append
 presence are retained: an omitted property, an empty list/object, and explicit
 null where allowed remain distinct.</p>
 <p>Generated Rust types represent data; Serde decoding alone does not enforce all
-JSON Schema constraints. Runtime schema validation must precede native
-<code>pcb-svg</code> config decoding and merging before that adapter is exposed.
-The initial native <code>toon</code> surface deliberately has explicit CLI
-defaults and does not claim compatibility with <code>pcb.svg.config</code>.</p>
+JSON Schema constraints. Native <code>pcb-svg</code> overlays an authored config
+on <code>resources/pcb.svg.default.jsonc</code> and decodes the merged config
+into those types; it has no runtime JSON Schema validation yet. Native
+<code>toon</code> reads its preset, <code>resources/toon.config.json</code>, as a
+<code>pcb.svg.config</code>.</p>
 <h2>Models and fitting</h2>
 <p>Native commands support embedded models only. This intentionally differs from
 the existing Python SVG command's external STEP lookup. The reader uses public
@@ -97,8 +99,8 @@ the exact operation catalog, and rejects a different release or C ABI generation
 The release-source manifest binds qualified Windows x64, Linux x64, Linux ARM64
 and macOS ARM64 archives and their SHA-256 values. Extraction also verifies the
 clean-source build attestation, executable digest and bundled licenses.</p>
-<p>Native <code>pcb-svg</code> still requires command dispatch and the remaining
-report-oriented virtual layers. Native Toon consumes embedded
+<p>Native <code>pcb-svg</code> still requires runtime schema validation and the
+remaining report-oriented virtual layers. Native Toon consumes embedded
 STEP/STP models from footprint or board scope, but does not resolve
 project-relative paths, <code>${KIPRJMOD}</code>, absolute paths, or KiCad
 3D-model environment variables while rendering; those references are reported

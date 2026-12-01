@@ -1039,6 +1039,48 @@ def test_schematic_image_to_op_extracts_png_dimensions_and_scale():
     assert op.payload["stroke_color"] == LAYER_NOTES
 
 
+def test_deeply_nested_unknown_form_does_not_stop_the_page(tmp_path):
+    """Twin of the Rust test of the same name. The tree builder is iterative,
+    so a form nested far deeper than any KiCad token loads and the page draws.
+    KiCad refuses a file with an unknown top-level token
+    (sch_io_kicad_sexpr_parser.cpp:3567); KiCad Monkey ignores the form."""
+    depth = 200_000
+    root = tmp_path / "root.kicad_sch"
+    root.write_text(
+        '(kicad_sch (version 20250114) (uuid root) (paper "A4")'
+        ' (wire (pts (xy 0 0) (xy 10 0)) (uuid w)) '
+        + "(n " * depth
+        + ")" * depth
+        + ")",
+        encoding="utf-8",
+    )
+    sch = KiCadSchematic.load_page(root)
+    assert not sch.placeholder
+    assert sch.load_diagnostics == []
+    diagnostics: list = []
+    doc = schematic_to_ir(sch, source_path="root.kicad_sch", diagnostics=diagnostics)
+    assert [record.kind for record in doc.records] == ["sheet_header", "wire"]
+    assert diagnostics == []
+
+
+def test_undecodable_image_is_left_out_with_an_error_and_the_rest_draws():
+    """Twin of the Rust plotter's per-object containment: one object KiCad
+    Monkey cannot draw is left out with an ``object_not_drawn`` error and the
+    rest of the page is drawn."""
+    sch = KiCadSchematic.from_text(
+        '(kicad_sch (version 20231120) (generator eeschema) (uuid root) (paper "A4")'
+        ' (image (at 50 50) (uuid "bad-image") (data "bm90IGFuIGltYWdl"))'
+        ' (wire (pts (xy 0 0) (xy 10 0)) (uuid "kept-wire")))'
+    )
+    diagnostics: list = []
+    doc = schematic_to_ir(sch, source_path="root.kicad_sch", diagnostics=diagnostics)
+    assert [record.kind for record in doc.records] == ["sheet_header", "wire"]
+    assert [
+        (row.code, row.severity.value, row.object_kind, row.object_uuid)
+        for row in diagnostics
+    ] == [("object_not_drawn", "error", "image", "bad-image")]
+
+
 def test_schematic_image_to_op_uses_png_physical_density_when_present():
     data_b64 = _png_b64(407, 407, pixels_per_meter=3780)
     img = SchImage(
@@ -1616,7 +1658,9 @@ def test_symbol_instance_zero_length_vertical_pin_text_keeps_orientation():
     name_op = text_ops[1]
 
     assert number_op.payload["text"] == "5"
-    assert number_op.payload["x"] == 9_746_000
+    # KiCad 10.0.8: PIN_TEXT_MARGIN 4 mil + 6 mil pen + the 4 mil pin-text
+    # offset at the default text_offset_ratio 0.15 (sch_pin.cpp:910-914).
+    assert number_op.payload["x"] == 10_000_000 - 101_600 - 152_400 - 101_600
     assert number_op.payload["y"] == 20_000_000
     assert number_op.payload["orient_deg"] == pytest.approx(90.0)
 
@@ -1625,6 +1669,21 @@ def test_symbol_instance_zero_length_vertical_pin_text_keeps_orientation():
     assert name_op.payload["y"] == 19_492_000
     assert name_op.payload["orient_deg"] == pytest.approx(90.0)
     assert name_op.payload["h_align"] == KiCadHorizAlign.LEFT.value
+
+
+@pytest.mark.parametrize(
+    ("ratio", "offset_nm"),
+    [(0.0, 0), (0.15, 101_600), (0.3, 177_800), (0.1875, 127_000)],
+)
+def test_pin_text_offset_follows_kicad_10_0_8(ratio, offset_nm):
+    """``KiROUND(24 * text_offset_ratio)`` mils (KiCad 9773c27e0f).
+
+    Twin of the Rust ``pin_text_offset_nm``; the parity vector
+    ``pin-text-offset-every-orientation-and-root-sheet-name`` places it.
+    """
+    from kicad_monkey.kicad_schematic_to_ir import _pin_text_offset_nm
+
+    assert _pin_text_offset_nm(ratio) == offset_nm
 
 
 def test_symbol_instance_pin_text_skips_zero_sized_name_and_number():

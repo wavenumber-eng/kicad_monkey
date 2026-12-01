@@ -1,4 +1,4 @@
-use crate::{SchematicDefinition, SchematicPoint, SourceBundleError, SourceBundleErrorKind};
+use crate::{SchematicDefinition, SchematicPoint, SourceBundleError};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
@@ -10,24 +10,14 @@ pub(super) struct WirePointUnion {
 }
 
 impl WirePointUnion {
-    pub(super) fn point_count(&self) -> usize {
-        self.points.len()
-    }
-
     pub(super) fn add(
         &mut self,
         point: SchematicPoint,
-        max_points: usize,
-        definition: &SchematicDefinition,
+        _max_points: usize,
+        _definition: &SchematicDefinition,
     ) -> Result<usize, SourceBundleError> {
         if let Some(index) = self.index_by_point.get(&point) {
             return Ok(*index);
-        }
-        if self.points.len() >= max_points {
-            return Err(limit_error(
-                definition,
-                "schematic wire graph point count exceeds its limit",
-            ));
         }
         let index = self.points.len();
         self.index_by_point.insert(point, index);
@@ -84,18 +74,12 @@ impl WirePointUnion {
 
     pub(super) fn ensure_group_limit(
         &mut self,
-        max_groups: usize,
-        definition: &SchematicDefinition,
+        _max_groups: usize,
+        _definition: &SchematicDefinition,
     ) -> Result<(), SourceBundleError> {
         let mut roots = HashSet::new();
         for index in 0..self.points.len() {
             let root = self.root(index);
-            if !roots.contains(&root) && roots.len() >= max_groups {
-                return Err(limit_error(
-                    definition,
-                    "schematic wire subgraph count exceeds its limit",
-                ));
-            }
             roots.insert(root);
         }
         Ok(())
@@ -103,28 +87,14 @@ impl WirePointUnion {
 
     pub(super) fn groups(
         &mut self,
-        max_groups: usize,
-        definition: &SchematicDefinition,
+        _max_groups: usize,
+        _definition: &SchematicDefinition,
     ) -> Result<Vec<(usize, Vec<SchematicPoint>)>, SourceBundleError> {
         let mut groups = BTreeMap::<usize, Vec<SchematicPoint>>::new();
         for index in 0..self.points.len() {
             let root = self.root(index);
-            if !groups.contains_key(&root) && groups.len() >= max_groups {
-                return Err(limit_error(
-                    definition,
-                    "schematic wire subgraph count exceeds its limit",
-                ));
-            }
             groups.entry(root).or_default().push(self.points[index]);
         }
         Ok(groups.into_iter().collect())
     }
-}
-
-fn limit_error(definition: &SchematicDefinition, message: &str) -> SourceBundleError {
-    SourceBundleError::new(
-        SourceBundleErrorKind::ResourceLimit,
-        Some(&definition.source_path),
-        message,
-    )
 }

@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,14 +28,23 @@ _MANIFEST_PATH = _PROJECT_ROOT / "docs" / "contracts" / "command_manifest.a0.jso
 
 def _run_cli(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run the current checkout's CLI through the active Python environment."""
-    return subprocess.run(
-        [sys.executable, "-m", "kicad_cruncher", *args],
-        cwd=_PROJECT_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # The kcr process, and any kicad-cli it starts, reads a fresh empty
+    # KICAD_CONFIG_HOME, never the real KiCad configuration.
+    # A test that stages its own scratch config passes it in ``env``.
+    with tempfile.TemporaryDirectory(
+        prefix="kicad-config-home-", ignore_cleanup_errors=True
+    ) as home:
+        run_env = dict(os.environ if env is None else env)
+        if env is None or "KICAD_CONFIG_HOME" not in env:
+            run_env["KICAD_CONFIG_HOME"] = home
+        return subprocess.run(
+            [sys.executable, "-m", "kicad_cruncher", *args],
+            cwd=_PROJECT_ROOT,
+            env=run_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def _manifest_commands() -> list[str]:
@@ -98,19 +108,22 @@ def test_kicad_help_exposes_runtime_helpers() -> None:
 
 
 def test_design_help_describes_design_json_contents() -> None:
-    """Verify design help explains the broader design review payload."""
+    """Verify design help explains the D0 design review payload and options."""
     result = _run_cli("design", "--help")
 
     assert result.returncode == 0, result.stderr
     assert "design review bundle" in result.stdout
-    assert "enriched black-and-white schematic SVGs" in result.stdout
-    assert "enriched PCB copper-layer SVGs" in result.stdout
-    assert "KiCad-native netlist JSON" in result.stdout
-    assert "KiCad S-expression netlist" in result.stdout
-    assert "project metadata" in result.stdout
-    assert "schematic hierarchy" in result.stdout
-    assert "components" in result.stdout
-    assert "nets" in result.stdout
+    assert "review_summary.json" in result.stdout
+    assert "bom.csv" in result.stdout
+    assert "notes.json" in result.stdout
+    assert "compilation.json" in result.stdout
+    assert ".layout.json" in result.stdout
+    assert "pnp.csv" in result.stdout
+    assert "board_summary.json" in result.stdout
+    assert "routing_context.json" in result.stdout
+    assert "--variant" in result.stdout
+    assert "--include-source-docs" in result.stdout
+    assert "--no-color" in result.stdout
 
 
 def test_lib_extract_help_describes_lib_cruncher_extraction() -> None:
@@ -552,16 +565,6 @@ def test_kicad_stop_all_confirms_matching_processes(
     ]
 
 
-def test_schematic_clean_is_deferred_json() -> None:
-    """Verify the schematic clean command group exists without mutation behavior."""
-    result = _run_cli("schematic", "clean")
-
-    assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout)
-    assert payload["schema"] == "kicad_cruncher.schematic.clean.plan.a0"
-    assert payload["status"] == "deferred"
-
-
 def test_cli_help_lists_commands_alphabetically() -> None:
     """Verify that root help presents commands in alphabetical order."""
     expected_commands = _manifest_commands()
@@ -655,3 +658,87 @@ def test_resolve_output_dir_defaults_to_command_subfolder(
     )
     assert local_library_dir == Path("local-library")
     assert (tmp_path / "local-library").is_dir()
+
+
+def test_unknown_command_and_group_without_subaction_show_full_help() -> None:
+    """Bad root command shows the same command list as no-args; group cmds show subparser help."""
+    no_args = _run_cli()
+    assert no_args.returncode == 0
+    bad = _run_cli("not-a-real-cmd")
+    assert bad.returncode == 2
+    assert bad.stdout == ""
+    assert no_args.stdout.strip() in bad.stderr
+    assert "invalid choice: 'not-a-real-cmd'" in bad.stderr
+    assert "(choose from" not in bad.stderr
+
+    for group_cmd in ("kicad", "pcb", "plugin", "project"):
+        res = _run_cli(group_cmd)
+        assert res.returncode == 2, f"{group_cmd}: {res.stdout} {res.stderr}"
+        assert res.stdout == "", f"{group_cmd} leaked stdout: {res.stdout}"
+        assert "usage:" in res.stderr, f"{group_cmd} missing subparser help: {res.stderr}"
+
+
+def test_health_heuristics_exempt_tp_fid_mh_and_flag_real_missing_models(tmp_path: Path) -> None:
+    """1-pad TP/FID/MH, board_only, and DNP are exempt; multi-pin U1 & 2-pin TP2 still warn."""
+    proj = tmp_path / "demo.kicad_pro"
+    proj.write_text('{"meta": {"filename": "demo.kicad_pro"}}\n', encoding="utf-8")
+    wrl_model = tmp_path / "legacy_only.wrl"
+    wrl_model.write_text("#VRML V2.0 utf8\n", encoding="utf-8")
+    pcb = tmp_path / "demo.kicad_pcb"
+    pcb.write_text(
+        f"""(kicad_pcb (version 20240108) (generator pcbnew)
+          (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) (44 "Edge.Cuts" user))
+          (gr_rect (start 0 0) (end 40 20) (stroke (width 0.1)) (layer "Edge.Cuts"))
+          (footprint "TestPoint:TestPoint_Pad_D1.0mm" (layer "F.Cu") (at 5 5)
+            (property "Reference" "TP1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd circle (at 0 0) (size 1.0 1.0) (layers "F.Cu")))
+          (footprint "Fiducial:Fiducial_1mm_Mask2mm" (layer "F.Cu") (at 8 5)
+            (property "Reference" "FID1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd circle (at 0 0) (size 1.0 1.0) (layers "F.Cu")))
+          (footprint "MountingHole:MountingHole_3.2mm" (layer "F.Cu") (at 12 5)
+            (property "Reference" "H1" (at 0 0) (layer "F.SilkS"))
+            (pad "" np_thru_hole circle (at 0 0) (size 3.2 3.2) (drill 3.2) (layers "*.Cu")))
+          (footprint "Symbol:Logo_BoardOnly" (layer "F.Cu") (at 16 5) (attr board_only)
+            (property "Reference" "G1" (at 0 0) (layer "F.SilkS")))
+          (footprint "Resistor_SMD:R_0603" (layer "F.Cu") (at 20 5) (attr smd dnp)
+            (property "Reference" "R9" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu"))
+            (pad "2" smd rect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu")))
+          (footprint "Package_SO:SOIC-8" (layer "F.Cu") (at 26 5)
+            (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at -2 -1) (size 1.0 0.6) (layers "F.Cu"))
+            (pad "2" smd rect (at -2 1) (size 1.0 0.6) (layers "F.Cu")))
+          (footprint "Connector_PinHeader:PinHeader_1x02" (layer "F.Cu") (at 32 5)
+            (property "Reference" "TP2" (at 0 0) (layer "F.SilkS"))
+            (pad "1" thru_hole rect (at 0 0) (size 1.7 1.7) (drill 1.0) (layers "*.Cu"))
+            (pad "2" thru_hole oval (at 2.54 0) (size 1.7 1.7) (drill 1.0) (layers "*.Cu")))
+          (footprint "Package_SO:SOT-23" (layer "F.Cu") (at 36 12)
+            (property "Reference" "Q1" (at 0 0) (layer "F.SilkS"))
+            (pad "1" smd rect (at -1 0) (size 0.6 0.8) (layers "F.Cu"))
+            (pad "2" smd rect (at 1 0) (size 0.6 0.8) (layers "F.Cu"))
+            (model "{wrl_model.as_posix()}")))""",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "health_out"
+    res = _run_cli("health", str(proj), "-o", str(out_dir), "--show-exempt", "--no-color")
+    assert res.returncode == 0, res.stderr
+    assert res.stdout == ""
+    assert "Project Health" in res.stderr
+    assert "Missing 3D Models" in res.stderr
+    assert "WRL-only models" in res.stderr
+    assert "Ignored (expected model-less: 5)" in res.stderr
+
+    report = json.loads((out_dir / "project_health.json").read_text(encoding="utf-8"))
+    summary = report["summary"]
+    issues = report["issues"]
+    actionable_refs = sorted(
+        d for item in issues["footprints_without_models"] for d in item["designators"]
+    )
+    exempt_refs = sorted(
+        d for item in issues["exempt_footprints_without_models"] for d in item["designators"]
+    )
+    assert actionable_refs == ["TP2", "U1"]
+    assert exempt_refs == ["FID1", "G1", "H1", "R9", "TP1"]
+    assert summary["wrl_only_models"] == 1
+    assert summary["fitted_footprints"] == 3  # Q1 (modeled) + U1 + TP2
+    assert summary["modeled_footprints"] == 1

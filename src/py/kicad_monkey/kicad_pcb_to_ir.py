@@ -374,14 +374,93 @@ def _text_op_from_render_cache_request(
     return _op_with_render_cache_payload(op, request, footprint=footprint)
 
 
+def _kiround(value: float) -> int:
+    """KiCad's ``KiROUND``: round half away from zero (``std::llround``)."""
+    floor = math.floor(value)
+    fraction = value - floor
+    if fraction > 0.5 or (fraction == 0.5 and value > 0):
+        return int(floor) + 1
+    return int(floor)
+
+
+def _kicad_rotate_point(point: Sequence[int], origin: tuple[int, int], angle_deg: float) -> list[int]:
+    """KiCad 10.0.8's integer ``RotatePoint`` about a centre.
+
+    libs/kimath/src/trigo.cpp:229-278: the angle normalized to [0, 360)
+    (``EDA_ANGLE::Normalize``, libs/kimath/include/geometry/eda_angle.h:229-238),
+    quarter turns exact, 45-degree sines and cosines exact (``:178-213``), and
+    each coordinate rounded half away from zero. The angle tests are KiCad's
+    own exact comparisons.
+    """
+    x = int(point[0]) - origin[0]
+    y = int(point[1]) - origin[1]
+    angle = angle_deg % 360.0
+    if angle >= 360.0:
+        angle -= 360.0
+    if angle == 0.0:
+        rx, ry = x, y
+    elif angle == 90.0:
+        rx, ry = y, -x
+    elif angle == 180.0:
+        rx, ry = -x, -y
+    elif angle == 270.0:
+        rx, ry = -y, x
+    else:
+        half = math.sqrt(0.5)
+        sin_cos = {45.0: (half, half), 135.0: (half, -half), 225.0: (-half, -half), 315.0: (-half, half)}
+        if angle in sin_cos:
+            sin, cos = sin_cos[angle]
+        else:
+            sin, cos = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+        rx, ry = _kiround(y * sin + x * cos), _kiround(y * cos - x * sin)
+    return [rx + origin[0], ry + origin[1]]
+
+
+def _kicad_knockout_box(
+    points: Sequence[Sequence[int]], origin: tuple[int, int], angle_deg: float, margin: int
+) -> list[list[int]]:
+    """KiCad 10.0.8's knockout box (``PCB_TEXT::buildBoundingHull``).
+
+    pcbnew/pcb_text.cpp:602-627, used by ``TransformTextToPolySet`` (``:669-678``):
+    the glyph points turned upright about the draw position, their bounding
+    box grown by the margin in the text's own frame, and its four corners
+    turned back by the draw rotation. At 0 degrees it is the board-axis box.
+    """
+    upright = [_kicad_rotate_point(point, origin, -angle_deg) for point in points]
+    left = min(point[0] for point in upright) - margin
+    top = min(point[1] for point in upright) - margin
+    right = max(point[0] for point in upright) + margin
+    bottom = max(point[1] for point in upright) + margin
+    corners = [[left, top], [right, top], [right, bottom], [left, bottom]]
+    return [_kicad_rotate_point(corner, origin, angle_deg) for corner in corners]
+
+
+def _knockout_margin_nm(font: Any) -> int:
+    """KiCad 10.0.8's knockout margin in nm, with its integer rounding.
+
+    The pen (``GetEffectiveTextPenWidth``, common/eda_text.cpp:424-442) clamped
+    to a quarter of the smaller text size (``ClampTextPenSize``,
+    common/gr_text.cpp:73-96), then the larger of half the pen and a ninth of
+    the text height (``GetKnockoutTextMargin``, include/gr_text.h:95-98).
+    """
+    size_x = mm_to_nm(float(font.size_x))
+    size_y = mm_to_nm(float(font.size_y))
+    pen = min(
+        mm_to_nm(float(font.effective_thickness)),
+        _kiround(min(abs(size_x), abs(size_y)) * 0.25),
+    )
+    return max(_kiround(pen / 2.0), _kiround(size_y / 9.0))
+
+
 def _apply_knockout_to_text_op(
-    op: KiCadPlotterOp, *, knockout_margin_nm: int
+    op: KiCadPlotterOp, *, knockout_margin_nm: int, frame_angle_deg: float
 ) -> KiCadPlotterOp:
     """Restructure a text op's render_cache for knockout text rendering.
 
     Knockout text on PCB silkscreen renders as a single compound polygon:
-    a filled background rectangle (text bbox inflated by knockout margin)
-    with each glyph contour subtracted via ``fill-rule="evenodd"``. The
+    KiCad's knockout box (``_kicad_knockout_box`` about the op's position,
+    turned by ``frame_angle_deg`` in the cache's coordinate space) with each
+    glyph contour subtracted via ``fill-rule="evenodd"``. The
     plotter-IR's existing typed render_cache pipeline already emits one
     ``<path>`` per polygon entry and applies evenodd when a polygon has
     multiple contours, so the only transformation needed here is to
@@ -399,8 +478,6 @@ def _apply_knockout_to_text_op(
         return op
 
     glyph_contours: list[list[list[int]]] = []
-    min_x = min_y = None
-    max_x = max_y = None
     for polygon in polygons:
         if not isinstance(polygon, dict):
             continue
@@ -411,29 +488,16 @@ def _apply_knockout_to_text_op(
             if not isinstance(contour, list) or len(contour) < 3:
                 continue
             glyph_contours.append(contour)
-            for point in contour:
-                px, py = int(point[0]), int(point[1])
-                if min_x is None or px < min_x:
-                    min_x = px
-                if max_x is None or px > max_x:
-                    max_x = px
-                if min_y is None or py < min_y:
-                    min_y = py
-                if max_y is None or py > max_y:
-                    max_y = py
 
-    if not glyph_contours or min_x is None or max_x is None or min_y is None or max_y is None:
+    if not glyph_contours:
         return op
 
-    margin = int(knockout_margin_nm)
-    bx0, by0 = min_x - margin, min_y - margin
-    bx1, by1 = max_x + margin, max_y + margin
-    bg_rect_contour: list[list[int]] = [
-        [bx0, by0],
-        [bx1, by0],
-        [bx1, by1],
-        [bx0, by1],
-    ]
+    bg_rect_contour = _kicad_knockout_box(
+        [point for contour in glyph_contours for point in contour],
+        (int(payload.get("x", 0)), int(payload.get("y", 0))),
+        float(frame_angle_deg),
+        int(knockout_margin_nm),
+    )
 
     new_polygon = {"contours": [bg_rect_contour, *glyph_contours]}
     new_cache = copy.deepcopy(cache)
@@ -654,8 +718,13 @@ def gr_text_to_op(text: "GrText", board: "KiCadPcb | None" = None) -> KiCadPlott
         )
     op = _op_with_render_cache_payload(op, cache_request)
     if getattr(text, "knockout", False):
-        margin_mm = text.get_knockout_margin() if hasattr(text, "get_knockout_margin") else 0.0
-        op = _apply_knockout_to_text_op(op, knockout_margin_nm=mm_to_nm(margin_mm))
+        # Board text: ``GetDrawPos`` is the text position and
+        # ``GetDrawRotation`` its angle (pcbnew/pcb_text.cpp:219-238).
+        op = _apply_knockout_to_text_op(
+            op,
+            knockout_margin_nm=_knockout_margin_nm(text.font),
+            frame_angle_deg=float(getattr(text, "at_angle", 0.0)),
+        )
     return op
 
 
@@ -1748,7 +1817,7 @@ def _dimension_orthogonal_shape_ops(dimension: "Dimension") -> list[KiCadPlotter
     style = dimension.style
     width = float(style.thickness)
     layer = dimension.layer
-    extension = (dimension.height, 0.0) if dimension.orientation == 1 else (0.0, dimension.height)
+    extension = (dimension.height, 0.0) if dimension.effective_orientation() == 1 else (0.0, dimension.height)
     extension_height = abs(dimension.height) - style.extension_offset + style.extension_height
 
     ops: list[KiCadPlotterOp] = []
@@ -2192,9 +2261,20 @@ def dimension_text_to_record(
     )
 
 
-def _footprint_component_attrs(footprint: "Footprint") -> dict[str, Any]:
-    get_property = getattr(footprint, "get_property_value", None)
-    component = get_property("Reference", "") if callable(get_property) else ""
+def _footprint_component_attrs(
+    footprint: "Footprint", primary_values: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """Component attributes shared by every child op of one footprint.
+
+    ``pcb_footprint_to_record`` passes the primary values it has already
+    resolved, so the footprint's source is checked once per footprint, not once
+    per child (a footprint with 15,705 lines took minutes per plot).
+    """
+    if primary_values is None:
+        from .kicad_footprint_primary_fields import resolve_footprint_primary_values
+
+        primary_values = resolve_footprint_primary_values(footprint)
+    component = primary_values.get("Reference", "")
     return {
         "component": component,
         "component_uid": getattr(footprint, "uuid", "") or "",
@@ -2251,12 +2331,13 @@ def _op_with_footprint_child_metadata(
     layer: str,
     sub_index: int | None = None,
     extra_attrs: dict[str, Any] | None = None,
+    component_attrs: Mapping[str, Any] | None = None,
 ) -> KiCadPlotterOp:
     label, data_uuid = _footprint_child_label(
         footprint, primitive, source, index=index, sub_index=sub_index
     )
     attrs = {
-        **_footprint_component_attrs(footprint),
+        **(component_attrs if component_attrs is not None else _footprint_component_attrs(footprint)),
         **_footprint_layer_attrs(layer),
         "primitive": primitive,
         "footprint_primitive": data_ref,
@@ -2290,6 +2371,7 @@ def _op_with_footprint_text_metadata(
     text_role: str,
     sub_index: int | None = None,
     extra_attrs: dict[str, Any] | None = None,
+    component_attrs: Mapping[str, Any] | None = None,
 ) -> KiCadPlotterOp:
     attrs = {
         "footprint_text_role": text_role,
@@ -2306,6 +2388,7 @@ def _op_with_footprint_text_metadata(
         sub_index=sub_index,
         layer=layer,
         extra_attrs=attrs,
+        component_attrs=component_attrs,
     )
 
 
@@ -2320,6 +2403,7 @@ def _op_with_footprint_graphic_metadata(
     index: int,
     layer: str,
     sub_index: int | None = None,
+    component_attrs: Mapping[str, Any] | None = None,
 ) -> KiCadPlotterOp:
     return _op_with_footprint_child_metadata(
         op,
@@ -2332,6 +2416,7 @@ def _op_with_footprint_graphic_metadata(
         sub_index=sub_index,
         layer=layer,
         extra_attrs={"footprint_graphic_kind": graphic_kind},
+        component_attrs=component_attrs,
     )
 
 
@@ -2342,6 +2427,7 @@ def pcb_footprint_to_record(
     net_table: "NetTable | None" = None,
     net_name_to_classes: Mapping[str, Sequence[str]] | None = None,
     layer_flash_resolver: PcbLayerFlashResolver | None = None,
+    primary_errors=None,
 ) -> KiCadPlotterRecord:
     """
     Convert a PCB-embedded :class:`Footprint` to a :class:`KiCadPlotterRecord`.
@@ -2369,14 +2455,40 @@ def pcb_footprint_to_record(
 
     ops: list[KiCadPlotterOp] = []
 
-    # Reference + Value first (matches to_sexp ordering), then others.
-    ref_prop = next((p for p in footprint.properties if p.name == "Reference"), None)
-    val_prop = next((p for p in footprint.properties if p.name == "Value"), None)
+    from .kicad_footprint_primary_fields import (
+        _plot_primary_fields,
+        _primary_property_names,
+    )
+
+    # The footprint's text source is read and validated once, not per property.
+    primary_sources: dict[str, tuple[str, int]] = {}
+    primary_values, primary_fields = _plot_primary_fields(
+        footprint, primary_errors=primary_errors, sources=primary_sources
+    )
+    component_attrs = _footprint_component_attrs(footprint, primary_values)
     other_props = [
-        p for p in footprint.properties if p.name not in ("Reference", "Value")
+        p
+        for p, name in zip(
+            footprint.properties, _primary_property_names(footprint), strict=True
+        )
+        if name is None
     ]
-    ordered_props = [p for p in (ref_prop, val_prop) if p is not None] + other_props
-    for prop_index, prop in enumerate(ordered_props):
+    ordered_props = primary_fields + other_props
+    property_rows, legacy_rows = [], {}
+    for prop in ordered_props:
+        if prop.name in ("Reference", "Value", "Description"):
+            family, prop_index = primary_sources[prop.name]
+        else:
+            family = "property"
+            prop_index = next(index for index, original in enumerate(footprint.properties) if original is prop)
+        if family == "fp_text":
+            if prop.graphical:
+                legacy_rows[prop_index] = prop
+        else:
+            property_rows.append((prop_index, prop))
+    for prop_index, (_original_index, prop) in enumerate(property_rows):
+        family = "property"
+        legacy_kind = "reference" if prop.name == "Reference" else "value"
         op = property_to_op(prop)
         if op is not None:
             font = prop.effects.font if prop.effects else None
@@ -2397,17 +2509,33 @@ def pcb_footprint_to_record(
                 op,
                 footprint,
                 prop,
-                data_ref="property",
-                object_id=prop.name,
+                data_ref=family,
+                object_id=f"{legacy_kind}:{prop_index}" if family == "fp_text" else prop.name,
                 index=prop_index,
                 layer=prop.layer,
                 text_role=_footprint_text_role(prop.name, property_name=prop.name),
-                extra_attrs={"property_name": prop.name},
+                extra_attrs={"fp_text_type": legacy_kind} if family == "fp_text" else {"property_name": prop.name},
+                component_attrs=component_attrs,
             )
             ops.append(_op_with_pcb_layer(op, prop.layer))
 
-    variables = _footprint_text_variables(footprint.properties)
+    from .kicad_text_variables import footprint_text_variables
+
+    variables = footprint_text_variables(footprint)
     for text_index, txt in enumerate(footprint.fp_texts):
+        if txt.text_type in {"reference", "value"}:
+            prop = legacy_rows.get(text_index)
+            if prop is None:
+                continue
+            from .kicad_fp_text import FpText
+
+            txt = FpText(
+                text_type=txt.text_type, text=prop.value, at_x=prop.at_x, at_y=prop.at_y,
+                at_angle=prop.at_angle, layer=prop.layer, knockout=prop.knockout,
+                hide=prop.hide, unlocked=prop.unlocked, uuid=prop.uuid, effects=prop.effects,
+                render_cache=prop.render_cache, render_cache_error=prop.render_cache_error,
+                _raw_sexp=prop._raw_sexp,
+            )
         op = fp_text_to_op(txt, variables=variables)
         if op is not None:
             font = txt.effects.font if txt.effects else None
@@ -2425,12 +2553,18 @@ def pcb_footprint_to_record(
                     footprint=footprint,
                 )
             if getattr(txt, "knockout", False) and font is not None:
-                margin_mm = max(
-                    font.effective_thickness / 2.0,
-                    font.size_y / 9.0,
-                )
+                # The cache is footprint-local, so the box's frame is too:
+                # the local text position, and the draw rotation
+                # (pcbnew/pcb_text.cpp:219-238, keep-upright unless
+                # unlocked) less the footprint's.
+                from .kicad_fp_text import keep_upright_draw_angle
+
+                text_angle = float(txt.at_angle)
+                draw_angle = text_angle if txt.unlocked else keep_upright_draw_angle(text_angle)
                 op = _apply_knockout_to_text_op(
-                    op, knockout_margin_nm=mm_to_nm(margin_mm)
+                    op,
+                    knockout_margin_nm=_knockout_margin_nm(font),
+                    frame_angle_deg=draw_angle - float(getattr(footprint, "at_angle", 0.0) or 0.0),
                 )
             text_type = str(getattr(txt, "text_type", "") or "")
             op = _op_with_footprint_text_metadata(
@@ -2443,6 +2577,7 @@ def pcb_footprint_to_record(
                 layer=txt.layer,
                 text_role=_footprint_text_role(text_type),
                 extra_attrs={"fp_text_type": text_type},
+                component_attrs=component_attrs,
             )
             ops.append(_op_with_pcb_layer(op, txt.layer))
     for text_box_index, text_box in enumerate(getattr(footprint, "fp_text_boxes", []) or []):
@@ -2477,6 +2612,7 @@ def pcb_footprint_to_record(
                     sub_index=op_index,
                     layer=text_box.layer,
                     text_role="user",
+                    component_attrs=component_attrs,
                 )
             else:
                 op = _op_with_footprint_graphic_metadata(
@@ -2489,6 +2625,7 @@ def pcb_footprint_to_record(
                     index=text_box_index,
                     sub_index=op_index,
                     layer=text_box.layer,
+                    component_attrs=component_attrs,
                 )
             ops.append(_op_with_pcb_layer(op, text_box.layer))
     for graphic_index, line in enumerate(footprint.fp_lines):
@@ -2503,6 +2640,7 @@ def pcb_footprint_to_record(
                 index=graphic_index,
                 sub_index=op_index,
                 layer=line.layer,
+                component_attrs=component_attrs,
             )
             ops.append(_op_with_pcb_layer(op, line.layer))
     for graphic_index, arc in enumerate(footprint.fp_arcs):
@@ -2517,6 +2655,7 @@ def pcb_footprint_to_record(
                 index=graphic_index,
                 sub_index=op_index,
                 layer=arc.layer,
+                component_attrs=component_attrs,
             )
             ops.append(_op_with_pcb_layer(op, arc.layer))
     for graphic_index, circle in enumerate(footprint.fp_circles):
@@ -2529,6 +2668,7 @@ def pcb_footprint_to_record(
             object_id=f"circle:{graphic_index}",
             index=graphic_index,
             layer=circle.layer,
+            component_attrs=component_attrs,
         )
         ops.append(_op_with_pcb_layer(op, circle.layer))
     for graphic_index, rect in enumerate(footprint.fp_rects):
@@ -2541,6 +2681,7 @@ def pcb_footprint_to_record(
             object_id=f"rect:{graphic_index}",
             index=graphic_index,
             layer=rect.layer,
+            component_attrs=component_attrs,
         )
         ops.append(_op_with_pcb_layer(op, rect.layer))
     for graphic_index, poly in enumerate(footprint.fp_polys):
@@ -2553,6 +2694,7 @@ def pcb_footprint_to_record(
             object_id=f"poly:{graphic_index}",
             index=graphic_index,
             layer=poly.layer,
+            component_attrs=component_attrs,
         )
         ops.append(_op_with_pcb_layer(op, poly.layer))
     for pad_index, pad in enumerate(footprint.pads):
@@ -2581,11 +2723,10 @@ def pcb_footprint_to_record(
             )
         )
 
-    get_property = getattr(footprint, "get_property_value", None)
     extras: dict[str, Any] = {
         "library_link": footprint.library_link,
-        "reference": get_property("Reference", "") if callable(get_property) else "",
-        "value": get_property("Value", "") if callable(get_property) else "",
+        "reference": primary_values.get("Reference", ""),
+        "value": primary_values.get("Value", ""),
         "layer": footprint.layer,
         "locked": bool(footprint.locked),
         "descr": footprint.descr,
@@ -2618,9 +2759,15 @@ def pcb_to_ir(
     *,
     source_path: str | None = None,
     document_id: str | None = None,
+    primary_errors=None,
+    layer_flash_resolver: PcbLayerFlashResolver | None = None,
 ) -> KiCadPlotterDocument:
     """
     Render a :class:`KiCadPcb` to a :class:`KiCadPlotterDocument`.
+
+    ``layer_flash_resolver`` lets a caller share one
+    ``PcbLayerFlashResolver.from_board(pcb)`` across operations on a board it
+    does not change; by default one is built from the board's current state.
 
     Records are emitted in a stable per-category order:
 
@@ -2637,7 +2784,8 @@ def pcb_to_ir(
     records: list[KiCadPlotterRecord] = []
     net_table = pcb.net_table()
     net_name_to_classes = _net_class_snapshot(pcb)
-    layer_flash_resolver = PcbLayerFlashResolver.from_board(pcb)
+    if layer_flash_resolver is None:
+        layer_flash_resolver = PcbLayerFlashResolver.from_board(pcb)
 
     for line in pcb.gr_lines:
         records.append(gr_line_to_record(line))
@@ -2687,6 +2835,7 @@ def pcb_to_ir(
                 net_table=net_table,
                 net_name_to_classes=net_name_to_classes,
                 layer_flash_resolver=layer_flash_resolver,
+                primary_errors=primary_errors,
             )
         )
 

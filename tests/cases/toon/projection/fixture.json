@@ -1,0 +1,219 @@
+{
+  "source": "ACR tests/assets/projects/projection-test/input/projection_test.PcbDoc",
+  "source_sha256": "0e06ccb820dfbd6024968a286d57a87660a96bd2766f4e6d461163e6d1079e0d",
+  "conversion": "KiCad 10.0.5 pcb import --format altium; original STEP payloads retained",
+  "normalization": {
+    "imported_thickness_mm": 0.41116,
+    "source_finished_thickness_mm": 0.41148,
+    "reason": "Restore the actual 16.2mil source region thickness. No per-model pose corrections.",
+    "mask_apertures": "Restore original Altium J3 hole-edge apertures as equivalent KiCad pad-edge margins: pads1-4 -0.3274mm, shell S -0.755mm. Drills and copper unchanged.",
+    "saved_display_appearance": {
+      "mask_color": "#247832",
+      "source": "Altium saved 3D appearance, both sides; use comparison config override, no invented stackup."
+    }
+  },
+  "profile": {
+    "line_segments": 13,
+    "arc_segments": 3,
+    "closed_loops": 2
+  },
+  "pad_count": 51,
+  "models": [
+    {
+      "reference": "J3",
+      "side": "top",
+      "at_mm": [
+        148.6916,
+        116.6341,
+        0.0
+      ],
+      "model": "c-1734366-1-c1-3d.stp",
+      "sha256": "886911001d32d050ddfe754cd3092ef6d63c0d81e87c28d3d728e57a73303860",
+      "local_pose": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.00012
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          8e-05
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          15.268440000000002
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "reference": "J1",
+      "side": "top",
+      "at_mm": [
+        148.8756,
+        95.1491,
+        0.0
+      ],
+      "model": "474910001.stp",
+      "sha256": "fa2d414c4434cc2d83061bec18712207974511aa2df708113c60428a708e65a4",
+      "local_pose": [
+        [
+          -1.0,
+          -7.498798913309288e-33,
+          1.2246467991473532e-16,
+          8e-05
+        ],
+        [
+          1.2246467991473532e-16,
+          -6.123233995736766e-17,
+          1.0,
+          3.00007
+        ],
+        [
+          0.0,
+          1.0,
+          6.123233995736766e-17,
+          0.25574
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "reference": "J2",
+      "side": "top",
+      "at_mm": [
+        124.3076,
+        105.4581,
+        90.0
+      ],
+      "model": "SMA-J-P-X-RA-TH1.step",
+      "sha256": "bb2dd403a6c51eab022284fd09d1989120ed6ffcb4b3b10e42f0aeb730e0a758",
+      "local_pose": [
+        [
+          -1.0,
+          0.0,
+          1.2246467991473532e-16,
+          8e-05
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          8e-05
+        ],
+        [
+          -1.2246467991473532e-16,
+          0.0,
+          -1.0,
+          0.25574
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "reference": "J7",
+      "side": "top",
+      "at_mm": [
+        170.9326,
+        103.1521,
+        90.0
+      ],
+      "model": "692221030100.stp",
+      "sha256": "0ce5500e6e02f6170fd2d87c03d482a3933f30d76dfaf7e2c03b46b9fbcae605",
+      "local_pose": [
+        [
+          6.123233995736766e-17,
+          -1.0,
+          -1.2246467991473532e-16,
+          -0.00011
+        ],
+        [
+          -1.0,
+          -6.123233995736766e-17,
+          -7.498798913309288e-33,
+          -4.88226
+        ],
+        [
+          0.0,
+          1.2246467991473532e-16,
+          -1.0,
+          7.11844
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "reference": "J4",
+      "side": "bottom",
+      "at_mm": [
+        134.2136,
+        106.2201,
+        -90.0
+      ],
+      "model": "GT-USB-7010C.STEP",
+      "sha256": "fe718626b125cf129e86861c4abea6db6e6203aa8a6115b40bf346a912fdd5ae",
+      "local_pose": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -1.0,
+          -1.2246467991473532e-16,
+          4.39
+        ],
+        [
+          0.0,
+          1.2246467991473532e-16,
+          -1.0,
+          0.6442599999999994
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  ],
+  "independent_source_comparison": {
+    "embedded_model_hashes": "all five exact",
+    "model_linear_max_error": 2.45e-16,
+    "profile_endpoint_max_error_mm": 2.24e-06,
+    "arc_midpoint_max_error_mm": 2.14e-06,
+    "common_world_xy_translation_mm": [
+      38.3286,
+      -169.9741
+    ],
+    "conventions": "Altium top-zero converted to KiCad centered slab; preserve existing outward 0.05mm KiCad model offset; bottom source placement includes -T."
+  }
+}

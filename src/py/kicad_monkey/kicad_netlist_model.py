@@ -100,12 +100,14 @@ class KiCadNetlistTerminal:
     sheet_path: str = ""      # canonical UUID-form sheet path
     source_pin_id: str = ""   # placed-symbol pin UUID, when available
     svg_id: str = ""          # current render target, usually pin SVG group
+    source_symbol_id: str = ""  # exact placed-symbol UUID when no pin UUID exists
 
     def __post_init__(self) -> None:
         # Normalise so emitters can rely on these being plain strings.
         self.designator = str(self.designator)
         self.pin = str(self.pin)
         self.source_pin_id = str(self.source_pin_id or "")
+        self.source_symbol_id = str(self.source_symbol_id or "")
         self.svg_id = str(self.svg_id or "")
 
 
@@ -219,6 +221,9 @@ class KiCadNetlistComponent:
     in_bom: bool = True
     on_board: bool = True
     dnp: bool = False
+    # Complete scoped provenance, including multi-unit bodies on other sheets.
+    # The KiCad S-expression tstamps policy remains in instance_uuids.
+    source_occurrences: List[tuple[str, str]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

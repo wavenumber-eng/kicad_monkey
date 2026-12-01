@@ -1,55 +1,43 @@
-use kicad_monkey_contracts::generated::shaping_record::{
-    OpenTypeTag, ShapingFeature, ShapingInput,
+use cad_text_realization::{
+    OUTLINE_FACE_SCALER, SUBSCRIPT_FACE_SCALER, SUBSCRIPT_VERTICAL_OFFSET_RATIO,
+    SUPERSCRIPT_VERTICAL_OFFSET_RATIO, ShapingInput,
 };
 use kicad_monkey_core::{
-    KICAD_OUTLINE_FACE_SCALER, KICAD_OUTLINE_SIZE_COMPENSATION, KICAD_SUBSCRIPT_FACE_SCALER,
-    KICAD_SUBSCRIPT_VERTICAL_OFFSET_RATIO, KICAD_SUPERSCRIPT_VERTICAL_OFFSET_RATIO,
     KICAD_TEXT_INTERLINE_FACTOR, KICAD_TEXT_OVERBAR_HEIGHT_RATIO, KICAD_TEXT_TAB_WIDTH_FACTOR,
-    TextBlockLayoutLimits, TextBlockLayoutRequest, TextContourErrorKind, TextContourLimits,
-    TextHorizontalAlignment, TextRenderCacheErrorKind, TextRenderCacheLimits,
-    TextVerticalAlignment, generate_text_render_cache_block_hinted_a0, layout_text_block_hinted_a0,
+    TextBlockLayoutRequest, TextHorizontalAlignment, TextVerticalAlignment,
+    generate_text_render_cache_block_hinted_a0, layout_text_block_hinted_a0,
 };
-use serde::Deserialize;
 
 const FONT_BYTES: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../assets/fonts/kicad-stroke.ttf"
 ));
-const CFF_FONT_BYTES: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../tests/parity/fonts/outline-cff-fixture.otf"
-));
-
-#[derive(Deserialize)]
-struct Vectors {
-    records: Vec<Record>,
-}
-
-#[derive(Deserialize)]
-struct Record {
-    shaping: ShapingInput,
-}
 
 fn base_shaping(text: &str) -> ShapingInput {
-    let vectors: Vectors = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../tests/parity/text_layout_vectors.json"
-    )))
-    .unwrap();
-    let mut shaping = vectors.records.into_iter().next().unwrap().shaping;
-    shaping.text = text.to_owned();
-    shaping.features.clear();
-    shaping
-}
-
-fn cff_shaping(text: &str) -> ShapingInput {
-    let mut shaping = base_shaping(text);
-    shaping.font_id = "outline_cff_fixture".parse().unwrap();
-    shaping.font_sha256.0 =
-        "83e67e1e0332393f5bb0c0352e8f92d705b31672e9e992589464b9426583de49".to_owned();
-    shaping.scale_x = 1000;
-    shaping.scale_y = 1000;
-    shaping
+    serde_json::from_value(serde_json::json!({
+        "font_id": "kicad_stroke_regular",
+        "font_sha256": "e12a1ae527c6089914db479f4a30d2b5ff2745953e27b5709d6b933f4be3b487",
+        "face_index": 0,
+        "text": text,
+        "text_index_unit": "utf8_byte_offset",
+        "direction": "left_to_right",
+        "script": "Latn",
+        "language": "en",
+        "scale_x": 1000,
+        "scale_y": 1000,
+        "features": [],
+        "variations": [],
+        "buffer_properties": {
+            "beginning_of_text": true,
+            "end_of_text": true,
+            "cluster_level": "monotone_graphemes",
+            "default_ignorables": "normal",
+            "do_not_insert_dotted_circle": false,
+            "produce_unsafe_to_concat": false,
+            "produce_safe_to_insert_tatweel": false
+        }
+    }))
+    .expect("kicad-stroke shaping input")
 }
 
 fn request(shaping: &ShapingInput) -> TextBlockLayoutRequest<'_> {
@@ -74,20 +62,10 @@ fn request(shaping: &ShapingInput) -> TextBlockLayoutRequest<'_> {
 #[test]
 fn multiline_and_tabs_follow_kicad_block_metrics() {
     let single_shaping = base_shaping("S");
-    let single = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&single_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let single = layout_text_block_hinted_a0(FONT_BYTES, request(&single_shaping)).unwrap();
 
     let multiline_shaping = base_shaping("S\nS");
-    let multiline = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&multiline_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let multiline = layout_text_block_hinted_a0(FONT_BYTES, request(&multiline_shaping)).unwrap();
     assert_eq!(multiline.line_widths, vec![single.width, single.width]);
     assert_eq!(multiline.glyphs, single.glyphs * 2);
     assert_eq!(multiline.contours.len(), single.contours.len() * 2);
@@ -97,12 +75,7 @@ fn multiline_and_tabs_follow_kicad_block_metrics() {
     );
 
     let tabbed_shaping = base_shaping("S\tS");
-    let tabbed = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&tabbed_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let tabbed = layout_text_block_hinted_a0(FONT_BYTES, request(&tabbed_shaping)).unwrap();
     let tab_width = 2.0 * KICAD_TEXT_TAB_WIDTH_FACTOR;
     let expected_width =
         single.width + (tab_width - single.width.rem_euclid(tab_width)) + single.width;
@@ -123,7 +96,6 @@ fn trailing_newline_adds_no_line_like_wx_string_split() {
             vertical_alignment: TextVerticalAlignment::Bottom,
             ..request(&single_shaping)
         },
-        TextBlockLayoutLimits::default(),
     )
     .unwrap();
 
@@ -134,7 +106,6 @@ fn trailing_newline_adds_no_line_like_wx_string_split() {
             vertical_alignment: TextVerticalAlignment::Bottom,
             ..request(&trailing_shaping)
         },
-        TextBlockLayoutLimits::default(),
     )
     .unwrap();
 
@@ -168,7 +139,6 @@ fn line_spacing_alignment_and_authored_origin_transform_compose() {
             mirrored: true,
             ..request(&shaping)
         },
-        TextBlockLayoutLimits::default(),
     )
     .unwrap();
     assert_eq!(baseline.line_widths.len(), 2);
@@ -187,253 +157,20 @@ fn line_spacing_alignment_and_authored_origin_transform_compose() {
 }
 
 #[test]
-fn aggregate_line_run_and_geometry_limits_are_inclusive_and_fail_closed() {
-    let shaping = cff_shaping("C\nC");
-    let baseline = layout_text_block_hinted_a0(
-        CFF_FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
-    let points = baseline
-        .contours
-        .iter()
-        .map(|contour| contour.points.len())
-        .sum::<usize>();
-    let run_metadata_bytes = shaping.font_id.len()
-        + shaping.font_sha256.0.len()
-        + shaping.text_index_unit.len()
-        + shaping.language.as_deref().map_or(0, str::len)
-        + shaping.script.as_ref().map_or(0, |script| script.0.len())
-        + shaping
-            .features
-            .iter()
-            .map(|feature| feature.tag.0.len())
-            .sum::<usize>()
-        + shaping
-            .variations
-            .iter()
-            .map(|variation| variation.axis.0.len())
-            .sum::<usize>();
-    let exact = TextBlockLayoutLimits {
-        contours: TextContourLimits {
-            shaping: kicad_monkey_core::TextShapingLimits {
-                max_glyphs: baseline.glyphs,
-                ..kicad_monkey_core::TextShapingLimits::default()
-            },
-            max_outline_commands: baseline.outline_commands,
-            max_bezier_work_items: baseline.bezier_work_items,
-            max_contours: baseline.contours.len(),
-            max_points: points,
-            ..TextContourLimits::default()
-        },
-        max_lines: 2,
-        max_runs: 2,
-        max_run_metadata_bytes: run_metadata_bytes * 2,
-        max_feature_inspections: TextBlockLayoutLimits::default().max_feature_inspections,
-        max_feature_applications: TextBlockLayoutLimits::default().max_feature_applications,
-        max_markup_nodes: TextBlockLayoutLimits::default().max_markup_nodes,
-    };
-    layout_text_block_hinted_a0(CFF_FONT_BYTES, request(&shaping), exact)
-        .expect("aggregate ceilings are inclusive");
-
-    for limits in [
-        TextBlockLayoutLimits {
-            max_lines: 1,
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            max_runs: 1,
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                shaping: kicad_monkey_core::TextShapingLimits {
-                    max_glyphs: baseline.glyphs - 1,
-                    ..exact.contours.shaping
-                },
-                ..exact.contours
-            },
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            max_run_metadata_bytes: run_metadata_bytes * 2 - 1,
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                max_points: points - 1,
-                ..exact.contours
-            },
-            ..exact
-        },
-    ] {
-        let error =
-            layout_text_block_hinted_a0(CFF_FONT_BYTES, request(&shaping), limits).unwrap_err();
-        assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-    }
-}
-
-#[test]
-fn aggregate_command_bezier_and_contour_limits_fail_one_under() {
-    let shaping = cff_shaping("C\nC");
-    let baseline = layout_text_block_hinted_a0(
-        CFF_FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
-    let exact = TextBlockLayoutLimits {
-        contours: TextContourLimits {
-            max_outline_commands: baseline.outline_commands,
-            max_bezier_work_items: baseline.bezier_work_items,
-            max_contours: baseline.contours.len(),
-            ..TextContourLimits::default()
-        },
-        ..TextBlockLayoutLimits::default()
-    };
-    layout_text_block_hinted_a0(CFF_FONT_BYTES, request(&shaping), exact)
-        .expect("aggregate command, Bezier, and contour ceilings are inclusive");
-
-    for limits in [
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                max_outline_commands: baseline.outline_commands - 1,
-                ..exact.contours
-            },
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                max_bezier_work_items: baseline.bezier_work_items - 1,
-                ..exact.contours
-            },
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                max_contours: baseline.contours.len() - 1,
-                ..exact.contours
-            },
-            ..exact
-        },
-    ] {
-        let error =
-            layout_text_block_hinted_a0(CFF_FONT_BYTES, request(&shaping), limits).unwrap_err();
-        assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-    }
-}
-
-#[test]
-fn delimiter_limits_reject_before_processing_unbounded_tail() {
-    let shaping = base_shaping(&format!("S{}", "\n".repeat(100_000)));
-    let error = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits {
-            max_lines: 2,
-            ..TextBlockLayoutLimits::default()
-        },
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-    assert_eq!(error.path, "$.lines");
-}
-
-#[test]
-fn aggregate_feature_work_includes_metadata_and_each_utf8_run() {
-    let mut shaping = base_shaping("é\tS");
-    shaping.features = vec![
-        ShapingFeature {
-            end: u32::MAX,
-            start: 0,
-            tag: OpenTypeTag("kern".to_owned()),
-            value: 1,
-        },
-        ShapingFeature {
-            end: 2,
-            start: 0,
-            tag: OpenTypeTag("liga".to_owned()),
-            value: 0,
-        },
-        ShapingFeature {
-            end: 4,
-            start: 3,
-            tag: OpenTypeTag("calt".to_owned()),
-            value: 0,
-        },
-    ];
-    let exact = TextBlockLayoutLimits {
-        max_feature_inspections: 9,
-        max_feature_applications: 4,
-        ..TextBlockLayoutLimits::default()
-    };
-    layout_text_block_hinted_a0(FONT_BYTES, request(&shaping), exact)
-        .expect("metadata plus two three-feature run scans are exact");
-
-    for limits in [
-        TextBlockLayoutLimits {
-            max_feature_inspections: 8,
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            max_feature_applications: 3,
-            ..exact
-        },
-    ] {
-        let error = layout_text_block_hinted_a0(FONT_BYTES, request(&shaping), limits).unwrap_err();
-        assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-        assert!(error.path.starts_with("$.features."));
-    }
-}
-
-#[test]
-fn block_cache_composition_preserves_text_and_composes_output_limits() {
+fn block_cache_composition_preserves_text() {
     let shaping = base_shaping("S\nS");
-    let cache = generate_text_render_cache_block_hinted_a0(
-        FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits::default(),
-        TextRenderCacheLimits {
-            max_text_bytes: shaping.text.len(),
-            ..TextRenderCacheLimits::default()
-        },
-    )
-    .unwrap();
+    let cache = generate_text_render_cache_block_hinted_a0(FONT_BYTES, request(&shaping)).unwrap();
     assert_eq!(cache.text, shaping.text);
     assert!(!cache.polygons.is_empty());
-
-    let error = generate_text_render_cache_block_hinted_a0(
-        FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits::default(),
-        TextRenderCacheLimits {
-            max_text_bytes: shaping.text.len() - 1,
-            ..TextRenderCacheLimits::default()
-        },
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, TextRenderCacheErrorKind::ResourceLimit);
-    assert_eq!(error.path, "$.text");
 }
 
 #[test]
 fn markup_markers_are_consumed_and_styled_runs_shrink() {
     let plain_shaping = base_shaping("VIN");
-    let plain = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&plain_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let plain = layout_text_block_hinted_a0(FONT_BYTES, request(&plain_shaping)).unwrap();
 
     let subscript_shaping = base_shaping("V_{IN}");
-    let subscript = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&subscript_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let subscript = layout_text_block_hinted_a0(FONT_BYTES, request(&subscript_shaping)).unwrap();
     // The marker and braces shape no glyphs of their own.
     assert_eq!(subscript.glyphs, plain.glyphs);
     // The styled run advances on the 917-unit face, so the line narrows.
@@ -444,25 +181,15 @@ fn markup_markers_are_consumed_and_styled_runs_shrink() {
 #[test]
 fn subscript_and_superscript_offsets_match_reference_ratios_exactly() {
     let subscript_shaping = base_shaping("_{S}");
-    let subscript = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&subscript_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let subscript = layout_text_block_hinted_a0(FONT_BYTES, request(&subscript_shaping)).unwrap();
     let superscript_shaping = base_shaping("^{S}");
-    let superscript = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&superscript_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let superscript =
+        layout_text_block_hinted_a0(FONT_BYTES, request(&superscript_shaping)).unwrap();
     // Both styles reuse the same styled outline, so every point differs by
     // exactly the two baseline offsets on the shared 917-unit face.
-    let internal_to_y = 2.0 / KICAD_OUTLINE_FACE_SCALER * KICAD_OUTLINE_SIZE_COMPENSATION;
-    let expected_delta = (KICAD_SUPERSCRIPT_VERTICAL_OFFSET_RATIO
-        - KICAD_SUBSCRIPT_VERTICAL_OFFSET_RATIO)
-        * KICAD_SUBSCRIPT_FACE_SCALER
+    let internal_to_y = 2.0 * kicad_monkey_core::KICAD_OUTLINE_EM_PER_SIZE / OUTLINE_FACE_SCALER;
+    let expected_delta = (SUPERSCRIPT_VERTICAL_OFFSET_RATIO - SUBSCRIPT_VERTICAL_OFFSET_RATIO)
+        * SUBSCRIPT_FACE_SCALER
         * internal_to_y;
     assert_eq!(subscript.contours.len(), superscript.contours.len());
     assert!(!subscript.contours.is_empty());
@@ -489,19 +216,9 @@ fn nested_superscript_markers_keep_subscript_precedence() {
     // `_{^{S}}` keeps the subscript flag set, so the nested superscript marker
     // must not lift the run back up.
     let nested_shaping = base_shaping("_{^{S}}");
-    let nested = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&nested_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let nested = layout_text_block_hinted_a0(FONT_BYTES, request(&nested_shaping)).unwrap();
     let subscript_shaping = base_shaping("_{S}");
-    let subscript = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&subscript_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let subscript = layout_text_block_hinted_a0(FONT_BYTES, request(&subscript_shaping)).unwrap();
     assert_eq!(nested.contours.len(), subscript.contours.len());
     for (nested_contour, subscript_contour) in nested.contours.iter().zip(&subscript.contours) {
         for (nested_point, subscript_point) in
@@ -520,12 +237,7 @@ fn overbar_appends_reference_oval_polygon_after_children() {
         stroke_width: 0.3,
         ..request(&overbar_shaping)
     };
-    let with_bar = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        stroked_request,
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let with_bar = layout_text_block_hinted_a0(FONT_BYTES, stroked_request).unwrap();
     let plain_shaping = base_shaping("S");
     let plain = layout_text_block_hinted_a0(
         FONT_BYTES,
@@ -533,7 +245,6 @@ fn overbar_appends_reference_oval_polygon_after_children() {
             stroke_width: 0.3,
             ..request(&plain_shaping)
         },
-        TextBlockLayoutLimits::default(),
     )
     .unwrap();
     // The bar advances nothing and is appended after the group's children.
@@ -573,31 +284,20 @@ fn overbar_appends_reference_oval_polygon_after_children() {
     assert_close(max_y, bar_y + radius);
 
     // A non-positive stroke width suppresses the bar entirely.
-    let without_bar = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&overbar_shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let without_bar = layout_text_block_hinted_a0(FONT_BYTES, request(&overbar_shaping)).unwrap();
     assert_eq!(without_bar.contours.len(), plain.contours.len());
 }
 
 #[test]
 fn fake_italic_applies_the_truncated_freetype_shear_to_glyph_points() {
     let shaping = base_shaping("S");
-    let plain = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let plain = layout_text_block_hinted_a0(FONT_BYTES, request(&shaping)).unwrap();
     let italic = layout_text_block_hinted_a0(
         FONT_BYTES,
         TextBlockLayoutRequest {
             fake_italic: true,
             ..request(&shaping)
         },
-        TextBlockLayoutLimits::default(),
     )
     .unwrap();
     // The shear runs after shaping, so advances and block metrics are equal.
@@ -654,19 +354,13 @@ fn fake_italic_applies_the_truncated_freetype_shear_to_glyph_points() {
 #[test]
 fn fake_bold_grows_the_glyph_by_the_freetype_embolden_strength() {
     let shaping = base_shaping("S");
-    let plain = layout_text_block_hinted_a0(
-        FONT_BYTES,
-        request(&shaping),
-        TextBlockLayoutLimits::default(),
-    )
-    .unwrap();
+    let plain = layout_text_block_hinted_a0(FONT_BYTES, request(&shaping)).unwrap();
     let bold = layout_text_block_hinted_a0(
         FONT_BYTES,
         TextBlockLayoutRequest {
             fake_bold: true,
             ..request(&shaping)
         },
-        TextBlockLayoutLimits::default(),
     )
     .unwrap();
     // Embolden does not touch advances, so block metrics stay equal.
@@ -703,62 +397,6 @@ fn fake_bold_grows_the_glyph_by_the_freetype_embolden_strength() {
     );
     assert!(bold_min_y < plain_min_y, "bold must grow glyph-up");
     assert!(bold_max_x > plain_max_x, "bold must grow to the right");
-}
-
-#[test]
-fn markup_node_and_overbar_geometry_ceilings_are_inclusive_and_fail_closed() {
-    let shaping = base_shaping("~{S}\n_{S}");
-    let stroked = |limits| {
-        layout_text_block_hinted_a0(
-            FONT_BYTES,
-            TextBlockLayoutRequest {
-                stroke_width: 0.3,
-                ..request(&shaping)
-            },
-            limits,
-        )
-    };
-    let baseline = stroked(TextBlockLayoutLimits::default()).unwrap();
-    let points = baseline
-        .contours
-        .iter()
-        .map(|contour| contour.points.len())
-        .sum::<usize>();
-    // Each line retains one group node plus one inner text node.
-    let exact = TextBlockLayoutLimits {
-        contours: TextContourLimits {
-            max_contours: baseline.contours.len(),
-            max_points: points,
-            ..TextContourLimits::default()
-        },
-        max_markup_nodes: 4,
-        ..TextBlockLayoutLimits::default()
-    };
-    stroked(exact).expect("markup and overbar geometry ceilings are inclusive");
-
-    for limits in [
-        TextBlockLayoutLimits {
-            max_markup_nodes: 3,
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                max_contours: baseline.contours.len() - 1,
-                ..exact.contours
-            },
-            ..exact
-        },
-        TextBlockLayoutLimits {
-            contours: TextContourLimits {
-                max_points: points - 1,
-                ..exact.contours
-            },
-            ..exact
-        },
-    ] {
-        let error = stroked(limits).unwrap_err();
-        assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-    }
 }
 
 fn assert_close(actual: f64, expected: f64) {

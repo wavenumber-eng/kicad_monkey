@@ -1,6 +1,6 @@
 //! Native all-corpus schematic owned read/write/reparse gate.
 
-use kicad_monkey_core::{SchematicDocument, SchematicDocumentLimits};
+use kicad_monkey_core::SchematicDocument;
 use serde::Serialize;
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
@@ -29,15 +29,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut files = Vec::new();
     let mut source_bytes = 0usize;
     for path in std::env::args_os().skip(1).map(PathBuf::from) {
-        let limits = SchematicDocumentLimits::default();
         let source_path = path.to_string_lossy();
         let file = std::fs::File::open(&path).map_err(|error| stage_error(&path, "open", error))?;
-        let document = SchematicDocument::from_named_reader(
-            source_path.as_ref(),
-            BufReader::new(file),
-            limits,
-        )
-        .map_err(|error| stage_error(&path, "owned read", error))?;
+        let document =
+            SchematicDocument::from_named_reader(source_path.as_ref(), BufReader::new(file))
+                .map_err(|error| stage_error(&path, "owned read", error))?;
         let definition = document
             .definition()
             .map_err(|error| stage_error(&path, "first semantic decode", error))?;
@@ -52,12 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         drop(document);
 
-        let reparsed = SchematicDocument::from_named_reader(
-            source_path.as_ref(),
-            Cursor::new(&first_write),
-            limits,
-        )
-        .map_err(|error| stage_error(&path, "reparse", error))?;
+        let reparsed =
+            SchematicDocument::from_named_reader(source_path.as_ref(), Cursor::new(&first_write))
+                .map_err(|error| stage_error(&path, "reparse", error))?;
         drop(first_write);
         let second_definition = reparsed
             .definition()

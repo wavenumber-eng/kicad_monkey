@@ -173,11 +173,17 @@ fn stable_source_selector(
             .collect());
     }
     if object_type == "sch.terminal_occurrence" {
-        let Some(source_uuid) = get("sch.source_key.source_uuid") else {
+        // A source object without a UUID is selected by its source record.
+        let Some((key, value)) = get("sch.source_key.source_uuid")
+            .map(|value| ("sch.source_key.source_uuid", value))
+            .or_else(|| {
+                get("sch.source_key.source_record")
+                    .map(|value| ("sch.source_key.source_record", value))
+            })
+        else {
             return Ok(BTreeMap::new());
         };
-        let mut selector =
-            BTreeMap::from([("sch.source_key.source_uuid".to_owned(), source_uuid.clone())]);
+        let mut selector = BTreeMap::from([(key.to_owned(), value.clone())]);
         if let Some(value) = get("sch.source_key.source_subobject") {
             selector.insert("sch.source_key.source_subobject".to_owned(), value.clone());
         }

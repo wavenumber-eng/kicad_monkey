@@ -1,17 +1,16 @@
 [workspace]
 members = [
-    "packages/kicad_cruncher/src/rs/kicad-cruncher-cli",
+    "src/rs/cad-text-realization",
     "src/rs/kicad-monkey-codegen",
     "src/rs/kicad-monkey-contracts",
     "src/rs/kicad-monkey-core",
-    "src/rs/kicad-monkey-native",
+    "src/rs/kicad-monkey-fab",
     "src/rs/kicad-monkey-svg",
-    "src/rs/kicad-monkey-wasm",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "2026.9.7"
+version = "2026.11.30"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -30,27 +29,32 @@ too_many_lines = "deny"
 
 [workspace.dependencies]
 anyhow = "1.0.102"
+cad-text-realization = { path = "src/rs/cad-text-realization" }
 cap-std = "4.0.2"
-geometer-client = { git = "https://github.com/wavenumber-eng/geometer.git", rev = "703e60029a248801947150f913f77a1cecce2662" }
 geo = { version = "0.33.1", default-features = false }
-harfrust = "0.13.0"
+harfrust = "=0.13.0"
 prettyplease = "0.2.37"
-read-fonts = "0.43.0"
+read-fonts = "=0.43.0"
 schemars = "0.8.22"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["arbitrary_precision", "preserve_order", "raw_value", "unbounded_depth"] }
 sha2 = { version = "0.11.0", default-features = false }
-skrifa = { version = "0.46.0", default-features = false, features = ["std"] }
+skrifa = { version = "=0.46.0", default-features = false, features = ["std"] }
 syn = { version = "2.0.117", features = ["full"] }
 tokio = { version = "1.47", features = ["rt-multi-thread"] }
 typify = { version = "0.7.0", default-features = false }
-ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "variable-fonts"] }
 unicode-casefold = "0.2.0"
 zstd = "0.13.3"
-wasm-bindgen = "0.2.126"
-wasm-bindgen-test = "0.3.76"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Fast developer build profile (Release opt without LTO, incremental).
+[profile.iteration]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+incremental = true

@@ -2,14 +2,21 @@
 
 use crate::text_contours::{HintedTextContourSession, TextRunStyle};
 use crate::text_layout::{transform_contours, transform_point, validated_transform};
-use crate::text_markup::{TextMarkupMarker, TextMarkupNode, parse_text_markup};
 use crate::{
-    TextContour, TextContourError, TextContourErrorKind, TextContourLimits, TextContourOutput,
+    TextContour, TextContourError, TextContourErrorKind, TextContourOutput,
     TextHorizontalAlignment, TextLayoutRequest, TextPoint, TextVerticalAlignment,
 };
-use kicad_monkey_contracts::generated::shaping_record::{ShapingFeature, ShapingInput};
+use cad_text_realization::{ShapingFeature, ShapingInput};
+use cad_text_realization::{
+    TextMarkupErrorKind, TextMarkupMarker, TextMarkupNode, parse_text_markup,
+};
 use std::ops::Range;
 
+/// KiCad draws an outline (TrueType) text's em at 1.4 times its authored
+/// size (`OUTLINE_FONT`'s size compensation, so its capitals stand about as
+/// tall as the stroke font's). The shared realizer takes the em; this is the
+/// one place KiCad's size convention meets it.
+pub const KICAD_OUTLINE_EM_PER_SIZE: f64 = 1.4;
 /// KiCad's baseline-to-baseline multiplier for outline text.
 pub const KICAD_TEXT_INTERLINE_FACTOR: f64 = 1.68;
 /// KiCad's four-character tab stop using an average character width of 0.6.
@@ -40,32 +47,6 @@ pub struct TextBlockLayoutRequest<'a> {
     pub fake_italic: bool,
 }
 
-/// Aggregate ceilings for one multiline layout operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextBlockLayoutLimits {
-    pub contours: TextContourLimits,
-    pub max_lines: usize,
-    pub max_runs: usize,
-    pub max_run_metadata_bytes: usize,
-    pub max_feature_inspections: usize,
-    pub max_feature_applications: usize,
-    pub max_markup_nodes: usize,
-}
-
-impl Default for TextBlockLayoutLimits {
-    fn default() -> Self {
-        Self {
-            contours: TextContourLimits::default(),
-            max_lines: 1024 * 1024,
-            max_runs: 2 * 1024 * 1024,
-            max_run_metadata_bytes: 128 * 1024 * 1024,
-            max_feature_inspections: 16 * 1024 * 1024,
-            max_feature_applications: 16 * 1024 * 1024,
-            max_markup_nodes: 1024 * 1024,
-        }
-    }
-}
-
 /// Positioned block contours and bounded construction accounting.
 #[derive(Clone, Debug)]
 pub struct TextBlockLayoutOutput {
@@ -80,6 +61,94 @@ pub struct TextBlockLayoutOutput {
     pub outline_commands: usize,
     pub bezier_work_items: usize,
     pub peak_temporary_bezier_points: usize,
+}
+
+/// Plain baseline-local ink and source-owned placement for compact consumers.
+/// Contours are a transient metric bridge; callers need not normalize or emit
+/// them. Markup, tabs, multiple lines and synthetic faces use the block API.
+pub struct PlainTextLayoutOutput {
+    pub local: TextContourOutput,
+    pub baseline: [f64; 2],
+    /// Source Y-down linear basis, before glyph em compensation.
+    pub x_axis: [f64; 2],
+    pub y_axis: [f64; 2],
+    pub em_compensation: f64,
+}
+
+/// Reuse the native hinted plain-run metrics and block alignment, without an
+/// adapter-private copy of baseline, mirror or rotation conventions.
+pub fn layout_plain_text_hinted_a0(
+    font_bytes: &[u8],
+    request: TextBlockLayoutRequest<'_>,
+) -> Result<PlainTextLayoutOutput, TextContourError> {
+    validate_request(request)?;
+    if request.fake_bold
+        || request.fake_italic
+        || request.shaping.text.contains(['\n', '\r', '\t'])
+        || ["_{", "^{", "~{"]
+            .iter()
+            .any(|marker| request.shaping.text.contains(*marker))
+    {
+        return Err(invalid(
+            "$.text",
+            "plain layout requires one unstyled text run",
+        ));
+    }
+    let line = build_plain_line(font_bytes, request)?;
+    let lines = [line];
+    let metrics = block_metrics(request, &lines)?;
+    let [line] = lines;
+    assert_eq!(line.items.len(), 1, "one literal plain-text run");
+    let PendingItem::Run(run) = line.items.into_iter().next().expect("plain run present") else {
+        unreachable!("plain run contains no decoration")
+    };
+    let local = run.output;
+    let transform = validated_transform(single_line_request(request, request.shaping))?;
+    let baseline = transform_point(
+        request.position_x + horizontal_offset(request.horizontal_alignment, metrics.width),
+        request.position_y + metrics.vertical_offset,
+        transform,
+    )?;
+    let linear = TextBlockLayoutRequest {
+        position_x: 0.0,
+        position_y: 0.0,
+        ..request
+    };
+    let linear = validated_transform(single_line_request(linear, request.shaping))?;
+    let x_axis = transform_point(1.0, 0.0, linear)?;
+    let y_axis = transform_point(0.0, 1.0, linear)?;
+    Ok(PlainTextLayoutOutput {
+        local,
+        baseline: [baseline.0, baseline.1],
+        x_axis: [x_axis.0, x_axis.1],
+        y_axis: [y_axis.0, y_axis.1],
+        em_compensation: KICAD_OUTLINE_EM_PER_SIZE,
+    })
+}
+
+fn build_plain_line(
+    font_bytes: &[u8],
+    request: TextBlockLayoutRequest<'_>,
+) -> Result<PendingLine, TextContourError> {
+    if request.shaping.text.is_empty() {
+        return Err(invalid("$.text", "plain layout requires nonempty text"));
+    }
+    let spans = delimited_spans(&request.shaping.text, '\n', "$.lines")?;
+    let mut work = AggregateWork::default();
+    charge(
+        &mut work.feature_inspections,
+        request.shaping.features.len(),
+        "$.features.inspections",
+        "aggregate feature inspection limit exceeded",
+    )?;
+    let run_metadata_bytes = shaping_metadata_bytes(request.shaping)?;
+    let session = HintedTextContourSession::new(font_bytes, request.shaping)?;
+    let inputs = LineBuildInputs {
+        session: &session,
+        request,
+        run_metadata_bytes,
+    };
+    build_line(&inputs, spans[0].clone(), &mut 0, &mut work)
 }
 
 struct PendingRun {
@@ -128,10 +197,9 @@ pub(crate) struct AggregateWork {
 pub fn layout_text_block_hinted_a0(
     font_bytes: &[u8],
     request: TextBlockLayoutRequest<'_>,
-    limits: TextBlockLayoutLimits,
 ) -> Result<TextBlockLayoutOutput, TextContourError> {
-    validate_request(request, limits)?;
-    let mut line_spans = delimited_spans(&request.shaping.text, '\n', limits.max_lines, "$.lines")?;
+    validate_request(request)?;
+    let mut line_spans = delimited_spans(&request.shaping.text, '\n', "$.lines")?;
     // KiCad's `getLinePositions` splits with `wxStringSplit`, which never
     // emits a trailing empty segment: text ending in '\n' contributes no
     // extra line to the count used for vertical alignment.
@@ -142,16 +210,14 @@ pub fn layout_text_block_hinted_a0(
     charge(
         &mut work.feature_inspections,
         request.shaping.features.len(),
-        limits.max_feature_inspections,
         "$.features.inspections",
         "aggregate feature inspection limit exceeded",
     )?;
     let run_metadata_bytes = shaping_metadata_bytes(request.shaping)?;
-    let session = HintedTextContourSession::new(font_bytes, request.shaping, limits.contours)?;
+    let session = HintedTextContourSession::new(font_bytes, request.shaping)?;
     let inputs = LineBuildInputs {
         session: &session,
         request,
-        limits,
         run_metadata_bytes,
     };
     let mut markup_budget = 0usize;
@@ -174,7 +240,7 @@ fn block_metrics(
     lines: &[PendingLine],
 ) -> Result<BlockMetrics, TextContourError> {
     let interline = request.size_y * KICAD_TEXT_INTERLINE_FACTOR * request.line_spacing;
-    let height = request.size_y * crate::KICAD_TEXT_HEIGHT_FUDGE_FACTOR
+    let height = request.size_y * cad_text_realization::TEXT_HEIGHT_FUDGE_FACTOR
         + interline * lines.len().saturating_sub(1) as f64;
     let vertical_offset = match request.vertical_alignment {
         TextVerticalAlignment::Top => request.size_y,
@@ -274,7 +340,6 @@ fn horizontal_offset(alignment: TextHorizontalAlignment, width: f64) -> f64 {
 pub(crate) struct LineBuildInputs<'a> {
     pub(crate) session: &'a HintedTextContourSession<'a>,
     pub(crate) request: TextBlockLayoutRequest<'a>,
-    pub(crate) limits: TextBlockLayoutLimits,
     pub(crate) run_metadata_bytes: usize,
 }
 
@@ -294,11 +359,16 @@ pub(crate) fn build_line(
     work: &mut AggregateWork,
 ) -> Result<PendingLine, TextContourError> {
     let text = &inputs.request.shaping.text;
-    let nodes = parse_text_markup(
-        &text[line_span.clone()],
-        markup_budget,
-        inputs.limits.max_markup_nodes,
-    )?;
+    let nodes = parse_text_markup(&text[line_span.clone()], markup_budget).map_err(|error| {
+        TextContourError {
+            kind: match error.kind {
+                TextMarkupErrorKind::ResourceLimit => TextContourErrorKind::ResourceLimit,
+                TextMarkupErrorKind::InvalidInput => TextContourErrorKind::InvalidInput,
+            },
+            path: error.path.to_owned(),
+            message: error.message,
+        }
+    })?;
     let mut line = PendingLine {
         items: Vec::with_capacity(nodes.len().min(32)),
         width: 0.0,
@@ -316,13 +386,7 @@ pub(crate) fn build_line(
         let Some(node) = frame.nodes.get(frame.index) else {
             let closed = frames.pop().expect("frame presence was checked");
             if closed.marker == Some(TextMarkupMarker::Overbar) {
-                append_overbar(
-                    inputs.request,
-                    inputs.limits,
-                    closed.bar_start,
-                    &mut line,
-                    work,
-                )?;
+                append_overbar(inputs.request, closed.bar_start, &mut line, work)?;
             }
             continue;
         };
@@ -375,45 +439,35 @@ fn build_text_runs(
     let LineBuildInputs {
         session,
         request,
-        limits,
         run_metadata_bytes,
     } = *inputs;
     let text = &request.shaping.text;
-    let run_spans = delimited_spans(&text[text_span.clone()], '\t', limits.max_runs, "$.runs")?;
+    let run_spans = delimited_spans(&text[text_span.clone()], '\t', "$.runs")?;
     let tab_width = request.size_x * KICAD_TEXT_TAB_WIDTH_FACTOR;
     for (run_index, local_span) in run_spans.iter().enumerate() {
-        charge(
-            &mut work.runs,
-            1,
-            limits.max_runs,
-            "$.runs",
-            "text run limit exceeded",
-        )?;
+        charge(&mut work.runs, 1, "$.runs", "text run limit exceeded")?;
         let run_span = (text_span.start + local_span.start)..(text_span.start + local_span.end);
         charge(
             &mut work.run_metadata_bytes,
             run_metadata_bytes,
-            limits.max_run_metadata_bytes,
             "$.runs.metadata",
             "aggregate text run metadata limit exceeded",
         )?;
-        let run_input = shaping_run(request.shaping, run_span.clone(), limits, work)?;
-        let run_limits = remaining_contour_limits(limits.contours, work);
+        let run_input = shaping_run(request.shaping, run_span.clone(), work)?;
         let output = session.shape_input_styled(
             crate::TextContourRequest {
                 shaping: &run_input,
-                size_x: request.size_x,
-                size_y: request.size_y,
+                em_x: request.size_x * KICAD_OUTLINE_EM_PER_SIZE,
+                em_y: request.size_y * KICAD_OUTLINE_EM_PER_SIZE,
                 origin_x: 0.0,
                 origin_y: 0.0,
                 max_error: request.max_error,
                 fake_bold: request.fake_bold,
                 fake_italic: request.fake_italic,
             },
-            run_limits,
             style,
         )?;
-        charge_output(work, &output, limits.contours)?;
+        charge_output(work, &output)?;
         let advance = output.advance_x;
         line.items.push(PendingItem::Run(PendingRun {
             x: line.width,
@@ -433,7 +487,6 @@ fn build_text_runs(
 
 fn append_overbar(
     request: TextBlockLayoutRequest<'_>,
-    limits: TextBlockLayoutLimits,
     bar_start: f64,
     line: &mut PendingLine,
     work: &mut AggregateWork,
@@ -450,14 +503,12 @@ fn append_overbar(
     charge(
         &mut work.contours,
         1,
-        limits.contours.max_contours,
         "$.contours",
         "aggregate contour limit exceeded",
     )?;
     charge(
         &mut work.points,
         oval_polygon_point_count(request.stroke_width),
-        limits.contours.max_points,
         "$.points",
         "aggregate point limit exceeded",
     )?;
@@ -548,8 +599,9 @@ fn single_line_request<'a>(
 ) -> TextLayoutRequest<'a> {
     TextLayoutRequest {
         shaping,
-        size_x: request.size_x,
-        size_y: request.size_y,
+        em_x: request.size_x * KICAD_OUTLINE_EM_PER_SIZE,
+        em_y: request.size_y * KICAD_OUTLINE_EM_PER_SIZE,
+        alignment_height: request.size_y,
         position_x: request.position_x,
         position_y: request.position_y,
         angle_degrees: request.angle_degrees,
@@ -562,11 +614,7 @@ fn single_line_request<'a>(
 
 pub(crate) fn validate_request(
     request: TextBlockLayoutRequest<'_>,
-    limits: TextBlockLayoutLimits,
 ) -> Result<(), TextContourError> {
-    if request.shaping.text.len() > limits.contours.shaping.max_text_bytes {
-        return Err(resource("$.text", "text block byte limit exceeded"));
-    }
     if !request.line_spacing.is_finite() || request.line_spacing <= 0.0 {
         return Err(invalid(
             "$.line_spacing",
@@ -589,24 +637,16 @@ pub(crate) fn validate_request(
 fn delimited_spans(
     text: &str,
     delimiter: char,
-    maximum: usize,
     path: &'static str,
 ) -> Result<Vec<Range<usize>>, TextContourError> {
-    // Do not pre-scan the entire input merely to size this allocation. A small
-    // caller limit must reject early even for a delimiter-heavy source.
-    let mut spans = Vec::with_capacity(maximum.min(16));
+    let _ = path;
+    let mut spans = Vec::new();
     let mut start = 0usize;
     for (index, character) in text.char_indices() {
         if character == delimiter {
-            if spans.len() >= maximum {
-                return Err(resource(path, "text delimiter span limit exceeded"));
-            }
             spans.push(start..index);
             start = index + character.len_utf8();
         }
-    }
-    if spans.len() >= maximum {
-        return Err(resource(path, "text delimiter span limit exceeded"));
     }
     spans.push(start..text.len());
     Ok(spans)
@@ -615,14 +655,13 @@ fn delimited_spans(
 fn shaping_run(
     base: &ShapingInput,
     span: Range<usize>,
-    limits: TextBlockLayoutLimits,
     work: &mut AggregateWork,
 ) -> Result<ShapingInput, TextContourError> {
     Ok(ShapingInput {
         buffer_properties: base.buffer_properties.clone(),
         direction: base.direction,
         face_index: base.face_index,
-        features: rebase_features(&base.features, span.clone(), limits, work)?,
+        features: rebase_features(&base.features, span.clone(), work)?,
         font_id: base.font_id.clone(),
         font_sha256: base.font_sha256.clone(),
         language: base.language.clone(),
@@ -638,13 +677,11 @@ fn shaping_run(
 fn rebase_features(
     features: &[ShapingFeature],
     span: Range<usize>,
-    limits: TextBlockLayoutLimits,
     work: &mut AggregateWork,
 ) -> Result<Vec<ShapingFeature>, TextContourError> {
     charge(
         &mut work.feature_inspections,
         features.len(),
-        limits.max_feature_inspections,
         "$.features.inspections",
         "aggregate feature inspection limit exceeded",
     )?;
@@ -652,10 +689,7 @@ fn rebase_features(
         .map_err(|_| resource("$.features", "text feature offset exceeds uint32"))?;
     let run_end = u32::try_from(span.end)
         .map_err(|_| resource("$.features", "text feature offset exceeds uint32"))?;
-    let remaining = limits
-        .max_feature_applications
-        .saturating_sub(work.feature_applications);
-    let mut rebased_features = Vec::with_capacity(features.len().min(remaining).min(16));
+    let mut rebased_features = Vec::with_capacity(features.len().min(16));
     for feature in features {
         if feature.end <= run_start || feature.start >= run_end {
             continue;
@@ -663,7 +697,6 @@ fn rebase_features(
         charge(
             &mut work.feature_applications,
             1,
-            limits.max_feature_applications,
             "$.features.applications",
             "aggregate feature application limit exceeded",
         )?;
@@ -696,52 +729,31 @@ pub(crate) fn shaping_metadata_bytes(input: &ShapingInput) -> Result<usize, Text
     total.ok_or_else(|| resource("$.runs.metadata", "text run metadata byte count overflowed"))
 }
 
-fn remaining_contour_limits(
-    mut limits: TextContourLimits,
-    work: &AggregateWork,
-) -> TextContourLimits {
-    limits.shaping.max_glyphs = limits.shaping.max_glyphs.saturating_sub(work.glyphs);
-    limits.max_outline_commands = limits
-        .max_outline_commands
-        .saturating_sub(work.outline_commands);
-    limits.max_bezier_work_items = limits
-        .max_bezier_work_items
-        .saturating_sub(work.bezier_work_items);
-    limits.max_contours = limits.max_contours.saturating_sub(work.contours);
-    limits.max_points = limits.max_points.saturating_sub(work.points);
-    limits
-}
-
 fn charge_output(
     work: &mut AggregateWork,
     output: &TextContourOutput,
-    limits: TextContourLimits,
 ) -> Result<(), TextContourError> {
     charge(
         &mut work.glyphs,
         output.glyphs,
-        limits.shaping.max_glyphs,
         "$.glyphs",
         "aggregate shaped glyph limit exceeded",
     )?;
     charge(
         &mut work.outline_commands,
         output.outline_commands,
-        limits.max_outline_commands,
         "$.outline_commands",
         "aggregate outline command limit exceeded",
     )?;
     charge(
         &mut work.bezier_work_items,
         output.bezier_work_items,
-        limits.max_bezier_work_items,
         "$.bezier_work",
         "aggregate Bezier work limit exceeded",
     )?;
     charge(
         &mut work.contours,
         output.contours.len(),
-        limits.max_contours,
         "$.contours",
         "aggregate contour limit exceeded",
     )?;
@@ -755,7 +767,6 @@ fn charge_output(
     charge(
         &mut work.points,
         points,
-        limits.max_points,
         "$.points",
         "aggregate point limit exceeded",
     )?;
@@ -768,14 +779,10 @@ fn charge_output(
 fn charge(
     total: &mut usize,
     amount: usize,
-    maximum: usize,
-    path: &'static str,
-    message: &'static str,
+    _path: &'static str,
+    _message: &'static str,
 ) -> Result<(), TextContourError> {
-    let next = total
-        .checked_add(amount)
-        .filter(|next| *next <= maximum)
-        .ok_or_else(|| resource(path, message))?;
+    let next = *total + amount;
     *total = next;
     Ok(())
 }
@@ -799,7 +806,7 @@ fn resource(path: &'static str, message: &'static str) -> TextContourError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kicad_monkey_contracts::generated::shaping_record::OpenTypeTag;
+    use cad_text_realization::OpenTypeTag;
 
     fn feature(tag: &str, start: u32, end: u32) -> ShapingFeature {
         ShapingFeature {
@@ -817,14 +824,9 @@ mod tests {
             feature("liga", 0, 2),
             feature("calt", 3, 4),
         ];
-        let limits = TextBlockLayoutLimits {
-            max_feature_inspections: 6,
-            max_feature_applications: 4,
-            ..TextBlockLayoutLimits::default()
-        };
         let mut work = AggregateWork::default();
-        let first = rebase_features(&features, 0..2, limits, &mut work).unwrap();
-        let second = rebase_features(&features, 3..4, limits, &mut work).unwrap();
+        let first = rebase_features(&features, 0..2, &mut work).unwrap();
+        let second = rebase_features(&features, 3..4, &mut work).unwrap();
 
         assert_eq!(
             first
@@ -842,37 +844,5 @@ mod tests {
         );
         assert_eq!(work.feature_inspections, 6);
         assert_eq!(work.feature_applications, 4);
-    }
-
-    #[test]
-    fn feature_inspection_and_application_work_fail_one_under() {
-        let features = vec![
-            feature("kern", 0, u32::MAX),
-            feature("liga", 0, 2),
-            feature("calt", 3, 4),
-        ];
-        let mut inspection_work = AggregateWork::default();
-        let inspection_limits = TextBlockLayoutLimits {
-            max_feature_inspections: 5,
-            max_feature_applications: 4,
-            ..TextBlockLayoutLimits::default()
-        };
-        rebase_features(&features, 0..2, inspection_limits, &mut inspection_work).unwrap();
-        let error =
-            rebase_features(&features, 3..4, inspection_limits, &mut inspection_work).unwrap_err();
-        assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-        assert_eq!(error.path, "$.features.inspections");
-
-        let mut application_work = AggregateWork::default();
-        let application_limits = TextBlockLayoutLimits {
-            max_feature_inspections: 6,
-            max_feature_applications: 3,
-            ..TextBlockLayoutLimits::default()
-        };
-        rebase_features(&features, 0..2, application_limits, &mut application_work).unwrap();
-        let error = rebase_features(&features, 3..4, application_limits, &mut application_work)
-            .unwrap_err();
-        assert_eq!(error.kind, TextContourErrorKind::ResourceLimit);
-        assert_eq!(error.path, "$.features.applications");
     }
 }

@@ -14,16 +14,20 @@ fn SvgError(message: String) -> SvgErrorType {
     SvgErrorType::new(SvgErrorKind::InvalidContext, message)
 }
 
+/// SVG rendering profile governing element structure and styling semantics.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SvgProfile {
+    /// Frozen base Plotter-IR A0 profile.
     #[default]
     PlotterBaseA0,
 }
 
+/// Validated canonical uppercase `#RRGGBB` or `#RRGGBBAA` sRGB hex color.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SvgColor(String);
 
 impl SvgColor {
+    /// Parse and canonicalize a `#RRGGBB` or `#RRGGBBAA` hex color string.
     pub fn parse(value: impl Into<String>) -> Result<Self, SvgError> {
         let value = value.into();
         let bytes = value.as_bytes();
@@ -38,14 +42,18 @@ impl SvgColor {
         Ok(Self(value.to_ascii_uppercase()))
     }
 
+    /// Return the canonical uppercase `#RRGGBB` / `#RRGGBBAA` string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
+/// Canvas background fill policy for an emitted SVG document.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SvgBackground {
+    /// Fill the full viewport rectangle with an opaque color.
     Opaque(SvgColor),
+    /// Emit no background rectangle (transparent canvas).
     Transparent,
 }
 
@@ -55,6 +63,7 @@ impl Default for SvgBackground {
     }
 }
 
+/// High-level CAD semantic role used to apply theme-level style overrides.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SvgSemanticRole {
     Copper,
@@ -77,6 +86,20 @@ pub enum SvgSemanticRole {
     Other,
 }
 
+/// Source-owned primitive categories; shape alone does not identify a pad's role.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum SvgPrimitiveClass {
+    CopperTrace,
+    Via,
+    CopperPolygon,
+    SurfaceMountPad,
+    ThroughHolePad,
+    ComponentGraphic,
+    ComponentDesignator,
+    BoardGraphic,
+}
+
+/// Plotter-IR drawing operation kind addressable by style overrides.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum PlotterOperationKind {
     ThickSegment,
@@ -97,23 +120,35 @@ pub enum PlotterOperationKind {
     EndBlock,
 }
 
+/// Stroke dash-pattern override policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SvgLineStyle {
+    /// Preserve the source Plotter-IR stroke dash style.
     Source,
+    /// Render as a continuous solid stroke.
     Solid,
+    /// Render as a dashed stroke.
     Dash,
+    /// Render as a dotted stroke.
     Dot,
+    /// Render as an alternating dash-dot stroke.
     DashDot,
+    /// Render as a dash-dot-dot stroke.
     DashDotDot,
 }
 
+/// Shape fill override policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SvgFillMode {
+    /// Preserve the source Plotter-IR fill behavior.
     Source,
+    /// Suppress fill (`fill="none"`).
     None,
+    /// Force solid fill.
     Solid,
 }
 
+/// Partial style override merged in precedence order during SVG emission.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SvgStyleOverride {
     stroke: Option<SvgColor>,
@@ -194,11 +229,16 @@ impl SvgStyleOverride {
     }
 }
 
+/// Case-sensitive KiCad layer selector (`*`, exact name, `*.Suffix`, or `<unlayered>`).
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum LayerPattern {
+    /// Match every layer and unlayered operations.
     All,
+    /// Match one exact KiCad canonical layer name (e.g., `"F.Cu"`).
     Exact(String),
+    /// Match any layer ending with the given dot-prefixed suffix (e.g., `".Cu"`).
     Suffix(String),
+    /// Match only operations without an assigned PCB layer.
     Unlayered,
 }
 
@@ -240,22 +280,18 @@ impl LayerPattern {
             _ => false,
         }
     }
-
-    fn text_bytes(&self) -> usize {
-        match self {
-            Self::All => 1,
-            Self::Exact(value) | Self::Suffix(value) => value.len(),
-            Self::Unlayered => "<unlayered>".len(),
-        }
-    }
 }
 
+/// Layer inclusion filter applied to PCB and footprint SVG renders.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum LayerSelection {
+    /// Emit operations from all layers.
     #[default]
     All,
+    /// Emit only operations matching at least one [`LayerPattern`].
     Include {
         patterns: Vec<LayerPattern>,
+        /// When `true`, fail if a selected exact layer is absent from the source document.
         strict: bool,
     },
 }
@@ -277,6 +313,7 @@ impl LayerSelection {
     }
 }
 
+/// Visibility toggles for schematic symbol pin annotations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SvgVisibility {
     pin_names: bool,
@@ -309,38 +346,17 @@ impl SvgVisibility {
     }
 }
 
+/// Controls whether source UUID/object identity attributes are emitted on SVG elements.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SvgIdentityMode {
+    /// Emit full `id` and `data-*` source identity attributes.
     #[default]
     Full,
+    /// Omit source identity attributes for minimal presentation-only output.
     None,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SvgContextLimits {
-    pub max_semantic_styles: usize,
-    pub max_layer_styles: usize,
-    pub max_operation_styles: usize,
-    pub max_color_remaps: usize,
-    pub max_layer_patterns: usize,
-    pub max_total_entries: usize,
-    pub max_text_bytes: usize,
-}
-
-impl Default for SvgContextLimits {
-    fn default() -> Self {
-        Self {
-            max_semantic_styles: 256,
-            max_layer_styles: 1024,
-            max_operation_styles: 256,
-            max_color_remaps: 1024,
-            max_layer_patterns: 1024,
-            max_total_entries: 4096,
-            max_text_bytes: 1024 * 1024,
-        }
-    }
-}
-
+/// Unvalidated SVG presentation policy; call [`SvgRenderContextA1::validate`] before rendering.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgRenderContextA1 {
     profile: SvgProfile,
@@ -350,6 +366,7 @@ pub struct SvgRenderContextA1 {
     layer_styles: Vec<(LayerPattern, SvgStyleOverride)>,
     operation_styles: BTreeMap<PlotterOperationKind, SvgStyleOverride>,
     raw_color_remap: BTreeMap<SvgColor, SvgColor>,
+    primitive_styles: BTreeMap<SvgPrimitiveClass, SvgStyleOverride>,
     layer_selection: LayerSelection,
     visibility: SvgVisibility,
     identity_mode: SvgIdentityMode,
@@ -367,22 +384,20 @@ impl SvgRenderContextA1 {
         SvgRenderContextBuilder::new()
     }
 
-    pub fn validate(
-        self,
-        limits: SvgContextLimits,
-    ) -> Result<ValidatedSvgRenderContextA1, SvgError> {
-        validate_context(&self, limits)?;
+    pub fn validate(self) -> Result<ValidatedSvgRenderContextA1, SvgError> {
+        validate_context(&self)?;
         Ok(ValidatedSvgRenderContextA1(self))
     }
 }
 
+/// Validated, immutable SVG render context shared across direct typed renderers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedSvgRenderContextA1(SvgRenderContextA1);
 
 impl ValidatedSvgRenderContextA1 {
     pub fn defaults() -> Self {
         SvgRenderContextA1::default()
-            .validate(SvgContextLimits::default())
+            .validate()
             .expect("built-in SVG context is valid")
     }
 
@@ -408,6 +423,10 @@ impl ValidatedSvgRenderContextA1 {
 
     pub fn operation_style(&self, kind: PlotterOperationKind) -> Option<&SvgStyleOverride> {
         self.0.operation_styles.get(&kind)
+    }
+
+    pub fn primitive_style(&self, class: SvgPrimitiveClass) -> Option<&SvgStyleOverride> {
+        self.0.primitive_styles.get(&class)
     }
 
     pub fn remap_color<'a>(&'a self, color: &'a SvgColor) -> &'a SvgColor {
@@ -436,9 +455,11 @@ impl ValidatedSvgRenderContextA1 {
             || !self.0.layer_styles.is_empty()
             || !self.0.operation_styles.is_empty()
             || !self.0.raw_color_remap.is_empty()
+            || !self.0.primitive_styles.is_empty()
     }
 }
 
+/// Fluent builder for constructing an [`SvgRenderContextA1`].
 #[derive(Clone, Debug)]
 pub struct SvgRenderContextBuilder(SvgRenderContextA1);
 
@@ -458,6 +479,7 @@ impl SvgRenderContextBuilder {
             layer_styles: Vec::new(),
             operation_styles: BTreeMap::new(),
             raw_color_remap: BTreeMap::new(),
+            primitive_styles: BTreeMap::new(),
             layer_selection: LayerSelection::All,
             visibility: SvgVisibility::default(),
             identity_mode: SvgIdentityMode::Full,
@@ -495,6 +517,11 @@ impl SvgRenderContextBuilder {
         self
     }
 
+    pub fn primitive_style(mut self, class: SvgPrimitiveClass, style: SvgStyleOverride) -> Self {
+        self.0.primitive_styles.insert(class, style);
+        self
+    }
+
     pub fn raw_color_remap(mut self, source: SvgColor, target: SvgColor) -> Self {
         self.0.raw_color_remap.insert(source, target);
         self
@@ -525,27 +552,10 @@ impl SvgRenderContextBuilder {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "all bounded context invariants are audited together"
-)]
-fn validate_context(
-    context: &SvgRenderContextA1,
-    limits: SvgContextLimits,
-) -> Result<(), SvgError> {
+fn validate_context(context: &SvgRenderContextA1) -> Result<(), SvgError> {
     for (pattern, _) in &context.layer_styles {
         validate_layer_pattern(pattern)?;
     }
-    ensure_count(
-        context.semantic_styles.len(),
-        limits.max_semantic_styles,
-        "semantic styles",
-    )?;
-    ensure_count(
-        context.layer_styles.len(),
-        limits.max_layer_styles,
-        "layer styles",
-    )?;
     ensure_unique_patterns(
         &context
             .layer_styles
@@ -553,81 +563,27 @@ fn validate_context(
             .map(|(pattern, _)| pattern.clone())
             .collect::<Vec<_>>(),
     )?;
-    ensure_count(
-        context.operation_styles.len(),
-        limits.max_operation_styles,
-        "operation styles",
-    )?;
-    ensure_count(
-        context.raw_color_remap.len(),
-        limits.max_color_remaps,
-        "color remaps",
-    )?;
-    let patterns = match &context.layer_selection {
-        LayerSelection::All => 0,
-        LayerSelection::Include { patterns, .. } => {
-            if patterns.is_empty() {
-                return Err(SvgError(
-                    "SVG context layer selection cannot be empty".to_owned(),
-                ));
-            }
-            for pattern in patterns {
-                validate_layer_pattern(pattern)?;
-            }
-            ensure_unique_patterns(patterns)?;
-            patterns.len()
+    if let LayerSelection::Include { patterns, .. } = &context.layer_selection {
+        if patterns.is_empty() {
+            return Err(SvgError(
+                "SVG context layer selection cannot be empty".to_owned(),
+            ));
         }
-    };
-    ensure_count(patterns, limits.max_layer_patterns, "layer patterns")?;
-    let total_entries = context
-        .semantic_styles
-        .len()
-        .checked_add(context.layer_styles.len())
-        .and_then(|value| value.checked_add(context.operation_styles.len()))
-        .and_then(|value| value.checked_add(context.raw_color_remap.len()))
-        .and_then(|value| value.checked_add(patterns))
-        .ok_or_else(|| SvgError("SVG context entry count overflowed".to_owned()))?;
-    ensure_count(total_entries, limits.max_total_entries, "total entries")?;
-
+        for pattern in patterns {
+            validate_layer_pattern(pattern)?;
+        }
+        ensure_unique_patterns(patterns)?;
+    }
     validate_style(&context.fallback_style)?;
     for style in context
         .semantic_styles
         .values()
         .chain(context.layer_styles.iter().map(|(_, style)| style))
         .chain(context.operation_styles.values())
+        .chain(context.primitive_styles.values())
     {
         validate_style(style)?;
     }
-    let mut text_bytes = context.font_face_override.as_ref().map_or(0, String::len);
-    if let SvgBackground::Opaque(color) = &context.background {
-        text_bytes = checked_add(text_bytes, color.as_str().len(), "context text bytes")?;
-    }
-    text_bytes = checked_add(
-        text_bytes,
-        style_text_bytes(&context.fallback_style)?,
-        "context text bytes",
-    )?;
-    for style in context
-        .semantic_styles
-        .values()
-        .chain(context.layer_styles.iter().map(|(_, style)| style))
-        .chain(context.operation_styles.values())
-    {
-        text_bytes = checked_add(text_bytes, style_text_bytes(style)?, "context text bytes")?;
-    }
-    for (source, target) in &context.raw_color_remap {
-        text_bytes = checked_add(text_bytes, source.as_str().len(), "context text bytes")?;
-        text_bytes = checked_add(text_bytes, target.as_str().len(), "context text bytes")?;
-    }
-    for (pattern, _) in &context.layer_styles {
-        text_bytes = checked_add(text_bytes, pattern.text_bytes(), "context text bytes")?;
-    }
-    if let LayerSelection::Include { patterns, .. } = &context.layer_selection {
-        for pattern in patterns {
-            text_bytes = checked_add(text_bytes, pattern.text_bytes(), "context text bytes")?;
-        }
-    }
-    ensure_count(text_bytes, limits.max_text_bytes, "text bytes")?;
     if context
         .font_face_override
         .as_ref()
@@ -684,17 +640,6 @@ fn validate_style(style: &SvgStyleOverride) -> Result<(), SvgError> {
     Ok(())
 }
 
-fn style_text_bytes(style: &SvgStyleOverride) -> Result<usize, SvgError> {
-    checked_add(
-        style
-            .stroke
-            .as_ref()
-            .map_or(0, |color| color.as_str().len()),
-        style.fill.as_ref().map_or(0, |color| color.as_str().len()),
-        "style color bytes",
-    )
-}
-
 fn ensure_unique_patterns(patterns: &[LayerPattern]) -> Result<(), SvgError> {
     let mut sorted = patterns.to_vec();
     sorted.sort();
@@ -706,80 +651,18 @@ fn ensure_unique_patterns(patterns: &[LayerPattern]) -> Result<(), SvgError> {
     Ok(())
 }
 
-fn checked_add(left: usize, right: usize, label: &str) -> Result<usize, SvgError> {
-    left.checked_add(right)
-        .ok_or_else(|| SvgError(format!("SVG context {label} overflowed")))
-}
-
-fn ensure_count(actual: usize, maximum: usize, label: &str) -> Result<(), SvgError> {
-    if actual <= maximum {
-        Ok(())
-    } else {
-        Err(SvgError(format!(
-            "SVG context {label} exceeds the configured limit"
-        )))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn defaults_are_valid_and_exact_layer_patterns_are_case_sensitive() {
-        let context = SvgRenderContextA1::default()
-            .validate(SvgContextLimits::default())
-            .unwrap();
+        let context = SvgRenderContextA1::default().validate().unwrap();
         assert!(context.layer_selection().is_all());
         assert!(LayerPattern::parse("*.Cu").unwrap().matches(Some("F.Cu")));
         assert!(!LayerPattern::parse("*.Cu").unwrap().matches(Some("F.cu")));
         assert!(LayerPattern::parse("<unlayered>").unwrap().matches(None));
         assert!(LayerPattern::parse("F.*.Cu").is_err());
-    }
-
-    #[test]
-    fn maps_patterns_text_and_opacity_are_bounded_before_use() {
-        let style = SvgStyleOverride::new().with_opacity(0.5);
-        let context = SvgRenderContextA1::builder()
-            .semantic_style(SvgSemanticRole::Copper, style.clone())
-            .layer_style(LayerPattern::parse("F.Cu").unwrap(), style.clone())
-            .operation_style(PlotterOperationKind::Circle, style)
-            .layer_selection(LayerSelection::include(
-                vec![LayerPattern::parse("*.Cu").unwrap()],
-                true,
-            ))
-            .font_face_override("KiCad Font")
-            .build();
-        assert!(
-            context
-                .clone()
-                .validate(SvgContextLimits::default())
-                .is_ok()
-        );
-        assert!(
-            context
-                .clone()
-                .validate(SvgContextLimits {
-                    max_total_entries: 3,
-                    ..SvgContextLimits::default()
-                })
-                .is_err()
-        );
-        assert!(
-            context
-                .validate(SvgContextLimits {
-                    max_text_bytes: 1,
-                    ..SvgContextLimits::default()
-                })
-                .is_err()
-        );
-        assert!(
-            SvgRenderContextA1::builder()
-                .fallback_style(SvgStyleOverride::new().with_opacity(f64::NAN))
-                .build()
-                .validate(SvgContextLimits::default())
-                .is_err()
-        );
     }
 
     #[test]
@@ -790,12 +673,12 @@ mod tests {
         let context = SvgRenderContextA1::builder()
             .layer_selection(LayerSelection::include(vec![exact.clone(), exact], false))
             .build();
-        assert!(context.validate(SvgContextLimits::default()).is_err());
+        assert!(context.validate().is_err());
         assert!(
             SvgRenderContextA1::builder()
                 .layer_style(LayerPattern::Suffix(String::new()), SvgStyleOverride::new(),)
                 .build()
-                .validate(SvgContextLimits::default())
+                .validate()
                 .is_err()
         );
     }

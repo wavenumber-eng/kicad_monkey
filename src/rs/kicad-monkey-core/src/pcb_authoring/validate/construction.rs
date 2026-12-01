@@ -156,6 +156,22 @@ impl Validation {
         for value in [&layer.material, &layer.color].into_iter().flatten() {
             self.text(value)?;
         }
+        if !layer.sublayers.is_empty() && layer.type_name == "copper" {
+            return Err(invalid("a copper stackup layer has no sublayers"));
+        }
+        for sublayer in &layer.sublayers {
+            if sublayer.thickness_locked && sublayer.thickness_mm.is_none() {
+                return Err(invalid(
+                    "stackup sublayer thickness cannot be locked when thickness is absent",
+                ));
+            }
+            optional_nonnegative(sublayer.thickness_mm, "stackup sublayer thickness")?;
+            optional_finite(sublayer.epsilon_r, "stackup sublayer epsilon_r")?;
+            optional_finite(sublayer.loss_tangent, "stackup sublayer loss tangent")?;
+            for value in [&sublayer.material, &sublayer.color].into_iter().flatten() {
+                self.text(value)?;
+            }
+        }
         Ok(())
     }
 }

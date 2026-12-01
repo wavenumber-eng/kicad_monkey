@@ -14,26 +14,6 @@ use std::ops::Range;
 #[cfg(feature = "measurement")]
 use std::time::Instant;
 
-/// Resource ceilings for allocation-bounded structural scans.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProjectionLimits {
-    pub max_source_bytes: usize,
-    pub max_depth: usize,
-    pub max_selected_forms: usize,
-    pub max_head_bytes: usize,
-}
-
-impl Default for ProjectionLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: 512 * 1024 * 1024,
-            max_depth: 512,
-            max_selected_forms: 4_000_000,
-            max_head_bytes: 1024 * 1024,
-        }
-    }
-}
-
 /// A source-form selector. Empty optional sets mean no restriction.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Selector {
@@ -228,16 +208,7 @@ enum TeardropBareField {
 
 /// Select complete list forms without materializing a token vector or tree.
 pub fn scan_form_spans(source: &str, selector: &Selector) -> Result<Vec<FormSpan>, Error> {
-    scan_form_spans_with_limits(source, selector, ProjectionLimits::default())
-}
-
-/// Select complete forms with explicit untrusted-input limits.
-pub fn scan_form_spans_with_limits(
-    source: &str,
-    selector: &Selector,
-    limits: ProjectionLimits,
-) -> Result<Vec<FormSpan>, Error> {
-    let mut spans = scan_form_spans_unsorted(source, selector, limits)?;
+    let mut spans = scan_form_spans_unsorted(source, selector)?;
     spans.sort_by_key(|span| span.range.start);
     Ok(spans)
 }
@@ -248,10 +219,9 @@ pub fn scan_form_spans_with_limits(
 pub fn measure_form_span_sort(
     source: &str,
     selector: &Selector,
-    limits: ProjectionLimits,
 ) -> Result<(Vec<FormSpan>, u128, u128), Error> {
     let scan_started = Instant::now();
-    let mut spans = scan_form_spans_unsorted(source, selector, limits)?;
+    let mut spans = scan_form_spans_unsorted(source, selector)?;
     let scan_ns = scan_started.elapsed().as_nanos();
     let sort_started = Instant::now();
     spans.sort_by_key(|span| span.range.start);
@@ -365,7 +335,6 @@ fn invalid_utf8(position: Position) -> Error {
 
 struct StreamingProjection<'a> {
     selector: &'a Selector,
-    limits: ProjectionLimits,
     stack: Vec<Frame<String>>,
     spans: Vec<FormSpan>,
     state: StreamLexState,
@@ -382,10 +351,9 @@ struct StreamingProjection<'a> {
 }
 
 impl<'a> StreamingProjection<'a> {
-    fn new(selector: &'a Selector, limits: ProjectionLimits) -> Self {
+    fn new(selector: &'a Selector) -> Self {
         Self {
             selector,
-            limits,
             stack: Vec::new(),
             spans: Vec::new(),
             state: StreamLexState::Normal,
@@ -407,12 +375,6 @@ impl<'a> StreamingProjection<'a> {
         reason = "pre-standard byte-state transition retained under the structural ratchet"
     )]
     fn feed(&mut self, byte: u8) -> Result<(), Error> {
-        if self.position.offset >= self.limits.max_source_bytes {
-            return Err(resource_error(
-                "Projection source exceeds max_source_bytes",
-                self.position,
-            ));
-        }
         self.utf8.accept(byte, self.position)?;
         let mut reprocess = true;
         while reprocess {
@@ -548,12 +510,7 @@ impl<'a> StreamingProjection<'a> {
     }
 
     fn open_form(&mut self) -> Result<(), Error> {
-        if self.stack.len() > self.limits.max_depth {
-            return Err(resource_error(
-                "Projection nesting exceeds max_depth",
-                self.position,
-            ));
-        }
+        // The scanner keeps an explicit stack, so nesting has no ceiling.
         if self.stack.last().is_some_and(|parent| parent.awaiting_head) {
             let (visible, depth) = {
                 let parent = self.stack.last_mut().expect("checked above");
@@ -626,12 +583,6 @@ impl<'a> StreamingProjection<'a> {
                 end: self.position,
             };
             self.spans.push(span);
-            if self.spans.len() > self.limits.max_selected_forms {
-                return Err(resource_error(
-                    "Projection selection exceeds max_selected_forms",
-                    close,
-                ));
-            }
         }
         Ok(())
     }
@@ -648,12 +599,6 @@ impl<'a> StreamingProjection<'a> {
 
     fn push_head_byte(&mut self, byte: u8) -> Result<(), Error> {
         if self.collect_head || self.collect_teardrop_scalar {
-            if self.head_bytes.len() >= self.limits.max_head_bytes {
-                return Err(resource_error(
-                    "Projection form head exceeds max_head_bytes",
-                    self.token_start,
-                ));
-            }
             self.head_bytes.push(byte);
         }
         Ok(())
@@ -788,10 +733,9 @@ fn is_ascii_separator(byte: u8) -> bool {
 pub fn scan_reader_form_spans<R: Read>(
     mut reader: R,
     selector: &Selector,
-    limits: ProjectionLimits,
 ) -> Result<Vec<FormSpan>, Error> {
     selector.validate()?;
-    let mut scanner = StreamingProjection::new(selector, limits);
+    let mut scanner = StreamingProjection::new(selector);
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let count = reader.read(&mut buffer).map_err(|_| {
@@ -820,11 +764,10 @@ pub fn scan_reader_form_spans<R: Read>(
 pub fn measure_reader_form_span_sort<R: Read>(
     mut reader: R,
     selector: &Selector,
-    limits: ProjectionLimits,
 ) -> Result<(Vec<FormSpan>, u128, u128), Error> {
     selector.validate()?;
     let scan_started = Instant::now();
-    let mut scanner = StreamingProjection::new(selector, limits);
+    let mut scanner = StreamingProjection::new(selector);
     let mut buffer = [0_u8; 64 * 1024];
     loop {
         let count = reader.read(&mut buffer).map_err(|_| {

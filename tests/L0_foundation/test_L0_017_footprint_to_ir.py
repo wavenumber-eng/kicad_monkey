@@ -631,19 +631,17 @@ def test_footprint_to_record_op_order():
         properties → fp_texts → fp_lines → fp_arcs → fp_circles →
         fp_rects → fp_polys → pads
     """
-    fp = _basic_footprint()
-    fp.properties = [Property(name="Reference", value="R1", at_x=0.0, at_y=0.0)]
-    fp.fp_texts = [FpText(text_type="user", text="MARK", at_x=0.0, at_y=1.0)]
-    fp.fp_lines = [FpLine(start_x=0.0, start_y=0.0, end_x=1.0, end_y=0.0)]
-    fp.fp_arcs = [FpArc(
-        start_x=0.0, start_y=0.0, mid_x=1.0, mid_y=1.0, end_x=2.0, end_y=0.0,
-    )]
-    fp.fp_circles = [FpCircle(center_x=0.0, center_y=0.0, end_x=1.0, end_y=0.0)]
-    fp.fp_rects = [FpRect(start_x=0.0, start_y=0.0, end_x=1.0, end_y=1.0)]
-    fp.fp_polys = [FpPoly(
-        points=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)],
-    )]
-    fp.pads = [_make_pad(PadShape.CIRCLE, size_x=0.5, size_y=0.5)]
+    fp = KiCadFootprint.from_string("""(footprint "TestFP"
+      (version 20240108) (layer "F.Cu") (descr "Test footprint")
+      (tags "test") (attr smd)
+      (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+      (fp_text user "MARK" (at 0 1))
+      (fp_line (start 0 0) (end 1 0))
+      (fp_arc (start 0 0) (mid 1 1) (end 2 0))
+      (fp_circle (center 0 0) (end 1 0))
+      (fp_rect (start 0 0) (end 1 1))
+      (fp_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)))
+      (pad "1" smd circle (at 1 2 45) (size .5 .5) (layers "F.Cu")))""")
 
     record = footprint_to_record(fp)
     kinds = [op.kind for op in record.operations]
@@ -657,6 +655,7 @@ def test_footprint_to_record_op_order():
         KiCadPlotterOpKind.PLOT_POLY,       # fp_poly
         KiCadPlotterOpKind.FLASH_PAD_CIRCLE,  # pad
     ]
+    assert [op.payload["text"] for op in record.operations[:2]] == ["R1", "MARK"]
 
 
 def test_footprint_to_record_property_order_reference_value_first():

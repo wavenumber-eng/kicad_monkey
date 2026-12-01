@@ -8,19 +8,17 @@ Can be filled or unfilled (stroke only).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
 from .kicad_base import (
     EDGE_CUTS_LAYER,
     ToPolyMixin,
-    Stroke,
-    StrokeType,
     FillType,
     QuotedString,
-    find_element,
-    get_value,
     unquote_string,
 )
+from .kicad_primitives import Stroke
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
 from .kicad_pcb_polygon_ops import PolygonSet, oval_to_polygon, DEFAULT_ERROR_MM
 
 if TYPE_CHECKING:
@@ -48,12 +46,19 @@ class GrPoly(ToPolyMixin):
     stroke: Stroke = field(default_factory=Stroke)
     fill: FillType = FillType.NO
     uuid: Optional[str] = None
+    locked: bool = field(default=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'GrPoly':
         """Parse from s-expression."""
-        pts_elem = find_element(sexp, 'pts')
+        from .kicad_graphic_source import _graphic_locked
+
+        locked = _graphic_locked(sexp)
+        reader = SexpReader(sexp)
+        reader.take_flag('locked')
+        pts_elem = reader.take_last('pts')
         points: List[Tuple[float, float]] = []
         pts_segments: List[list] = []
         has_non_xy = False
@@ -74,19 +79,14 @@ class GrPoly(ToPolyMixin):
                 # is sufficient and the synthesized emit matches upstream.
                 pts_segments = []
 
-        # Parse stroke
-        stroke_elem = find_element(sexp, 'stroke')
-        if stroke_elem:
-            width = float(get_value(stroke_elem, 'width', 0.0))
-            type_str = get_value(stroke_elem, 'type', 'default')
-            stroke_type = StrokeType(type_str) if type_str else StrokeType.DEFAULT
-            stroke = Stroke(width=width, type=stroke_type)
+        stroke_elem = reader.take_last('stroke')
+        if stroke_elem is not None:
+            stroke = Stroke.from_sexp(['gr_poly', stroke_elem])
         else:
-            width = float(get_value(sexp, 'width', 0.0))
+            width = float(reader.take_value('width', 0.0))
             stroke = Stroke(width=width)
 
-        # Parse fill
-        fill_val = get_value(sexp, 'fill', 'no')
+        fill_val = reader.take_value('fill', 'no')
         try:
             fill = FillType(fill_val) if isinstance(fill_val, str) else FillType.NO
         except ValueError:
@@ -95,10 +95,12 @@ class GrPoly(ToPolyMixin):
         return cls(
             points=points,
             pts_segments=pts_segments,
-            layer=unquote_string(get_value(sexp, 'layer', EDGE_CUTS_LAYER)),
+            layer=unquote_string(reader.take_value('layer', EDGE_CUTS_LAYER)),
             stroke=stroke,
             fill=fill,
-            uuid=unquote_string(get_value(sexp, 'uuid')),
+            uuid=preserve_uuid(reader.take_value('uuid')),
+            locked=locked,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
 
@@ -110,12 +112,13 @@ class GrPoly(ToPolyMixin):
         else:
             pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
         result = ['gr_poly', pts,
-                  ['stroke',
-                   ['width', self.stroke.width],
-                   ['type', self.stroke.type.value]],
-                  ['fill', self.fill.value],
-                  ['layer', QuotedString(self.layer)]]
-        if self.uuid:
+                  self.stroke.to_sexp(),
+                  ['fill', self.fill.value]]
+        if self.locked:
+            result.append(['locked', 'yes'])
+        result.append(['layer', QuotedString(self.layer)])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])
         return result
 

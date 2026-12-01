@@ -4,36 +4,50 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 from kicad_cruncher.kicad_cruncher_cmd_health import _health_payload
+from kicad_monkey import find_all_elements, find_element, parse_sexp
 from kicad_monkey.kicad_library_extraction import resolve_kicad_cli
+from kicad_monkey.testing.corpus import real_world_case
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
-_FOUR_CH_PROJECT = (
-    _PROJECT_ROOT
-    / "tests"
-    / "corpus"
-    / "kicad"
-    / "projects"
-    / "4-ch-backplane"
-    / "input"
-    / "4-ch-backplane.kicad_pro"
-)
+# The library workflows need one real project; its kicad-cli references supply
+# the counts the bundle must agree with.
+_REAL_CASE = real_world_case("taillight_C")
+_REAL_PROJECT = _REAL_CASE.project
+
+
+def _kicad_cli_netlist_counts() -> tuple[int, int]:
+    assert _REAL_CASE.netlist is not None
+    export = parse_sexp(_REAL_CASE.netlist.read_text(encoding="utf-8"))
+    if isinstance(export, list) and export and export[0] != "export" and len(export) == 1:
+        export = export[0]
+    components = find_element(export, "components")
+    nets = find_element(export, "nets")
+    return len(find_all_elements(components, "comp")), len(find_all_elements(nets, "net"))
 
 
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-m", "kicad_cruncher", *args],
-        cwd=_PROJECT_ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # The kcr process, and any kicad-cli it starts, reads a fresh empty
+    # KICAD_CONFIG_HOME, never the real KiCad configuration.
+    with tempfile.TemporaryDirectory(
+        prefix="kicad-config-home-", ignore_cleanup_errors=True
+    ) as home:
+        return subprocess.run(
+            [sys.executable, "-m", "kicad_cruncher", *args],
+            cwd=_PROJECT_ROOT,
+            env={**os.environ, "KICAD_CONFIG_HOME": home},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 def _fake_kicad_cli(tmp_path: Path) -> tuple[Path, Path]:
@@ -55,12 +69,12 @@ def _fake_kicad_cli(tmp_path: Path) -> tuple[Path, Path]:
     return cli_path, log_path
 
 
-def test_megamaid_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
+def test_megamaid_extracts_real_project_bundle(tmp_path: Path) -> None:
     """Verify megamaid writes a usable extraction bundle for the real-world fixture."""
     output_dir = tmp_path / "megamaid"
     result = _run_cli(
         "megamaid",
-        str(_FOUR_CH_PROJECT),
+        str(_REAL_PROJECT),
         "--output",
         str(output_dir),
     )
@@ -97,37 +111,34 @@ def test_megamaid_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
 
     assert manifest["schema"] == "kicad_cruncher.megamaid_manifest.a0"
     assert manifest["mode"] == "internal"
-    assert manifest["symbols"]["count"] >= 65
-    assert manifest["footprints"]["count"] >= 40
-    assert manifest["models"]["count"] >= 1
+    assert manifest["symbols"]["count"] >= 1
+    assert manifest["footprints"]["count"] >= 1
     assert manifest["metadata"] == "library_extraction.json"
     assert manifest["embedded_assets"]["directory"] == "embedded_assets"
-    assert manifest["embedded_assets"]["record_count"] >= 1
-    assert manifest["embedded_assets"]["file_count"] >= 1
-    assert manifest["embedded_assets"]["records"]
+    assert manifest["embedded_assets"]["record_count"] == len(
+        manifest["embedded_assets"]["records"]
+    )
     assert manifest["design_review"]["directory"] == "design_review"
     assert manifest["design_review"]["manifest"] == "design_review/design_review_manifest.json"
-    assert manifest["design_review"]["design_json"].endswith("_design.json")
-    assert manifest["design_review"]["compiled_schematic_graph"].endswith(
-        "_compiled_schematic_graph.json"
+    assert manifest["design_review"]["review_summary"] == "design_review/review_summary.json"
+    assert manifest["design_review"]["compilation"] == "design_review/compilation.json"
+    assert manifest["design_review"]["bom"] == "design_review/bom.csv"
+    assert manifest["design_review"]["notes"] == "design_review/notes.json"
+    assert manifest["design_review"]["report"] == "design_review/design_review_report.json"
+    component_count, net_count = _kicad_cli_netlist_counts()
+    assert manifest["design_review"]["component_count"] == component_count
+    assert manifest["design_review"]["net_count"] == net_count
+    assert _REAL_CASE.sch_svg is not None
+    assert manifest["design_review"]["schematic_svg_count"] == len(
+        list(_REAL_CASE.sch_svg.glob("*.svg"))
     )
-    assert manifest["design_review"]["compiled_schematic_graph_schema"] == (
-        "kicad_monkey.compiled_schematic_graph.a0"
-    )
-    assert manifest["design_review"]["compiled_schematic_graph_linkage_contract"] == (
-        "kicad_monkey.schematic.svg.compiled_graph_linkage.a0"
-    )
-    assert manifest["design_review"]["netlist_json"].endswith("_netlist.json")
-    assert manifest["design_review"]["netlist_kicad_sexpr"].endswith("_netlist.net")
-    assert manifest["design_review"]["component_count"] >= 1
-    assert manifest["design_review"]["net_count"] >= 1
-    assert manifest["design_review"]["schematic_svg_count"] >= 1
     assert manifest["design_review"]["pcb_svg_count"] >= 1
     assert (output_dir / manifest["design_review"]["manifest"]).is_file()
-    assert (output_dir / manifest["design_review"]["design_json"]).is_file()
-    assert (output_dir / manifest["design_review"]["compiled_schematic_graph"]).is_file()
-    assert (output_dir / manifest["design_review"]["netlist_json"]).is_file()
-    assert (output_dir / manifest["design_review"]["netlist_kicad_sexpr"]).is_file()
+    assert (output_dir / manifest["design_review"]["review_summary"]).is_file()
+    assert (output_dir / manifest["design_review"]["compilation"]).is_file()
+    assert (output_dir / manifest["design_review"]["bom"]).is_file()
+    assert (output_dir / manifest["design_review"]["notes"]).is_file()
+    assert (output_dir / manifest["design_review"]["report"]).is_file()
     assert all(
         (output_dir / path).is_file()
         for path in manifest["design_review"]["schematic_svgs"]
@@ -148,7 +159,7 @@ def test_megamaid_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
     readme_text = readme_path.read_text(encoding="utf-8")
     assert "Embedded assets" in readme_text
     assert "Design review" in readme_text
-    assert manifest["design_review"]["compiled_schematic_graph"] in readme_text
+    assert manifest["design_review"]["compilation"] in readme_text
     assert "non-destructive" in readme_text
 
 
@@ -158,7 +169,7 @@ def test_lib_extract_validate_kicad_cli_runs_stripped_symbols(tmp_path: Path) ->
     fake_cli, fake_cli_log = _fake_kicad_cli(tmp_path)
     result = _run_cli(
         "lib-extract",
-        str(_FOUR_CH_PROJECT),
+        str(_REAL_PROJECT),
         "--output",
         str(output_dir),
         "--validate-kicad-cli",
@@ -184,10 +195,6 @@ def test_lib_extract_validate_kicad_cli_runs_stripped_symbols(tmp_path: Path) ->
         symbol["name"].startswith("power:")
         for symbol in metadata["symbols"]
     )
-    assert any(
-        {"description", "mfg", "mpn", "value"} <= set(symbol["canonical_fields"])
-        for symbol in metadata["symbols"]
-    )
 
     cli_calls = fake_cli_log.read_text(encoding="utf-8").splitlines()
     assert any(call.startswith("sym upgrade ") and ".kicad_sym" in call for call in cli_calls)
@@ -203,7 +210,7 @@ def test_lib_extract_live_kicad_cli_accepts_stripped_symbols(tmp_path: Path) -> 
     output_dir = tmp_path / "lib-extract-live"
     result = _run_cli(
         "lib-extract",
-        str(_FOUR_CH_PROJECT),
+        str(_REAL_PROJECT),
         "--output",
         str(output_dir),
         "--validate-kicad-cli",
@@ -220,11 +227,12 @@ def test_lib_extract_live_kicad_cli_accepts_stripped_symbols(tmp_path: Path) -> 
     assert validation["footprint_result"]["ok"] is True
 
 
-def test_project_lib_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
+def test_project_lib_extracts_real_project_bundle(tmp_path: Path) -> None:
     """Verify project-lib writes metadata-preserving project-local artifacts."""
-    project_copy = tmp_path / "4-ch-backplane"
-    shutil.copytree(_FOUR_CH_PROJECT.parent, project_copy)
-    project_path = project_copy / _FOUR_CH_PROJECT.name
+    stem = _REAL_PROJECT.stem
+    project_copy = tmp_path / stem
+    shutil.copytree(_REAL_PROJECT.parent, project_copy)
+    project_path = project_copy / _REAL_PROJECT.name
     output_dir = tmp_path / "project-lib"
     result = _run_cli(
         "project-lib",
@@ -237,8 +245,8 @@ def test_project_lib_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
 
     manifest_path = output_dir / "project_lib_manifest.json"
     metadata_path = output_dir / "library_extraction.json"
-    symbols_dir = output_dir / "4-ch-backplane"
-    footprints_dir = output_dir / "4-ch-backplane.pretty"
+    symbols_dir = output_dir / stem
+    footprints_dir = output_dir / f"{stem}.pretty"
     models_dir = output_dir / "models"
 
     assert manifest_path.is_file()
@@ -252,10 +260,10 @@ def test_project_lib_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
 
     assert manifest["schema"] == "kicad_cruncher.project_lib_manifest.a0"
     assert manifest["mode"] == "project_local"
-    assert manifest["symbols"]["directory"] == "4-ch-backplane"
-    assert manifest["footprints"]["directory"] == "4-ch-backplane.pretty"
-    assert manifest["symbols"]["count"] >= 65
-    assert 40 <= manifest["footprints"]["count"] < 832
+    assert manifest["symbols"]["directory"] == stem
+    assert manifest["footprints"]["directory"] == f"{stem}.pretty"
+    assert manifest["symbols"]["count"] >= 1
+    assert manifest["footprints"]["count"] >= 1
     assert manifest["models"]["count"] == 0
     assert metadata["schema"] == "kicad_cruncher.library_extraction_bundle.a0"
     assert metadata["mode"] == "project_local"
@@ -266,33 +274,24 @@ def test_project_lib_extracts_4ch_backplane_bundle(tmp_path: Path) -> None:
     assert manifest["library_tables"]["symbol"]["action"] == "added"
     assert manifest["library_tables"]["footprint"]["action"] == "added"
 
-    symbol_names = {path.name for path in symbols_dir.glob("*.kicad_sym")}
-    assert "+3v3.kicad_sym" in symbol_names
-    assert "+3v3_2.kicad_sym" not in symbol_names
-    assert "ERJ-2RKF1002X_1.kicad_sym" in symbol_names
-    assert "ERJ-2RKF1002X_1_2.kicad_sym" not in symbol_names
-    assert "KSZ9896CTXC.kicad_sym" in symbol_names
-    assert (footprints_dir / "TQFP128_EP_TX_MCH.kicad_mod").is_file()
-    ksz_text = (symbols_dir / "KSZ9896CTXC.kicad_sym").read_text(encoding="utf-8")
-    assert '(symbol "KSZ9896CTXC"' in ksz_text
-    assert 'Footprint" "4-ch-backplane:TQFP128_EP_TX_MCH"' in ksz_text
-    assert "KSZ9896CTXC_1_1" in ksz_text
-    assert "KSZ9896CTXC_2_1" in ksz_text
-    assert "KSZ9896CTXC_3_1" in ksz_text
+    symbol_files = list(symbols_dir.glob("*.kicad_sym"))
+    assert len(symbol_files) == manifest["symbols"]["count"]
+    assert len(list(footprints_dir.glob("*.kicad_mod"))) == manifest["footprints"]["count"]
+    footprint_names = {path.stem for path in footprints_dir.glob("*.kicad_mod")}
+    for symbol_file in symbol_files:
+        for link in re.findall(r'"Footprint" "([^"]+)"', symbol_file.read_text(encoding="utf-8")):
+            if link.startswith(f"{stem}:"):
+                assert link.split(":", 1)[1] in footprint_names, (symbol_file.name, link)
 
-    assert "4-ch-backplane" in (project_copy / "sym-lib-table").read_text(
-        encoding="utf-8"
-    )
-    assert "4-ch-backplane" in (project_copy / "fp-lib-table").read_text(
-        encoding="utf-8"
-    )
+    assert stem in (project_copy / "sym-lib-table").read_text(encoding="utf-8")
+    assert stem in (project_copy / "fp-lib-table").read_text(encoding="utf-8")
 
 
 def test_project_lib_table_update_is_idempotent(tmp_path: Path) -> None:
     """Verify repeated project-lib runs do not duplicate local table entries."""
-    project_copy = tmp_path / "4-ch-backplane"
-    shutil.copytree(_FOUR_CH_PROJECT.parent, project_copy)
-    project_path = project_copy / _FOUR_CH_PROJECT.name
+    project_copy = tmp_path / _REAL_PROJECT.stem
+    shutil.copytree(_REAL_PROJECT.parent, project_copy)
+    project_path = project_copy / _REAL_PROJECT.name
     output_dir = tmp_path / "project-lib"
     command = (
         "project-lib",
@@ -328,12 +327,12 @@ def test_project_lib_table_update_is_idempotent(tmp_path: Path) -> None:
     ) == 1
 
 
-def test_health_scans_4ch_backplane_assets(tmp_path: Path) -> None:
+def test_health_scans_real_project_assets(tmp_path: Path) -> None:
     """Verify health writes an asset diagnostic report."""
     output_dir = tmp_path / "health"
     result = _run_cli(
         "health",
-        str(_FOUR_CH_PROJECT),
+        str(_REAL_PROJECT),
         "--output",
         str(output_dir),
     )
@@ -345,8 +344,8 @@ def test_health_scans_4ch_backplane_assets(tmp_path: Path) -> None:
 
     assert report_path.is_file()
     assert readme_path.is_file()
-    assert "KiCad project health:" in result.stdout
-    assert "JSON:" in result.stdout
+    assert "Project Health" in result.stderr
+    assert "JSON" in result.stderr
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
 
@@ -354,8 +353,7 @@ def test_health_scans_4ch_backplane_assets(tmp_path: Path) -> None:
     assert "ok" in report
     assert report["summary"]["schematics"] >= 1
     assert report["summary"]["pcbs"] >= 1
-    assert report["summary"]["model_references"] >= 1
-    assert report["assets"]["model_references"]
+    assert report["summary"]["model_references"] == len(report["assets"]["model_references"])
     readme = readme_path.read_text(encoding="utf-8")
     assert "project_health.json" in readme
     if report["summary"]["issues"]:

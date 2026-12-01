@@ -3,12 +3,9 @@
 use std::path::PathBuf;
 
 use kicad_monkey_core::{
-    PlotDocumentMetadata, PlotDocumentProjectionLimits, SymbolPlotLimits,
-    project_symbol_plot_document_a0, symbol_plot_document,
+    PlotDocumentMetadata, project_symbol_plot_document_a0, symbol_plot_document,
 };
-use kicad_monkey_svg::{
-    SvgFitOptions, SvgRenderContextA1, SvgRenderLimits, ViewportPolicy, render_symbol_svg,
-};
+use kicad_monkey_svg::{SvgFitOptions, SvgRenderContextA1, ViewportPolicy, render_symbol_svg};
 
 fn argument(label: &str) -> Result<String, String> {
     std::env::args()
@@ -33,19 +30,18 @@ fn run() -> Result<(), String> {
     let output_path = PathBuf::from(argument("output")?);
     let source = std::fs::read_to_string(&source_path)
         .map_err(|error| format!("read {}: {error}", source_path.display()))?;
-    let plot = symbol_plot_document(&source, &symbol, Some(unit), 0, SymbolPlotLimits::default())
-        .map_err(|error| error.to_string())?;
+    let plot =
+        symbol_plot_document(&source, &symbol, Some(unit), 0).map_err(|error| error.to_string())?;
     let document = project_symbol_plot_document_a0(
         plot,
         PlotDocumentMetadata {
             document_id: format!("{symbol}-unit{unit}"),
             source_path: Some(source_path.display().to_string()),
         },
-        PlotDocumentProjectionLimits::default(),
     )
     .map_err(|error| error.to_string())?;
     let context = SvgRenderContextA1::default()
-        .validate(Default::default())
+        .validate()
         .map_err(|error| error.to_string())?;
     let artifact = render_symbol_svg(
         &document,
@@ -55,7 +51,6 @@ fn run() -> Result<(), String> {
             fallback: None,
         }),
         &context,
-        SvgRenderLimits::default(),
     )
     .map_err(|error| error.to_string())?;
     std::fs::write(&output_path, artifact.svg.as_bytes())

@@ -264,9 +264,12 @@ def compile_design_subgraphs(
 
     Returns every hierarchy occurrence (root first), including effectively
     off-board subtrees so their components can retain inherited exclusion
-    policy. Callers needing a filtered analysis may explicitly pass
-    ``include_off_board=False``. Cross-sheet merging is *not* applied â€” call
-    :func:`merge_design_nets` for that.
+    policy. Pins of ``(on_board no)`` symbols, and of symbols on an
+    ``(on_board no)`` sheet, are compiled too, as in KiCad's connection
+    graph: they join and name nets, and only net materialisation leaves them
+    out of the terminals. Callers needing a filtered analysis may
+    explicitly pass ``include_off_board=False``. Cross-sheet merging is *not*
+    applied â€” call :func:`merge_design_nets` for that.
     """
     out: List[CompiledSheet] = list(
         _walk_design_sheets(top, include_off_board=include_off_board)
@@ -984,6 +987,18 @@ def _record_materialized_net_code(
         compiled[sheet_index].subgraph_net_codes[subgraph_index] = code
 
 
+def _compiled_sheet_on_board(cs: CompiledSheet) -> bool:
+    """Whether no placed-sheet ancestor of *cs* is ``(on_board no)``."""
+    if cs.occurrence is not None:
+        return cs.occurrence.effective_on_board
+    node: CompiledSheet | None = cs
+    while node is not None:
+        if not getattr(node.parent_sheet, "on_board", True):
+            return False
+        node = node.parent
+    return True
+
+
 def _materialise_nets(
     compiled: List[CompiledSheet],
     flat_keys: List[Tuple[int, int]],
@@ -1245,17 +1260,29 @@ def _materialise_nets(
             # terminals.
             if pd.designator.startswith("#"):
                 continue
+            # Find the sheet of the contributing subgraph.
+            owning: CompiledSheet | None = None
+            for k in group:
+                s_i, g_i = flat_keys[k]
+                if pd in compiled[s_i].subgraphs[g_i].pin_drivers:
+                    owning = compiled[s_i]
+                    break
+            # KiCad's exporter (``makeListOfNets``) also skips the pins of
+            # symbols excluded from the board, by their own ``(on_board no)``
+            # or by any placed-sheet ancestor's
+            # (``SCH_SHEET_PATH::GetExcludedFromBoard``), as the components
+            # block omits them. They stay in the connection graph above, so
+            # they still join wires and take part in naming; a net left with
+            # no other pin is then not emitted.
+            if not pd.on_board or (
+                owning is not None and not _compiled_sheet_on_board(owning)
+            ):
+                continue
             key = (pd.designator, pd.pin_number)
             if key in seen:
                 continue
             seen.add(key)
-            # Find the sheet path of the contributing subgraph.
-            owning_sheet_path = "/"
-            for k in group:
-                s_i, g_i = flat_keys[k]
-                if pd in compiled[s_i].subgraphs[g_i].pin_drivers:
-                    owning_sheet_path = compiled[s_i].sheet_path
-                    break
+            owning_sheet_path = owning.sheet_path if owning is not None else "/"
             net.add_terminal(
                 KiCadNetlistTerminal(
                     designator=pd.designator,
@@ -1264,6 +1291,7 @@ def _materialise_nets(
                     pin_type=pd.pin_type,
                     sheet_path=owning_sheet_path,
                     source_pin_id=pd.source_uuid,
+                    source_symbol_id=pd.svg_uuid,
                     svg_id=pd.pin_svg_uuid or pd.svg_uuid,
                 )
             )
@@ -1285,7 +1313,7 @@ def _materialise_nets(
         # KiCad's writeListOfNets only emits a <net> element when at
         # least one non-``#`` pin was added (``added`` flag in
         # netlist_exporter_xml.cpp:1250). Nets composed entirely of
-        # power-symbol / PWR_FLAG pins are dropped.
+        # power-symbol / PWR_FLAG / off-board pins are dropped.
         if not net.terminals:
             continue
         _record_materialized_net_code(compiled, flat_keys, group, net.code)
@@ -1738,9 +1766,12 @@ def collect_design_components(
             # kicad-cli drops ``(on_board no)`` symbols from the
             # components block. ``dnp`` alone is not enough â€” symbols
             # with ``dnp yes`` but ``on_board yes`` (e.g. dual-population
-            # placements) still appear in the netlist. Pin collection
-            # applies the same gate so the emitted net node list does
-            # not reference components that KiCad omitted.
+            # placements) still appear in the netlist. Net materialisation
+            # (``_materialise_nets``) applies the same gate to terminals,
+            # so no net node references a component that KiCad omitted.
+            # A symbol on an ``(on_board no)`` sheet stays here with
+            # ``on_board`` false for its inherited policy; the S-expression
+            # emit omits it and net materialisation omits its pins.
             if not getattr(sym, "on_board", True):
                 continue
 
@@ -1864,6 +1895,7 @@ def collect_design_components(
                 sheet_path_names=cs.sheet_path_human,
                 sheet_path_uuids=cs.sheet_path,
                 instance_uuid=uid,
+                source_occurrences=[(cs.sheet_path, uid)],
                 properties=properties,
                 units=_component_units_from_lib_symbol(lib_sym),
                 in_bom=effective_in_bom,
@@ -1891,6 +1923,7 @@ def collect_design_components(
 
     out: List[KiCadNetlistComponent] = []
     emitted_multi_unit_refs: set[str] = set()
+    emitted_components: Dict[str, KiCadNetlistComponent] = {}
     for group_key in group_order:
         candidates = groups[group_key]
         primary_candidate, uuids = _component_primary_and_tstamps(candidates)
@@ -1898,11 +1931,24 @@ def collect_design_components(
         if len(primary.units or []) > 1:
             ref_key = primary.reference.lower()
             if ref_key in emitted_multi_unit_refs:
+                previous = emitted_components[ref_key]
+                for candidate in candidates:
+                    for source in candidate.component.source_occurrences:
+                        if source not in previous.source_occurrences:
+                            previous.source_occurrences.append(source)
                 continue
             emitted_multi_unit_refs.add(ref_key)
+            emitted_components[ref_key] = primary
         _copy_component_fields_from_units(primary, candidates)
         _copy_component_units_from_placed_units(primary, candidates)
         primary.instance_uuids = uuids
+        primary.source_occurrences = list(
+            dict.fromkeys(
+                source
+                for candidate in candidates
+                for source in candidate.component.source_occurrences
+            )
+        )
         out.append(primary)
 
     return out
@@ -2039,6 +2085,7 @@ def compile_design_netlist(
     bus_aliases: Optional[Dict[str, List[str]]] = None,
     subpart_first_id: int = ord("A"),
     subpart_id_separator: int = 0,
+    diagnostics: Optional[list] = None,
 ) -> KiCadNetlist:
     """Full design pipeline â€” compile + merge + materialise to KiCadNetlist.
 
@@ -2052,6 +2099,9 @@ def compile_design_netlist(
     ``design_metadata.source`` / ``date`` / ``tool`` stay empty here â€”
     they're filled by the emit target (the kicadsexpr emitter takes them
     as keyword arguments so caller controls the timestamp / tool string).
+
+    ``diagnostics``, when given, receives one ``bus_alias_cycle`` warning per
+    bus whose chosen name met an alias again inside its own expansion.
     """
     compiled = compile_design_subgraphs(
         top,
@@ -2059,6 +2109,8 @@ def compile_design_netlist(
         subpart_first_id=subpart_first_id,
         subpart_id_separator=subpart_id_separator,
     )
+    if diagnostics is not None:
+        diagnostics.extend(bus_alias_cycle_diagnostics(compiled))
     netlist = KiCadNetlist()
     netlist.nets = merge_design_nets(compiled)
     netlist.components = collect_design_components(compiled, project_vars)
@@ -2067,7 +2119,55 @@ def compile_design_netlist(
     return netlist
 
 
+def bus_alias_cycle_diagnostics(compiled: List[CompiledSheet]) -> list:
+    """One ``bus_alias_cycle`` warning for each bus whose chosen name met an
+    alias again inside that alias's own expansion, on the label that chose the
+    name. Twin of the Rust ``SchematicCompiledDesign::alias_cycle_diagnostics``.
+    """
+    from .kicad_diagnostics import KiCadDiagnostic
+
+    kinds = {
+        KiCadDriverKind.GLOBAL_LABEL: "global_label",
+        KiCadDriverKind.HIER_LABEL: "hierarchical_label",
+        KiCadDriverKind.SHEET_PIN: "pin",
+    }
+    found = []
+    for cs in compiled:
+        for bus in cs.bus_subgraphs:
+            if not bus.repeated_aliases:
+                continue
+            driver = next(
+                (
+                    row
+                    for row in bus.drivers
+                    if row.text == bus.chosen_name and row.kind == bus.chosen_kind
+                ),
+                None,
+            )
+            source = getattr(cs.schematic, "source_path", None)
+            repeated = ", ".join(f'"{alias}"' for alias in bus.repeated_aliases)
+            found.append(
+                KiCadDiagnostic.of(
+                    "bus_alias_cycle",
+                    source_path=str(source or ""),
+                    object_kind=kinds.get(bus.chosen_kind, "label"),
+                    object_uuid=(driver.uuid if driver is not None else "") or None,
+                    occurrence=(
+                        cs.occurrence.occurrence_address
+                        if cs.occurrence is not None
+                        else cs.sheet_path
+                    ),
+                    message=(
+                        f'bus "{bus.chosen_name}": alias {repeated} repeats inside '
+                        "its own expansion; the repeat is one scalar bus member"
+                    ),
+                )
+            )
+    return found
+
+
 __all__ = [
+    "bus_alias_cycle_diagnostics",
     "CompiledSheet",
     "compile_design_subgraphs",
     "merge_design_nets",

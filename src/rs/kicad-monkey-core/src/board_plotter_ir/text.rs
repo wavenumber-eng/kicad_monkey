@@ -10,7 +10,7 @@
 //! deferred. Ordinary stroke-font text-box wrapping remains native.
 
 use super::text_cache::{
-    AuthoredRenderCache, apply_knockout, attach_authored_cache, attach_native_cache,
+    AuthoredRenderCache, KnockoutFrame, apply_knockout, attach_authored_cache, attach_native_cache,
     cache_is_valid, parse_render_cache,
 };
 use super::text_native::{
@@ -24,7 +24,8 @@ use crate::pcb::{PcbGraphic, PcbGraphicKind, PcbPoint, PcbView};
 use crate::plotter_ir::{child, mm_to_nm, model_error, numeric_at, value_at};
 use crate::plotter_text_cache::{PlotterTextCacheSession, PlotterTextLayout};
 use crate::plotter_types::PlotterOperation;
-use crate::sexpr::{Error, ErrorKind, ErrorPhase, Limits, Position, Sexp, parse_with_limits};
+use crate::sexpr::parse as parse_form;
+use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, Sexp};
 
 /// Python `FRONT_SILKSCREEN_LAYER` default carried by gr_text/gr_text_box.
 const FRONT_SILKSCREEN_LAYER: &str = "F.SilkS";
@@ -341,33 +342,68 @@ struct TextRecordContext<'a> {
 impl TextEffects {
     /// Python `Font.effective_thickness` normal/bold auto-thickness rules.
     pub(super) fn effective_thickness(&self) -> f64 {
-        if let Some(thickness) = self.thickness {
-            return thickness;
-        }
-        let text_width = if self.size_x.abs() != 0.0 {
-            self.size_x.abs()
-        } else {
-            self.size_y.abs()
-        };
-        if text_width == 0.0 {
-            return 0.15;
-        }
-        let mut pen_width = if self.bold {
-            text_width / 5.0
-        } else {
-            text_width / 8.0
-        };
-        let min_size = self.size_x.abs().min(self.size_y.abs());
-        if min_size != 0.0 {
-            pen_width = pen_width.min(min_size * 0.25);
-        }
-        pen_width
+        effective_text_thickness(self.size_x, self.size_y, self.thickness, self.bold)
     }
 
-    /// Python `GrText.get_knockout_margin` in mm.
-    fn knockout_margin_mm(&self) -> f64 {
-        (self.effective_thickness() / 2.0).max(self.size_y / 9.0)
+    /// pcbnew's knockout margin in nm (`GetKnockoutTextMargin`).
+    fn knockout_margin_nm(&self) -> Result<i64, Error> {
+        knockout_margin_nm(self.size_x, self.size_y, self.thickness, self.bold)
     }
+}
+
+/// KiCad 10.0.8's knockout margin in nm, with its integer rounding: the pen
+/// (`GetEffectiveTextPenWidth`, common/eda_text.cpp:424-442) clamped to a
+/// quarter of the smaller text size (`ClampTextPenSize`,
+/// common/gr_text.cpp:73-96), then the larger of half the pen and a ninth of
+/// the text height (`GetKnockoutTextMargin`, include/gr_text.h:95-98). A
+/// 0.8 mm text with a 0.3 mm pen has a 0.1 mm margin.
+pub(super) fn knockout_margin_nm(
+    size_x: f64,
+    size_y: f64,
+    thickness: Option<f64>,
+    bold: bool,
+) -> Result<i64, Error> {
+    let pen = mm_to_nm(effective_text_thickness(size_x, size_y, thickness, bold))?;
+    let size_x = mm_to_nm(size_x)?;
+    let size_y = mm_to_nm(size_y)?;
+    let max_pen = (size_x.abs().min(size_y.abs()) as f64 * 0.25).round() as i64;
+    let pen = pen.min(max_pen);
+    Ok(((pen as f64 / 2.0).round() as i64).max((size_y as f64 / 9.0).round() as i64))
+}
+
+fn effective_text_thickness(size_x: f64, size_y: f64, thickness: Option<f64>, bold: bool) -> f64 {
+    if let Some(thickness) = thickness {
+        return thickness;
+    }
+    let text_width = if size_x.abs() != 0.0 {
+        size_x.abs()
+    } else {
+        size_y.abs()
+    };
+    if text_width == 0.0 {
+        return 0.15;
+    }
+    let mut pen_width = if bold {
+        text_width / 5.0
+    } else {
+        text_width / 8.0
+    };
+    let min_size = size_x.abs().min(size_y.abs());
+    if min_size != 0.0 {
+        pen_width = pen_width.min(min_size * 0.25);
+    }
+    pen_width
+}
+
+pub(crate) fn authored_knockout_margin_nm(
+    effects: &crate::AuthoredTextEffects,
+) -> Result<i64, Error> {
+    knockout_margin_nm(
+        effects.size_x_mm,
+        effects.size_y_mm,
+        effects.thickness_mm,
+        effects.bold,
+    )
 }
 
 fn list_values(form: &Sexp) -> Option<&[Sexp]> {
@@ -427,20 +463,12 @@ fn resource_limit_error(message: &'static str) -> Error {
 pub(super) fn parse_graphic_span(
     source: &str,
     graphic: &PcbGraphic,
-    limits: BoardPlotLimits,
+    _limits: BoardPlotLimits,
 ) -> Result<Sexp, Error> {
     let text = source
         .get(graphic.source_range.clone())
         .ok_or_else(|| model_error("Board text span is out of range", Position::START))?;
-    parse_with_limits(
-        text,
-        Limits {
-            max_source_bytes: text.len(),
-            max_depth: limits.max_depth,
-            max_nodes: limits.max_parse_nodes,
-            max_decoded_string_bytes: limits.max_source_bytes,
-        },
-    )
+    parse_form(text)
 }
 
 fn rgba_color(font: Option<&Sexp>) -> Result<String, Error> {
@@ -659,9 +687,16 @@ pub(super) fn attach_gr_text_cache(
         }
     }
     if knockout {
+        // Board and dimension text: `GetDrawPos` is the text position and
+        // `GetDrawRotation` its angle (pcbnew/pcb_text.cpp:219-238).
+        let frame = KnockoutFrame {
+            origin: [operation.x, operation.y],
+            angle_deg: operation.orient_deg,
+        };
         apply_knockout(
             operation,
-            mm_to_nm(effects.knockout_margin_mm())?,
+            frame,
+            effects.knockout_margin_nm()?,
             max_cache_points,
             limits.max_cache_contours,
         )?;

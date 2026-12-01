@@ -49,6 +49,9 @@ impl PcbCounts {
         if !selection.contains(PcbFamily::FootprintEmbeddedFiles) {
             self.footprint_embedded_files = 0;
         }
+        if !selection.contains(PcbFamily::FootprintZones) {
+            self.footprint_zones = 0;
+        }
     }
 
     fn retain_routing_selection(&mut self, selection: PcbSelection) {

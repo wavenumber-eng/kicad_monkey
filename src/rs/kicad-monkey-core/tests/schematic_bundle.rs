@@ -3,11 +3,11 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    PlotDocumentProjectionLimits, SchematicBundleIndex, SchematicBundleLimits, SchematicDefinition,
+    KiCadDiagnosticCode, KiCadDiagnosticSeverity, SchematicBundleIndex, SchematicDefinition,
     SchematicLabelScope, SchematicPageContextOverrides, SchematicPagePlotErrorKind,
     SchematicPagePlotRequest, SchematicPinShape, SchematicPlotOperation, SchematicPlotRecord,
-    SchematicPoint, SourceBundle, SourceBundleErrorKind, SourceBundleLimits,
-    project_schematic_page_plot_artifact_a0, schematic_page_plot_document,
+    SchematicPoint, SourceBundle, SourceBundleErrorKind, project_schematic_page_plot_artifact_a0,
+    schematic_page_plot_document,
 };
 use std::sync::Arc;
 
@@ -81,12 +81,8 @@ fn hierarchy_bundle_with_child_suffix(child_suffix: &[u8]) -> SourceBundle {
         ),
         descriptor("design/leaf.kicad_sch", SourceKind::Schematic, 3, &leaf),
     ];
-    SourceBundle::from_manifest(
-        manifest(sources),
-        vec![project, root, child, leaf],
-        SourceBundleLimits::default(),
-    )
-    .expect("hierarchy bundle")
+    SourceBundle::from_manifest(manifest(sources), vec![project, root, child, leaf])
+        .expect("hierarchy bundle")
 }
 
 fn projectless_bundle(root: &[u8]) -> SourceBundle {
@@ -100,7 +96,6 @@ fn projectless_bundle(root: &[u8]) -> SourceBundle {
             version: "a0".to_owned(),
         },
         vec![root.to_vec()],
-        SourceBundleLimits::default(),
     )
     .expect("project-less bundle")
 }
@@ -108,7 +103,7 @@ fn projectless_bundle(root: &[u8]) -> SourceBundle {
 #[test]
 fn shared_manifest_decodes_strictly_and_preserves_exact_byte_slots() {
     let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/parity/source_bundle_a0_vectors.json"
+        "../../../../tests/L0_foundation/vectors/source_bundle_a0_vectors.json"
     ))
     .expect("vectors");
     let manifest = decode_source_bundle_manifest_a0(
@@ -121,8 +116,7 @@ fn shared_manifest_decodes_strictly_and_preserves_exact_byte_slots() {
         .iter()
         .map(|value| value.as_str().expect("buffer").as_bytes().to_vec())
         .collect::<Vec<_>>();
-    let bundle = SourceBundle::from_manifest(manifest, buffers, SourceBundleLimits::default())
-        .expect("bundle");
+    let bundle = SourceBundle::from_manifest(manifest, buffers).expect("bundle");
     assert_eq!(bundle.sources().len(), 2);
     assert_eq!(bundle.total_bytes(), 47);
     assert_eq!(bundle.project().expect("project").bytes(), b"{}");
@@ -147,7 +141,6 @@ fn manifest_slots_paths_sizes_kinds_and_project_json_fail_closed() {
         SourceBundle::from_manifest(
             manifest(duplicate_slot),
             vec![project.clone(), root.clone()],
-            SourceBundleLimits::default(),
         )
         .expect_err("duplicate slot")
         .kind,
@@ -157,166 +150,37 @@ fn manifest_slots_paths_sizes_kinds_and_project_json_fail_closed() {
     let mut wrong_size = base.clone();
     wrong_size[1].source_bytes = "999".to_owned().into();
     assert_eq!(
-        SourceBundle::from_manifest(
-            manifest(wrong_size),
-            vec![project.clone(), root.clone()],
-            SourceBundleLimits::default(),
-        )
-        .expect_err("wrong byte count")
-        .kind,
+        SourceBundle::from_manifest(manifest(wrong_size), vec![project.clone(), root.clone()],)
+            .expect_err("wrong byte count")
+            .kind,
         SourceBundleErrorKind::Contract
     );
 
     let mut escaping = base.clone();
     escaping[1].path = "../root.kicad_sch".to_owned();
     assert_eq!(
-        SourceBundle::from_manifest(
-            manifest(escaping),
-            vec![project.clone(), root.clone()],
-            SourceBundleLimits::default(),
-        )
-        .expect_err("escaping path")
-        .kind,
+        SourceBundle::from_manifest(manifest(escaping), vec![project.clone(), root.clone()],)
+            .expect_err("escaping path")
+            .kind,
         SourceBundleErrorKind::Path
     );
 
-    assert_eq!(
-        SourceBundle::from_manifest(
-            manifest(base),
-            vec![b"[]".to_vec(), root],
-            SourceBundleLimits::default(),
-        )
-        .expect_err("non-object project")
-        .kind,
-        SourceBundleErrorKind::Project
-    );
-}
-
-#[test]
-fn manifest_limits_accept_exact_boundaries_and_reject_one_under() {
-    let project = b"{}".to_vec();
-    let root = b"(kicad_sch)".to_vec();
-    let descriptors = vec![
-        descriptor("design/root.kicad_pro", SourceKind::Project, 0, &project),
-        descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
-    ];
-    let max_source_bytes = project.len().max(root.len());
-    let max_total_bytes = project.len() + root.len();
-    let max_path_bytes = descriptors
-        .iter()
-        .map(|descriptor| descriptor.path.len())
-        .max()
-        .expect("source path");
-    let exact = SourceBundleLimits {
-        max_sources: descriptors.len(),
-        max_source_bytes,
-        max_total_bytes,
-        max_path_bytes,
-    };
-    let build = |limits| {
-        SourceBundle::from_manifest(
-            manifest(descriptors.clone()),
-            vec![project.clone(), root.clone()],
-            limits,
-        )
-    };
-
-    let bundle = build(exact).expect("exact source-bundle limits");
-    assert_eq!(bundle.sources().len(), descriptors.len());
-    assert_eq!(bundle.total_bytes(), max_total_bytes);
-
-    for limits in [
-        SourceBundleLimits {
-            max_sources: descriptors.len() - 1,
-            ..exact
-        },
-        SourceBundleLimits {
-            max_source_bytes: max_source_bytes - 1,
-            ..exact
-        },
-        SourceBundleLimits {
-            max_total_bytes: max_total_bytes - 1,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            build(limits)
-                .expect_err("one-under source-bundle resource limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
-    assert_eq!(
-        build(SourceBundleLimits {
-            max_path_bytes: max_path_bytes - 1,
-            ..exact
-        })
-        .expect_err("one-under source path limit")
-        .kind,
-        SourceBundleErrorKind::Path
-    );
-}
-
-#[test]
-fn page_instance_retention_limits_are_aggregate_and_exact() {
-    let project = b"{}".to_vec();
-    let root = br#"(kicad_sch
-      (uuid root)
-      (sheet_instances
-        (path "/root" (page "1"))
-        (path "/other" (page "2"))))"#
-        .to_vec();
-    let sources = vec![
-        descriptor("design/root.kicad_pro", SourceKind::Project, 0, &project),
-        descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
-    ];
-    let build = |limits| {
-        let bundle = SourceBundle::from_manifest(
-            manifest(sources.clone()),
-            vec![project.clone(), root.clone()],
-            SourceBundleLimits::default(),
-        )?;
-        SchematicBundleIndex::build(&bundle, limits)
-    };
-    let exact = SchematicBundleLimits {
-        max_page_instances_per_source: 2,
-        max_page_instance_bytes_per_source: "/root".len() + "/other".len(),
-        ..SchematicBundleLimits::default()
-    };
-    let index = build(exact).expect("exact page-instance limits");
-    assert_eq!(
-        index
-            .definitions()
-            .next()
-            .expect("root definition")
-            .root_page_instances
-            .len(),
-        2
-    );
-    for limits in [
-        SchematicBundleLimits {
-            max_page_instances_per_source: 1,
-            ..exact
-        },
-        SchematicBundleLimits {
-            max_page_instance_bytes_per_source: exact.max_page_instance_bytes_per_source - 1,
-            ..exact
-        },
-    ] {
-        assert_eq!(
-            build(limits)
-                .expect_err("one-under page instance limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
+    // A project that is not a JSON object stays in the bundle. Reading it is
+    // one project_unreadable row naming the file; the schematic still loads.
+    let bundle = SourceBundle::from_manifest(manifest(base), vec![b"[]".to_vec(), root])
+        .expect("a non-object project stays in the bundle");
+    let index =
+        SchematicBundleIndex::build(&bundle).expect("the schematic loads without its project");
+    assert!(index.diagnostics().iter().any(|row| {
+        row.code == KiCadDiagnosticCode::ProjectUnreadable
+            && row.source_path == "design/root.kicad_pro"
+    }));
 }
 
 #[test]
 fn schematics_are_scanned_once_and_repeated_pages_realize_distinct_occurrences() {
     let bundle = hierarchy_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("schematic hierarchy");
+    let index = SchematicBundleIndex::build(&bundle).expect("schematic hierarchy");
     assert_eq!(index.definitions().len(), 3);
     assert_eq!(index.occurrences().len(), 5);
     let occurrences = index.occurrences().collect::<Vec<_>>();
@@ -344,8 +208,7 @@ fn schematics_are_scanned_once_and_repeated_pages_realize_distinct_occurrences()
 #[test]
 fn occurrence_aware_plot_artifacts_keep_repeated_child_pages_distinct() {
     let bundle = hierarchy_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("schematic index");
+    let index = SchematicBundleIndex::build(&bundle).expect("schematic index");
     let addresses = index
         .occurrences()
         .filter(|occurrence| occurrence.source_path == "design/sub/child.kicad_sch")
@@ -370,12 +233,9 @@ fn occurrence_aware_plot_artifacts_keep_repeated_child_pages_distinct() {
     assert_ne!(first.occurrence_address(), second.occurrence_address());
     assert_eq!(first.source_path(), "design/sub/child.kicad_sch");
 
-    let first =
-        project_schematic_page_plot_artifact_a0(first, PlotDocumentProjectionLimits::default())
-            .expect("projected repeated child");
+    let first = project_schematic_page_plot_artifact_a0(first).expect("projected repeated child");
     let second =
-        project_schematic_page_plot_artifact_a0(second, PlotDocumentProjectionLimits::default())
-            .expect("second projected repeated child");
+        project_schematic_page_plot_artifact_a0(second).expect("second projected repeated child");
     assert_eq!(first.occurrence_address(), addresses[0]);
     assert_eq!(second.occurrence_address(), addresses[1]);
     assert_eq!(first.document().document_id, "child-source");
@@ -411,11 +271,40 @@ fn occurrence_aware_plot_artifacts_keep_repeated_child_pages_distinct() {
     );
 }
 
+/// KiCad 10.0.8 names the root sheet when it loads the project, and the root
+/// page's title block shows it as `${SHEETNAME}`: "root" for this project
+/// without top-level sheets, "Root" without a project.
+#[test]
+fn root_page_title_block_shows_kicad_root_sheet_name() {
+    let worksheet = b"(kicad_wks (setup (left_margin 0) (right_margin 0) (top_margin 0) (bottom_margin 0)) (tbtext \"name=${SHEETNAME}\" (pos 0 0 ltcorner)))";
+    let page_texts = |bundle: &SourceBundle| {
+        let index = SchematicBundleIndex::build(bundle).expect("schematic index");
+        let address = index
+            .occurrences()
+            .next()
+            .expect("root occurrence")
+            .occurrence_address
+            .clone();
+        let mut request = SchematicPagePlotRequest::new(address);
+        request.worksheet_source = Some(worksheet.to_vec());
+        let page = schematic_page_plot_document(bundle, &index, request).expect("root page");
+        let texts = schematic_texts(page.document())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        (index.root_sheet_name().to_owned(), texts)
+    };
+    let (name, texts) = page_texts(&hierarchy_bundle());
+    assert_eq!(name, "root");
+    assert!(texts.contains(&"name=root".to_owned()), "{texts:?}");
+    let (name, texts) = page_texts(&projectless_bundle(b"(kicad_sch (uuid lone))"));
+    assert_eq!(name, "Root");
+    assert!(texts.contains(&"name=Root".to_owned()), "{texts:?}");
+}
+
 #[test]
 fn occurrence_plot_rejects_stale_indexes_for_complete_and_projectless_bundles() {
     let bundle = hierarchy_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("schematic index");
+    let index = SchematicBundleIndex::build(&bundle).expect("schematic index");
     let same_project_different_schematic = hierarchy_bundle_with_child_suffix(b"\n ");
     let error = schematic_page_plot_document(
         &same_project_different_schematic,
@@ -427,8 +316,7 @@ fn occurrence_plot_rejects_stale_indexes_for_complete_and_projectless_bundles() 
 
     let first = projectless_bundle(b"(kicad_sch (uuid first))");
     let second = projectless_bundle(b"(kicad_sch (uuid second))");
-    let index = SchematicBundleIndex::build(&first, SchematicBundleLimits::default())
-        .expect("project-less index");
+    let index = SchematicBundleIndex::build(&first).expect("project-less index");
     let address = index
         .occurrences()
         .next()
@@ -475,8 +363,7 @@ fn schematic_texts(
 fn profiled_index_preserves_results_and_separates_internal_phases() {
     let bundle = hierarchy_bundle();
     let (index, profile) =
-        SchematicBundleIndex::build_profiled(&bundle, SchematicBundleLimits::default())
-            .expect("profiled schematic hierarchy");
+        SchematicBundleIndex::build_profiled(&bundle).expect("profiled schematic hierarchy");
 
     assert_eq!(index.definitions().len(), 3);
     assert_eq!(index.occurrences().len(), 5);
@@ -492,8 +379,7 @@ fn profiled_index_preserves_results_and_separates_internal_phases() {
 #[test]
 fn hierarchy_occurrences_fold_parent_policy_without_mutating_definitions() {
     let bundle = hierarchy_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("schematic hierarchy");
+    let index = SchematicBundleIndex::build(&bundle).expect("schematic hierarchy");
     let occurrences = index.occurrences().collect::<Vec<_>>();
     assert!(occurrences[1].effective_dnp);
     assert!(!occurrences[1].effective_on_board);
@@ -507,20 +393,17 @@ fn hierarchy_occurrences_fold_parent_policy_without_mutating_definitions() {
     assert!(occurrences[4].effective_on_board);
 }
 
+/// As KiCad loads them, a missing sheet file keeps its sheet symbol and gets
+/// an empty page with an error on the sheet; a sheet that repeats an ancestor
+/// gets no page and is removed from its parent, an info
+/// (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:217-296;
+/// eeschema/sch_sheet_path.cpp:1116-1144).
 #[test]
-fn hierarchy_missing_sources_cycles_and_occurrence_limits_fail_closed() {
-    let bundle = hierarchy_bundle();
-    let limits = SchematicBundleLimits {
-        max_occurrences: 4,
-        ..SchematicBundleLimits::default()
-    };
-    assert_eq!(
-        SchematicBundleIndex::build(&bundle, limits)
-            .expect_err("occurrence limit")
-            .kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
-
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "integration test exercises missing sheets and hierarchy cycles in one fixture"
+)]
+fn hierarchy_missing_sheets_get_empty_pages_and_cycles_are_left_out() {
     let project = b"{}".to_vec();
     let missing_root = br#"(kicad_sch
       (sheet (uuid missing) (property "Sheetfile" "missing.kicad_sch")))"#
@@ -536,15 +419,23 @@ fn hierarchy_missing_sources_cycles_and_occurrence_limits_fail_closed() {
             ),
         ]),
         vec![project.clone(), missing_root],
-        SourceBundleLimits::default(),
     )
     .expect("missing-reference bundle boundary");
-    assert_eq!(
-        SchematicBundleIndex::build(&missing_bundle, SchematicBundleLimits::default())
-            .expect_err("missing source")
-            .kind,
-        SourceBundleErrorKind::MissingSource
-    );
+    let index =
+        SchematicBundleIndex::build(&missing_bundle).expect("a missing sheet is an empty page");
+    let pages = index.occurrences().collect::<Vec<_>>();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1].source_path, "design/missing.kicad_sch");
+    let empty = index.definition(&pages[1].source_path).expect("empty page");
+    assert!(empty.symbols.is_empty() && empty.sheets.is_empty());
+    let diagnostics = index.diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, KiCadDiagnosticCode::SheetFileMissing);
+    assert_eq!(diagnostics[0].severity(), KiCadDiagnosticSeverity::Error);
+    assert_eq!(diagnostics[0].source_path, "design/root.kicad_sch");
+    assert_eq!(diagnostics[0].object_kind, "sheet");
+    assert_eq!(diagnostics[0].object_uuid.as_deref(), Some("missing"));
+    assert!(diagnostics[0].message.contains("missing.kicad_sch"));
 
     let cycle_root = br#"(kicad_sch
       (sheet (uuid child) (property "Sheetfile" "sub/child.kicad_sch")))"#
@@ -569,15 +460,117 @@ fn hierarchy_missing_sources_cycles_and_occurrence_limits_fail_closed() {
             ),
         ]),
         vec![project, cycle_root, cycle_child],
-        SourceBundleLimits::default(),
     )
     .expect("cycle bundle boundary");
+    let index =
+        SchematicBundleIndex::build(&cycle_bundle).expect("a repeated ancestor is left out");
+    let pages = index.occurrences().collect::<Vec<_>>();
+    assert_eq!(pages.len(), 2);
     assert_eq!(
-        SchematicBundleIndex::build(&cycle_bundle, SchematicBundleLimits::default())
-            .expect_err("hierarchy cycle")
-            .kind,
-        SourceBundleErrorKind::HierarchyCycle
+        index
+            .removed_sheets("design/sub/child.kicad_sch")
+            .collect::<Vec<_>>(),
+        [0]
     );
+    let diagnostics = index.diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].code, KiCadDiagnosticCode::SheetRecursion);
+    assert_eq!(diagnostics[0].severity(), KiCadDiagnosticSeverity::Info);
+    assert_eq!(diagnostics[0].source_path, "design/sub/child.kicad_sch");
+    assert_eq!(diagnostics[0].object_uuid.as_deref(), Some("root"));
+}
+
+/// R holds A and B; A uses B and B uses A. KiCad loads B's file once, under
+/// R/A, and removes B's recursive sheet from that shared screen, so R/B has no
+/// child (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:217-262). The
+/// pages are R, R/A, R/A/B and R/B, as in KiCad and the Python lane, with one
+/// `sheet_recursion` row.
+#[test]
+fn a_sheet_cycle_reached_from_two_entry_points_is_removed_from_its_file_once() {
+    let project = b"{}".to_vec();
+    let root = br#"(kicad_sch
+      (sheet (uuid a) (property "Sheetname" "A") (property "Sheetfile" "a.kicad_sch"))
+      (sheet (uuid b) (property "Sheetname" "B") (property "Sheetfile" "b.kicad_sch")))"#
+        .to_vec();
+    let a = br#"(kicad_sch
+      (sheet (uuid a-b) (property "Sheetname" "B") (property "Sheetfile" "b.kicad_sch")))"#
+        .to_vec();
+    let b = br#"(kicad_sch
+      (sheet (uuid b-a) (property "Sheetname" "A") (property "Sheetfile" "a.kicad_sch")))"#
+        .to_vec();
+    let bundle = SourceBundle::from_manifest(
+        manifest(vec![
+            descriptor("design/root.kicad_pro", SourceKind::Project, 0, &project),
+            descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
+            descriptor("design/a.kicad_sch", SourceKind::Schematic, 2, &a),
+            descriptor("design/b.kicad_sch", SourceKind::Schematic, 3, &b),
+        ]),
+        vec![project, root, a, b],
+    )
+    .expect("cycle bundle boundary");
+    let index = SchematicBundleIndex::build(&bundle).expect("a repeated ancestor is left out");
+    let pages = index
+        .occurrences()
+        .map(|page| (page.human_address.as_str(), page.source_path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pages,
+        [
+            ("/", "design/root.kicad_sch"),
+            ("/A/", "design/a.kicad_sch"),
+            ("/A/B/", "design/b.kicad_sch"),
+            ("/B/", "design/b.kicad_sch"),
+        ]
+    );
+    assert_eq!(
+        index
+            .removed_sheets("design/b.kicad_sch")
+            .collect::<Vec<_>>(),
+        [0]
+    );
+    assert_eq!(index.removed_sheets("design/a.kicad_sch").count(), 0);
+    let diagnostics = index.diagnostics();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0].code, KiCadDiagnosticCode::SheetRecursion);
+    assert_eq!(diagnostics[0].source_path, "design/b.kicad_sch");
+    assert_eq!(diagnostics[0].object_uuid.as_deref(), Some("b-a"));
+}
+
+/// KiCad loads a sheet's file under whatever name the sheet gives; a legacy
+/// `.sch` file the s-expression loader cannot read is an empty page with an
+/// error, and the project still loads
+/// (eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp:264-283).
+#[test]
+fn sheet_file_with_another_name_loads_and_an_unreadable_one_is_an_empty_page() {
+    let project = b"{}".to_vec();
+    let root = br#"(kicad_sch
+      (sheet (uuid legacy) (property "Sheetfile" "legacy.sch")))"#
+        .to_vec();
+    let legacy = b"EESchema Schematic File Version 4\n$EndSCHEMATC\n".to_vec();
+    let bundle = SourceBundle::from_manifest(
+        manifest(vec![
+            descriptor("design/root.kicad_pro", SourceKind::Project, 0, &project),
+            descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
+            descriptor("design/legacy.sch", SourceKind::Schematic, 2, &legacy),
+        ]),
+        vec![project, root, legacy],
+    )
+    .expect("a sheet file need not be named .kicad_sch");
+    let index = SchematicBundleIndex::build(&bundle).expect("an unreadable sheet is an empty page");
+    let pages = index.occurrences().collect::<Vec<_>>();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1].source_path, "design/legacy.sch");
+    let empty = index.definition(&pages[1].source_path).expect("empty page");
+    assert!(empty.symbols.is_empty() && empty.sheets.is_empty());
+    let diagnostics = index.diagnostics();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        diagnostics[0].code,
+        KiCadDiagnosticCode::SheetFileUnreadable
+    );
+    assert_eq!(diagnostics[0].severity(), KiCadDiagnosticSeverity::Error);
+    assert_eq!(diagnostics[0].source_path, "design/root.kicad_sch");
+    assert_eq!(diagnostics[0].object_uuid.as_deref(), Some("legacy"));
 }
 
 #[test]
@@ -602,11 +595,9 @@ fn typed_connectivity_carriers_preserve_scope_and_wire_topology() {
             descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
         ]),
         vec![project, root],
-        SourceBundleLimits::default(),
     )
     .expect("typed schematic bundle");
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("typed schematic index");
+    let index = SchematicBundleIndex::build(&bundle).expect("typed schematic index");
     let definition = index
         .definition("design/root.kicad_sch")
         .expect("root definition");
@@ -678,130 +669,7 @@ fn assert_wire_topology(definition: &SchematicDefinition) {
 }
 
 #[test]
-fn connectivity_object_and_point_limits_fail_before_unbounded_realization() {
-    let project = b"{}".to_vec();
-    let root = b"(kicad_sch (wire (pts (xy 0 0) (xy 1 0))))".to_vec();
-    let bundle = SourceBundle::from_manifest(
-        manifest(vec![
-            descriptor("design/root.kicad_pro", SourceKind::Project, 0, &project),
-            descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
-        ]),
-        vec![project, root],
-        SourceBundleLimits::default(),
-    )
-    .expect("bounded schematic bundle");
-
-    let point_limited = SchematicBundleLimits {
-        max_points_per_connectivity_object: 1,
-        ..SchematicBundleLimits::default()
-    };
-    assert_eq!(
-        SchematicBundleIndex::build(&bundle, point_limited)
-            .expect_err("polyline point limit")
-            .kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
-
-    let source_point_limited = SchematicBundleLimits {
-        max_connectivity_points_per_source: 1,
-        ..SchematicBundleLimits::default()
-    };
-    assert_eq!(
-        SchematicBundleIndex::build(&bundle, source_point_limited)
-            .expect_err("source connectivity point limit")
-            .kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
-
-    let object_limited = SchematicBundleLimits {
-        max_connectivity_objects_per_source: 0,
-        ..SchematicBundleLimits::default()
-    };
-    assert_eq!(
-        SchematicBundleIndex::build(&bundle, object_limited)
-            .expect_err("connectivity object limit")
-            .kind,
-        SourceBundleErrorKind::ResourceLimit
-    );
-}
-
-#[test]
-fn every_retained_connectivity_family_has_an_independent_pre_push_limit() {
-    let project = b"{}".to_vec();
-    let root = br#"(kicad_sch
-      (wire (pts (xy 0 0) (xy 1 0)))
-      (bus (pts (xy 0 1) (xy 1 1)))
-      (bus_entry (at 0 1) (size 0 -1))
-      (junction (at 0 0))
-      (no_connect (at 2 0))
-      (label "N" (at 0 0 0)))"#
-        .to_vec();
-    let bundle = SourceBundle::from_manifest(
-        manifest(vec![
-            descriptor("design/root.kicad_pro", SourceKind::Project, 0, &project),
-            descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
-        ]),
-        vec![project, root],
-        SourceBundleLimits::default(),
-    )
-    .expect("all connectivity families");
-    let cases = [
-        (
-            "wire",
-            SchematicBundleLimits {
-                max_wires_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-        ),
-        (
-            "bus",
-            SchematicBundleLimits {
-                max_buses_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-        ),
-        (
-            "bus-entry",
-            SchematicBundleLimits {
-                max_bus_entries_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-        ),
-        (
-            "junction",
-            SchematicBundleLimits {
-                max_junctions_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-        ),
-        (
-            "no-connect",
-            SchematicBundleLimits {
-                max_no_connects_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-        ),
-        (
-            "label",
-            SchematicBundleLimits {
-                max_labels_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-        ),
-    ];
-    for (family, limits) in cases {
-        let error = SchematicBundleIndex::build(&bundle, limits).expect_err(family);
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit, "{family}");
-        assert!(
-            error.message.contains(family),
-            "{family}: {}",
-            error.message
-        );
-    }
-}
-
-#[test]
-fn hierarchical_sheet_pins_are_typed_and_independently_bounded() {
+fn hierarchical_sheet_pins_are_typed() {
     let project = b"{}".to_vec();
     let root = br#"(kicad_sch
       (sheet
@@ -820,11 +688,9 @@ fn hierarchical_sheet_pins_are_typed_and_independently_bounded() {
             descriptor("design/child.kicad_sch", SourceKind::Schematic, 2, &child),
         ]),
         vec![project, root, child],
-        SourceBundleLimits::default(),
     )
     .expect("sheet pin bundle");
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("sheet pin index");
+    let index = SchematicBundleIndex::build(&bundle).expect("sheet pin index");
     let pin = &index
         .definition("design/root.kicad_sch")
         .expect("root")
@@ -848,21 +714,12 @@ fn hierarchical_sheet_pins_are_typed_and_independently_bounded() {
     assert_eq!(pins[1].shape, SchematicPinShape::Output);
     assert_eq!(pins[2].shape, SchematicPinShape::Input);
     assert_eq!(pins[3].shape, SchematicPinShape::Input);
-
-    let limits = SchematicBundleLimits {
-        max_sheet_pins_per_sheet: 0,
-        ..SchematicBundleLimits::default()
-    };
-    let error = SchematicBundleIndex::build(&bundle, limits).expect_err("sheet pin limit");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("sheet pin"));
 }
 
 #[test]
 fn placed_symbols_preserve_source_fields_and_children() {
     let bundle = placed_symbol_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("placed symbol index");
+    let index = SchematicBundleIndex::build(&bundle).expect("placed symbol index");
     let symbol = &index
         .definition("design/root.kicad_sch")
         .expect("root")
@@ -895,8 +752,7 @@ fn placed_symbols_preserve_source_fields_and_children() {
 #[test]
 fn modern_and_legacy_symbol_instance_overlays_are_typed_and_indexed() {
     let bundle = placed_symbol_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("placed symbol index");
+    let index = SchematicBundleIndex::build(&bundle).expect("placed symbol index");
     let definition = index.definition("design/root.kicad_sch").expect("root");
     let symbol = &definition.symbols[0];
     let instance = symbol
@@ -938,8 +794,7 @@ fn modern_and_legacy_symbol_instance_overlays_are_typed_and_indexed() {
 #[test]
 fn effective_symbols_select_modern_legacy_and_variant_overlays() {
     let bundle = placed_symbol_bundle();
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("effective symbol index");
+    let index = SchematicBundleIndex::build(&bundle).expect("effective symbol index");
     assert_eq!(index.project_name(), "root");
     let effective = index
         .effective_symbols(1, Some("DNP"))
@@ -965,52 +820,6 @@ fn effective_symbols_select_modern_legacy_and_variant_overlays() {
         ("R9", 3, "1u")
     );
     assert!(index.effective_symbols(0, None).is_err());
-}
-
-#[test]
-fn symbol_and_instance_limits_fail_independently_before_retention() {
-    let bundle = placed_symbol_bundle();
-    for limits in [
-        SchematicBundleLimits {
-            max_symbols_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_symbol_properties_per_symbol: 1,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_symbol_pins_per_symbol: 1,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_symbol_instance_projects_per_symbol: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_symbol_instances_per_symbol: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_symbol_variants_per_instance: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_symbol_variant_fields_per_variant: 0,
-            ..SchematicBundleLimits::default()
-        },
-        SchematicBundleLimits {
-            max_legacy_symbol_instances_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-    ] {
-        assert_eq!(
-            SchematicBundleIndex::build(&bundle, limits)
-                .expect_err("symbol child limit")
-                .kind,
-            SourceBundleErrorKind::ResourceLimit
-        );
-    }
 }
 
 fn placed_symbol_bundle() -> SourceBundle {
@@ -1040,7 +849,6 @@ fn placed_symbol_bundle() -> SourceBundle {
             descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
         ]),
         vec![project, root],
-        SourceBundleLimits::default(),
     )
     .expect("placed symbol bundle")
 }
@@ -1060,11 +868,9 @@ fn modern_symbol_instance_paths_require_exact_project_ownership() {
             descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
         ]),
         vec![project, root],
-        SourceBundleLimits::default(),
     )
     .expect("foreign instance bundle");
-    let error = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect_err("foreign path must not inherit a preceding project");
+    let error = index_refusal(&bundle);
     assert_eq!(error.kind, SourceBundleErrorKind::Schematic);
     assert!(error.message.contains("outside its owning project"));
 }
@@ -1083,8 +889,7 @@ fn symbol_instance_lookup_is_project_aware_and_rejects_ambiguity() {
                 (path "/other" (reference "B2"))))))"#
             .to_vec(),
     );
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("duplicate path index");
+    let index = SchematicBundleIndex::build(&bundle).expect("duplicate path index");
     let symbol = &index
         .definition("design/root.kicad_sch")
         .expect("root")
@@ -1140,8 +945,7 @@ fn repeated_instance_paths_share_one_project_name_allocation() {
         "(kicad_sch (symbol (uuid symbol-a) (instances (project \"{project_name}\" {paths}))))"
     );
     let bundle = schematic_with_root(root.into_bytes());
-    let index = SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("shared project allocation index");
+    let index = SchematicBundleIndex::build(&bundle).expect("shared project allocation index");
     let instances = &index
         .definition("design/root.kicad_sch")
         .expect("root")
@@ -1163,7 +967,18 @@ fn schematic_with_root(root: Vec<u8>) -> SourceBundle {
             descriptor("design/root.kicad_sch", SourceKind::Schematic, 1, &root),
         ]),
         vec![project, root],
-        SourceBundleLimits::default(),
     )
     .expect("single schematic bundle")
+}
+
+/// A parse refusal the index now keeps beside an empty page: the file's
+/// error, as `unreadable_sources` reports it.
+fn index_refusal(bundle: &kicad_monkey_core::SourceBundle) -> kicad_monkey_core::SourceBundleError {
+    let index = kicad_monkey_core::SchematicBundleIndex::build(bundle)
+        .expect("the index draws an empty page instead of stopping");
+    index
+        .unreadable_sources()
+        .next()
+        .map(|(_, error)| error.clone())
+        .expect("an unreadable source")
 }

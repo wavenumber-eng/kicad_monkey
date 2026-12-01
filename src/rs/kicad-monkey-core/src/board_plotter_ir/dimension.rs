@@ -8,15 +8,14 @@ use super::text_cache::{cache_is_valid, parse_render_cache};
 use super::{
     BoardDimensionOperation, BoardDimensionRecord, BoardPlotLimits, BudgetTracker, text_limit_error,
 };
-use crate::newstroke::newstroke_alignment_width_mm;
 use crate::pcb::{PcbDimension, PcbPoint};
 use crate::plotter_ir::{child, mm_to_nm, model_error};
 use crate::plotter_text_cache::PlotterTextCacheSession;
 use crate::plotter_types::{PlotterCircle, PlotterFill, PlotterOperation, ThickSegment};
 use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position};
-use crate::{
-    NewstrokeError, NewstrokeErrorKind, NewstrokeLimits, NewstrokeRequest, TextHorizontalAlignment,
-    TextVerticalAlignment, realize_newstroke_a0,
+use cad_text_realization::{
+    StrokeTextError, StrokeTextErrorKind, StrokeTextRequest, TextHorizontalAlignment,
+    TextVerticalAlignment, realize_stroke_text_a0, stroke_text_alignment_width_mm,
 };
 
 const ARROW_ANGLE_DEG: f64 = 27.5;
@@ -92,7 +91,11 @@ impl Vec2 {
 }
 
 pub(super) fn formatted_value(dimension: &PcbDimension, max_bytes: usize) -> Result<String, Error> {
-    let mut value = measured_value(dimension);
+    let mut value = if matches!(dimension.kind.as_str(), "aligned" | "orthogonal") {
+        dimension.resolved_measurement_mm()?.unwrap()
+    } else {
+        measured_value(dimension)
+    };
     if dimension.format.units == 0 {
         value /= 25.4;
     } else if dimension.format.units == 1 {
@@ -410,7 +413,7 @@ fn measured_value(dimension: &PcbDimension) -> f64 {
         return 0.0;
     };
     if dimension.kind == "orthogonal" {
-        if dimension.orientation == Some(1) {
+        if dimension.effective_orientation() == 1 {
             (end.y - start.y).abs()
         } else {
             (end.x - start.x).abs()
@@ -438,7 +441,7 @@ fn first_two_points(dimension: &PcbDimension) -> Option<[Vec2; 2]> {
 fn dimension_crossbar(dimension: &PcbDimension) -> Option<(Vec2, Vec2)> {
     let [start, end] = first_two_points(dimension)?;
     if dimension.kind == "orthogonal" {
-        if dimension.orientation == Some(1) {
+        if dimension.effective_orientation() == 1 {
             let crossbar_start = Vec2 {
                 x: start.x + dimension.height,
                 y: start.y,
@@ -571,7 +574,7 @@ fn append_orthogonal(
     let Some((crossbar_start, crossbar_end)) = dimension_crossbar(dimension) else {
         return Ok(());
     };
-    let extension = if dimension.orientation == Some(1) {
+    let extension = if dimension.effective_orientation() == 1 {
         Vec2 {
             x: dimension.height,
             y: 0.0,
@@ -860,43 +863,34 @@ fn append_stroke_text(
     effects: &TextEffects,
     layer: &str,
     maximum: usize,
-    max_markup_nodes: usize,
+    _max_markup_nodes: usize,
 ) -> Result<(), Error> {
     if text.text.is_empty() {
         return Ok(());
     }
     let (horizontal, vertical) = super::text::alignments(&effects.justify);
-    let remaining = maximum.saturating_sub(operations.len());
-    let output = realize_newstroke_a0(
-        NewstrokeRequest {
-            text: &text.text,
-            position_x_mm: text.at.x,
-            position_y_mm: text.at.y,
-            size_x_mm: effects.size_x,
-            size_y_mm: effects.size_y,
-            angle_degrees: text.angle,
-            horizontal_alignment: match horizontal.unwrap_or(BoardTextHAlign::Center) {
-                BoardTextHAlign::Left => TextHorizontalAlignment::Left,
-                BoardTextHAlign::Center => TextHorizontalAlignment::Center,
-                BoardTextHAlign::Right => TextHorizontalAlignment::Right,
-            },
-            vertical_alignment: match vertical.unwrap_or(BoardTextVAlign::Center) {
-                BoardTextVAlign::Top => TextVerticalAlignment::Top,
-                BoardTextVAlign::Center => TextVerticalAlignment::Center,
-                BoardTextVAlign::Bottom => TextVerticalAlignment::Bottom,
-            },
-            mirrored: effects.justify.iter().any(|token| token == "mirror"),
-            italic: effects.italic,
-            bold: effects.bold,
-            stroke_width_mm: Some(effects.effective_thickness()),
+    let output = realize_stroke_text_a0(StrokeTextRequest {
+        text: &text.text,
+        position_x_mm: text.at.x,
+        position_y_mm: text.at.y,
+        size_x_mm: effects.size_x,
+        size_y_mm: effects.size_y,
+        angle_degrees: text.angle,
+        horizontal_alignment: match horizontal.unwrap_or(BoardTextHAlign::Center) {
+            BoardTextHAlign::Left => TextHorizontalAlignment::Left,
+            BoardTextHAlign::Center => TextHorizontalAlignment::Center,
+            BoardTextHAlign::Right => TextHorizontalAlignment::Right,
         },
-        NewstrokeLimits {
-            max_text_bytes: text.text.len(),
-            max_markup_nodes,
-            max_polylines: remaining,
-            max_points: remaining.saturating_mul(2),
+        vertical_alignment: match vertical.unwrap_or(BoardTextVAlign::Center) {
+            BoardTextVAlign::Top => TextVerticalAlignment::Top,
+            BoardTextVAlign::Center => TextVerticalAlignment::Center,
+            BoardTextVAlign::Bottom => TextVerticalAlignment::Bottom,
         },
-    )
+        mirrored: effects.justify.iter().any(|token| token == "mirror"),
+        italic: effects.italic,
+        bold: effects.bold,
+        stroke_width_mm: Some(effects.effective_thickness()),
+    })
     .map_err(map_newstroke_error)?;
     let width_nm = mm_to_nm(output.effective_stroke_width_mm)?;
     for polyline in output.polylines {
@@ -923,10 +917,10 @@ fn append_stroke_text(
     Ok(())
 }
 
-fn map_newstroke_error(error: NewstrokeError) -> Error {
+fn map_newstroke_error(error: StrokeTextError) -> Error {
     Error::at(
         ErrorPhase::Tree,
-        if error.kind == NewstrokeErrorKind::ResourceLimit {
+        if error.kind == StrokeTextErrorKind::ResourceLimit {
             ErrorKind::ResourceLimit
         } else {
             ErrorKind::UnexpectedToken
@@ -991,13 +985,8 @@ fn text_box_corners(
     }
     let authored_angle = numeric_or(child(&form, "at"), 3, 0.0)?;
     let resolved = resolved_text(dimension, text_graphic, &effects, text, authored_angle);
-    let width = newstroke_alignment_width_mm(
-        &resolved.text,
-        effects.size_x,
-        limits.max_text_bytes,
-        limits.max_parse_nodes,
-    )
-    .map_err(map_newstroke_error)?;
+    let width = stroke_text_alignment_width_mm(&resolved.text, effects.size_x)
+        .map_err(map_newstroke_error)?;
     let height = (22.0 / 21.0) * effects.size_y;
     let margin = TEXT_MARGIN_RATIO * effects.size_y;
     let (horizontal, vertical) = super::text::alignments(&effects.justify);

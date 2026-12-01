@@ -25,12 +25,11 @@ from __future__ import annotations
 
 import csv
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from kicad_cli_resolver import resolve_kicad_cli
+from kicad_cli_resolver import resolve_kicad_cli, run_kicad_cli
 from kicad_monkey import KiCadSchematic, assemble
 from kicad_monkey.testing.corpus import get_kicad_upstream_qa_dir
 
@@ -88,7 +87,7 @@ def _run_bom(
         "-o", str(out_path),
         str(sch_path),
     ])
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = run_kicad_cli(cmd, capture_output=True, text=True, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(
             f"kicad-cli failed (rc={proc.returncode}):\n"

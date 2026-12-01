@@ -2,10 +2,8 @@ use kicad_monkey_contracts::generated::source_bundle_manifest::{
     SourceBundleManifestA0, SourceBundleSource, SourceKind,
 };
 use kicad_monkey_core::{
-    SchematicBundleIndex, SchematicBundleLimits, SchematicDriverPriority,
-    SchematicOccurrenceConnectivityLimits, SchematicPoint, SchematicWireDriverKind, SourceBundle,
-    SourceBundleErrorKind, SourceBundleLimits, build_schematic_occurrence_subgraphs,
-    build_schematic_scalar_design_nets,
+    SchematicBundleIndex, SchematicDriverPriority, SchematicPoint, SchematicWireDriverKind,
+    SourceBundle, build_schematic_occurrence_subgraphs, build_schematic_scalar_design_nets,
 };
 
 #[test]
@@ -27,12 +25,8 @@ fn occurrence_subgraphs_attach_exact_carriers_without_attaching_pins_mid_segment
             (at 0 0 0) (uuid placed)
             (property "Reference" "U1") (property "Value" "Part")))"#,
     );
-    let subgraphs = build_schematic_occurrence_subgraphs(
-        &index,
-        1,
-        SchematicOccurrenceConnectivityLimits::default(),
-    )
-    .expect("occurrence connectivity");
+    let subgraphs =
+        build_schematic_occurrence_subgraphs(&index, 1).expect("occurrence connectivity");
 
     let signal = subgraphs
         .iter()
@@ -85,12 +79,8 @@ fn canonical_bus_members_merge_distinct_wire_label_spellings() {
           (label "A/B" (at 8 10 0) (uuid label-b))
           (global_label "BUS" (shape output) (at 0 20 0) (uuid bus-name)))"#,
     );
-    let subgraphs = build_schematic_occurrence_subgraphs(
-        &index,
-        1,
-        SchematicOccurrenceConnectivityLimits::default(),
-    )
-    .expect("bus member connectivity");
+    let subgraphs =
+        build_schematic_occurrence_subgraphs(&index, 1).expect("bus member connectivity");
     let member = subgraphs
         .iter()
         .find(|subgraph| subgraph.chosen_name == "A/B")
@@ -133,12 +123,7 @@ fn stacked_pins_power_priority_and_hidden_no_connects_are_materialized() {
             (at 40 0 0) (uuid nc)
             (property "Reference" "U1") (property "Value" "NC")))"##,
     );
-    let subgraphs = build_schematic_occurrence_subgraphs(
-        &index,
-        1,
-        SchematicOccurrenceConnectivityLimits::default(),
-    )
-    .expect("pin semantics");
+    let subgraphs = build_schematic_occurrence_subgraphs(&index, 1).expect("pin semantics");
 
     let stacked = subgraphs
         .iter()
@@ -236,12 +221,8 @@ fn pin_svg_ids_require_an_actually_rendered_pin_operation() {
             (property "Reference" "P5")
             (pin "1" (uuid zero-text-pin))))"#,
     );
-    let subgraphs = build_schematic_occurrence_subgraphs(
-        &index,
-        1,
-        SchematicOccurrenceConnectivityLimits::default(),
-    )
-    .expect("pin SVG selector semantics");
+    let subgraphs =
+        build_schematic_occurrence_subgraphs(&index, 1).expect("pin SVG selector semantics");
 
     let pin_svg_id = |reference: &str| {
         subgraphs
@@ -258,8 +239,7 @@ fn pin_svg_ids_require_an_actually_rendered_pin_operation() {
     assert_eq!(pin_svg_id("P4"), "named-pin");
     assert_eq!(pin_svg_id("P5"), "");
 
-    let design = build_schematic_scalar_design_nets(&index, 1, Default::default())
-        .expect("design net SVG fallbacks");
+    let design = build_schematic_scalar_design_nets(&index, 1).expect("design net SVG fallbacks");
     let terminal_svg_id = |designator: &str| {
         design
             .nets
@@ -275,94 +255,7 @@ fn pin_svg_ids_require_an_actually_rendered_pin_operation() {
 }
 
 #[test]
-fn occurrence_connectivity_limits_fail_closed_independently() {
-    let index = index(
-        br#"(kicad_sch
-          (uuid root)
-          (wire (pts (xy 0 0) (xy 10 0)) (uuid wire))
-          (bus_entry (at 20 20) (size 1 1) (uuid entry))
-          (label "A" (at 0 0 0) (uuid a))
-          (label "B" (at 30 30 0) (uuid b)))"#,
-    );
-    let exact = SchematicOccurrenceConnectivityLimits {
-        max_entry_segments: 1,
-        max_entry_index_nodes: 1,
-        max_graph_points: 5,
-        max_label_drivers: 2,
-        max_subgraphs: 4,
-        max_retained_points: 5,
-        max_retained_string_bytes: 14,
-        max_attachment_query_work: 5,
-        ..SchematicOccurrenceConnectivityLimits::default()
-    };
-    build_schematic_occurrence_subgraphs(&index, 1, exact).expect("simultaneous exact limits");
-    for (limits, message) in [
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_attachment_query_work: 4,
-                ..exact
-            },
-            "query work",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_entry_segments: 0,
-                ..exact
-            },
-            "bus-entry segment count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_entry_index_nodes: 0,
-                ..exact
-            },
-            "index node count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_graph_points: 4,
-                ..exact
-            },
-            "graph point count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_label_drivers: 1,
-                ..exact
-            },
-            "label driver count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_subgraphs: 3,
-                ..exact
-            },
-            "subgraph count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_retained_points: 4,
-                ..exact
-            },
-            "retained subgraph points",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_retained_string_bytes: 13,
-                ..exact
-            },
-            "retained string bytes",
-        ),
-    ] {
-        let error = build_schematic_occurrence_subgraphs(&index, 1, limits)
-            .expect_err("independent occurrence connectivity limit");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-        assert!(error.message.contains(message), "{}", error.message);
-    }
-}
-
-#[test]
-fn wide_graphical_ids_are_batched_deduplicated_and_exactly_bounded() {
+fn wide_graphical_ids_are_batched_and_deduplicated() {
     let wire_count = 2_048;
     let ids = (0..wire_count)
         .map(|ordinal| format!("wire-{ordinal:04}"))
@@ -373,31 +266,14 @@ fn wide_graphical_ids_are_batched_deduplicated_and_exactly_bounded() {
         .collect::<String>();
     let source = format!("(kicad_sch (uuid root) {wires})");
     let index = index(source.as_bytes());
-    let exact_bytes = ids.iter().map(String::len).sum::<usize>();
-    let exact = SchematicOccurrenceConnectivityLimits {
-        max_retained_string_bytes: exact_bytes,
-        ..Default::default()
-    };
-    let subgraphs = build_schematic_occurrence_subgraphs(&index, 1, exact)
-        .expect("wide graphical IDs at exact retained-string limit");
+    let subgraphs =
+        build_schematic_occurrence_subgraphs(&index, 1).expect("wide graphical IDs compile");
     assert_eq!(subgraphs.len(), 1);
     assert_eq!(subgraphs[0].graphical.wires, ids);
-
-    let error = build_schematic_occurrence_subgraphs(
-        &index,
-        1,
-        SchematicOccurrenceConnectivityLimits {
-            max_retained_string_bytes: exact_bytes - 1,
-            ..exact
-        },
-    )
-    .expect_err("wide graphical IDs one byte above their allowance");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("retained string bytes"));
 }
 
 #[test]
-fn uuidless_sheet_pin_render_id_is_owned_and_exactly_bounded() {
+fn uuidless_sheet_pin_render_id_is_owned() {
     let sheet_uuid = "s".repeat(256);
     let pin_name = "PIN".repeat(64);
     let root = format!(
@@ -410,239 +286,14 @@ fn uuidless_sheet_pin_render_id_is_owned_and_exactly_bounded() {
     );
     let index = two_sheet_index(root.into_bytes(), b"(kicad_sch (uuid child))".to_vec());
     let render_id = format!("{sheet_uuid}__sheet_pin__{pin_name}");
-    let exact_bytes = pin_name.len() * 2 + "input".len() + render_id.len() * 2;
-    let exact = SchematicOccurrenceConnectivityLimits {
-        max_retained_string_bytes: exact_bytes,
-        ..Default::default()
-    };
-    let subgraphs = build_schematic_occurrence_subgraphs(&index, 1, exact)
-        .expect("UUID-less sheet pin at exact retained-string limit");
+    let subgraphs =
+        build_schematic_occurrence_subgraphs(&index, 1).expect("UUID-less sheet pin compiles");
     assert_eq!(subgraphs[0].label_drivers[0].render_id, render_id);
     assert_eq!(subgraphs[0].graphical.sheet_entries, [render_id]);
-
-    let error = build_schematic_occurrence_subgraphs(
-        &index,
-        1,
-        SchematicOccurrenceConnectivityLimits {
-            max_retained_string_bytes: exact_bytes - 1,
-            ..exact
-        },
-    )
-    .expect_err("UUID-less sheet-pin render ID one byte above its allowance");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("retained string bytes"));
-}
-
-#[test]
-fn pin_expansion_and_jumper_work_limits_are_independent() {
-    let stacked_index = index(
-        br#"(kicad_sch
-          (uuid root)
-          (lib_symbols
-            (symbol "Demo:Stacked"
-              (symbol "Demo:Stacked_1_1"
-                (pin passive line (at 0 0 0) (name "PAD") (number "[1-3]")))))
-          (symbol (lib_id "Demo:Stacked") (lib_name "Demo:Stacked")
-            (at 0 0 0) (uuid placed)
-            (property "Reference" "J1") (property "Value" "Stacked")))"#,
-    );
-    let exact = SchematicOccurrenceConnectivityLimits {
-        max_graph_points: 1,
-        max_pin_drivers: 3,
-        max_subgraphs: 1,
-        max_retained_points: 1,
-        max_retained_string_bytes: 121,
-        max_expanded_pins: 3,
-        max_expanded_pin_bytes: 3,
-        ..SchematicOccurrenceConnectivityLimits::default()
-    };
-    build_schematic_occurrence_subgraphs(&stacked_index, 1, exact)
-        .expect("simultaneous exact pin limits");
-    for (limits, message) in [
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_pin_drivers: 2,
-                ..exact
-            },
-            "pin driver count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_expanded_pins: 2,
-                ..exact
-            },
-            "expanded pin count",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_expanded_pin_bytes: 2,
-                ..exact
-            },
-            "expanded pin bytes",
-        ),
-        (
-            SchematicOccurrenceConnectivityLimits {
-                max_retained_string_bytes: 120,
-                ..exact
-            },
-            "retained string bytes",
-        ),
-    ] {
-        let error = build_schematic_occurrence_subgraphs(&stacked_index, 1, limits)
-            .expect_err("independent pin connectivity limit");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-        assert!(error.message.contains(message), "{}", error.message);
-    }
-
-    let jumper_index = index(jumper_source());
-    let jumper_library = &jumper_index
-        .definition("design/root.kicad_sch")
-        .expect("jumper definition")
-        .library_symbols[0];
-    assert!(jumper_library.duplicate_pin_numbers_are_jumpers);
-    assert_eq!(jumper_library.jumper_pin_groups, [["2", "3"]]);
-    let exact_jumper = SchematicOccurrenceConnectivityLimits {
-        max_jumper_union_work: 6,
-        ..SchematicOccurrenceConnectivityLimits::default()
-    };
-    let subgraphs = build_schematic_occurrence_subgraphs(&jumper_index, 1, exact_jumper)
-        .expect("exact jumper union work");
-    let jumper_groups = subgraphs
-        .iter()
-        .filter(|subgraph| !subgraph.pin_drivers.is_empty())
-        .collect::<Vec<_>>();
-    assert_eq!(jumper_groups.len(), 2);
-    assert_eq!(jumper_groups[0].pin_drivers.len(), 2);
-    assert_eq!(jumper_groups[1].pin_drivers.len(), 2);
-    let error = build_schematic_occurrence_subgraphs(
-        &jumper_index,
-        1,
-        SchematicOccurrenceConnectivityLimits {
-            max_jumper_union_work: 5,
-            ..exact_jumper
-        },
-    )
-    .expect_err("one-under jumper union work");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(error.message.contains("jumper union work"));
-}
-
-#[test]
-fn jumper_metadata_limits_fail_before_publication() {
-    let source = source_bundle(jumper_source());
-    for (limits, message) in [
-        (
-            SchematicBundleLimits {
-                max_jumper_groups_per_source: 0,
-                ..SchematicBundleLimits::default()
-            },
-            "jumper group count",
-        ),
-        (
-            SchematicBundleLimits {
-                max_jumper_members_per_source: 1,
-                ..SchematicBundleLimits::default()
-            },
-            "jumper member count",
-        ),
-        (
-            SchematicBundleLimits {
-                max_jumper_member_bytes_per_source: 1,
-                ..SchematicBundleLimits::default()
-            },
-            "jumper member bytes",
-        ),
-    ] {
-        let error = SchematicBundleIndex::build(&source, limits)
-            .expect_err("independent jumper metadata limit");
-        assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-        assert!(error.message.contains(message), "{}", error.message);
-    }
-}
-
-#[test]
-fn jumper_group_capacity_wins_before_member_decoding() {
-    let source = source_bundle(
-        br#"(kicad_sch
-          (uuid root)
-          (lib_symbols
-            (symbol "Demo:Jumper"
-              (jumper_pin_groups ("a deliberately long member")))))
-        "#,
-    );
-    let error = SchematicBundleIndex::build(
-        &source,
-        SchematicBundleLimits {
-            max_jumper_groups_per_source: 0,
-            max_jumper_members_per_source: 0,
-            max_jumper_member_bytes_per_source: 0,
-            ..SchematicBundleLimits::default()
-        },
-    )
-    .expect_err("group capacity must be checked before any member");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(
-        error.message.contains("jumper group count"),
-        "{}",
-        error.message
-    );
-}
-
-#[test]
-fn empty_jumper_groups_do_not_consume_capacity_or_decode_members() {
-    let empty_source = source_bundle(
-        br#"(kicad_sch
-          (uuid root)
-          (lib_symbols
-            (symbol "Demo:Jumper" (jumper_pin_groups ()))))
-        "#,
-    );
-    let zero_limits = SchematicBundleLimits {
-        max_jumper_groups_per_source: 0,
-        max_jumper_members_per_source: 0,
-        max_jumper_member_bytes_per_source: 0,
-        ..SchematicBundleLimits::default()
-    };
-    SchematicBundleIndex::build(&empty_source, zero_limits)
-        .expect("an empty jumper group consumes no capacity");
-
-    let mixed_source = source_bundle(
-        br#"(kicad_sch
-          (uuid root)
-          (lib_symbols
-            (symbol "Demo:Jumper"
-              (jumper_pin_groups () ("must not be decoded")))))
-        "#,
-    );
-    let error = SchematicBundleIndex::build(&mixed_source, zero_limits)
-        .expect_err("the first nonempty group must be admitted before decoding");
-    assert_eq!(error.kind, SourceBundleErrorKind::ResourceLimit);
-    assert!(
-        error.message.contains("jumper group count"),
-        "{}",
-        error.message
-    );
-}
-
-fn jumper_source() -> &'static [u8] {
-    br#"(kicad_sch
-      (uuid root)
-      (lib_symbols
-        (symbol "Demo:Jumper" (duplicate_pin_numbers_are_jumpers yes)
-          (jumper_pin_groups ("2" "3"))
-          (symbol "Demo:Jumper_1_1"
-            (pin passive line (at 0 0 0) (name "A") (number "1"))
-            (pin passive line (at 10 0 0) (name "B") (number "1"))
-            (pin passive line (at 20 0 0) (name "C") (number "2"))
-            (pin passive line (at 30 0 0) (name "D") (number "3")))))
-      (symbol (lib_id "Demo:Jumper") (lib_name "Demo:Jumper")
-        (at 0 0 0) (uuid placed)
-        (property "Reference" "J1") (property "Value" "Jumper")))"#
 }
 
 fn index(root: &[u8]) -> SchematicBundleIndex {
-    SchematicBundleIndex::build(&source_bundle(root), SchematicBundleLimits::default())
-        .expect("schematic bundle index")
+    SchematicBundleIndex::build(&source_bundle(root)).expect("schematic bundle index")
 }
 
 fn source_bundle(root: &[u8]) -> SourceBundle {
@@ -662,7 +313,6 @@ fn source_bundle(root: &[u8]) -> SourceBundle {
             version: "a0".to_owned(),
         },
         vec![project, root],
-        SourceBundleLimits::default(),
     )
     .expect("source bundle")
 }
@@ -684,11 +334,9 @@ fn two_sheet_index(root: Vec<u8>, child: Vec<u8>) -> SchematicBundleIndex {
             version: "a0".to_owned(),
         },
         vec![project, root, child],
-        SourceBundleLimits::default(),
     )
     .expect("two-sheet source bundle");
-    SchematicBundleIndex::build(&bundle, SchematicBundleLimits::default())
-        .expect("two-sheet schematic index")
+    SchematicBundleIndex::build(&bundle).expect("two-sheet schematic index")
 }
 
 fn descriptor(path: &str, kind: SourceKind, slot: u32, bytes: &[u8]) -> SourceBundleSource {

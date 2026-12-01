@@ -3,7 +3,15 @@
 Status: accepted
 Date: 2026-08-20
 
-## Context
+## Amendment 2026-10-29
+
+The Rust CLI is a separate implementation. Python commands remain fully
+supported through Python Monkey operations on every platform, including the
+complete `design`/`design-review`/`dr` workflow. They do not invoke Monkey's
+Rust helper based on platform or native-selector environment flags. This
+supersedes the earlier Python-facade cutover described in KiCad Monkey ADR-013.
+
+## Historical context
 
 Phase 6 proved that selected `kicad-cruncher design` facts can be supplied by
 the Rust Monkey implementation through a bounded native sidecar. The installed
@@ -17,13 +25,13 @@ migration driver than isolated graph or netlist facade commands.
 
 ## Decision
 
-The canonical `kicad-cruncher` process will become a Rust executable. It will
+The standalone Rust `kicad-cruncher` process is a Rust executable. It will
 compose the Rust Monkey crates directly and will not invoke Python or the
 `kicad-monkey-native` transport process to perform its core work.
 
 The first complete vertical slice is the existing `design`, `design-review`,
-and `dr` workflow. The current Python implementation is retained as an oracle
-during migration. Promotion requires parity for the contracted Design JSON,
+and `dr` workflow. The Python implementation remains independently supported
+and supplies comparison evidence. Rust promotion requires parity for the contracted Design JSON,
 compiled graph, both netlists, enriched schematic and PCB SVGs, manifest,
 README, safe paths, and transactional publication behavior.
 
@@ -34,8 +42,8 @@ Monkey must not depend on Cruncher.
 
 ## Consequences
 
-- New Phase 7 CLI implementation work is Rust-first; no new Python facade
-  command is accepted as the target architecture.
+- New standalone Rust CLI implementation work composes Rust crates directly.
+  Python commands retain their own Python implementation.
 - The Python CLI remains available as the full cross-platform command
   distribution and as migration coverage for the promoted design slice.
 - A new Cruncher-owned Rust crate is required in the Cargo workspace.
@@ -43,8 +51,8 @@ Monkey must not depend on Cruncher.
   workspace paths. The companion universal wheel continues to carry the normal
   public `kicad-monkey` distribution dependency; the native executable composes
   the reviewed Monkey Rust crates at build time.
-- Other commands migrate after the design-review vertical slice establishes the
-  executable, packaging, and cross-package acceptance pattern.
+- Additional Rust commands follow their own executable, packaging and
+  cross-package acceptance gates; Python command routing stays Python.
 
 ## Implementation Status
 

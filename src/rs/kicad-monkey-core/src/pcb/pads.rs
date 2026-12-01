@@ -42,6 +42,9 @@ pub struct PcbPad {
     pub size_x: f64,
     pub size_y: f64,
     pub drill: Option<PcbPadDrill>,
+    /// The pad shape's offset from its position (`(drill (offset x y))`),
+    /// stated with or without a drill size; zero when absent.
+    pub offset: PcbPoint,
     /// Drill plating when a drill is authored; `None` for undrilled pads.
     pub plated: Option<bool>,
     /// Whether a direct `(layers ...)` declaration is present, including an
@@ -81,6 +84,29 @@ pub struct PcbPad {
     pub source_range: Range<usize>,
 }
 
+impl PcbPad {
+    /// Whether pcbnew plots no copper for this NPTH pad because its hole
+    /// covers it: a circle on a round hole at least as wide or an oval on an
+    /// oblong hole at least as large, centred on the hole, or a circle or
+    /// oval exactly the hole's size. Its mask and hole are still drawn.
+    pub fn npth_hole_covers_copper(&self) -> bool {
+        let hole = self
+            .drill
+            .as_ref()
+            .map(|drill| crate::plotter_ir::NpthHole {
+                oblong: drill.shape == PcbHoleShape::Oval,
+                size_mm: [drill.width, drill.height.unwrap_or(drill.width)],
+                pad_offset_mm: [self.offset.x, self.offset.y],
+            });
+        crate::plotter_ir::npth_flash_is_suppressed(
+            &self.kind,
+            &self.shape,
+            [self.size_x, self.size_y],
+            hole,
+        )
+    }
+}
+
 pub(super) fn pad_from_span(
     source: &str,
     indexed: &IndexedNestedForm,
@@ -107,6 +133,7 @@ pub(super) fn pad_from_span(
         size_x: size[0],
         size_y: size[1],
         drill,
+        offset: physical::pad_offset_from_children(source, &children, limits)?,
         plated,
         has_layers: child(&children, "layers").is_some(),
         layers: child_strings(source, &children, "layers", limits.max_layers)?,

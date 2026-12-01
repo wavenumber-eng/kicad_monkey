@@ -203,29 +203,26 @@ def _manifest_payload(
             "directory": _manifest_relative(design_review_bundle.output_dir, output_dir),
             "manifest": _manifest_relative(design_review_bundle.manifest_path, output_dir),
             "readme": _manifest_relative(design_review_bundle.readme_path, output_dir),
-            "design_json": _manifest_relative(design_review_bundle.design_json_path, output_dir),
-            "compiled_schematic_graph": _manifest_relative(
-                design_review_bundle.compiled_schematic_graph_path,
+            "review_summary": _manifest_relative(
+                design_review_bundle.review_summary_path, output_dir
+            ),
+            "compilation": _manifest_relative(
+                design_review_bundle.compilation_path,
                 output_dir,
             ),
-            "compiled_schematic_graph_schema": design_review_bundle.manifest[
-                "compiled_schematic_graph"
-            ]["schema"],
-            "compiled_schematic_graph_linkage_contract": design_review_bundle.manifest[
-                "compiled_schematic_graph"
-            ]["linkage_contract"],
-            "netlist_json": _manifest_relative(design_review_bundle.netlist_json_path, output_dir),
-            "netlist_kicad_sexpr": _manifest_relative(
-                design_review_bundle.netlist_kicad_sexpr_path,
-                output_dir,
-            ),
+            "bom": _manifest_relative(design_review_bundle.bom_path, output_dir),
+            "notes": _manifest_relative(design_review_bundle.notes_path, output_dir),
+            "report": _manifest_relative(design_review_bundle.report_path, output_dir),
             "component_count": design_review_bundle.component_count,
             "net_count": design_review_bundle.net_count,
-            "schematic_svg_count": len(design_review_bundle.schematic_svgs),
+            "schematic_svg_count": sum(
+                1 for item in design_review_bundle.schematic_svgs if item.get("status") == "written"
+            ),
             "pcb_svg_count": len(design_review_bundle.pcb_svgs),
             "schematic_svgs": [
-                _manifest_relative(design_review_bundle.output_dir / str(item["file"]), output_dir)
+                _manifest_relative(design_review_bundle.output_dir / str(item["svg"]), output_dir)
                 for item in design_review_bundle.schematic_svgs
+                if item.get("status") == "written" and isinstance(item.get("svg"), str)
             ],
             "pcb_svgs": [
                 _manifest_relative(design_review_bundle.output_dir / str(item["file"]), output_dir)
@@ -269,8 +266,9 @@ def _readme_text(manifest: dict[str, object], *, title: str) -> str:
             f"`{design_review['directory']}` "
             f"({design_review['schematic_svg_count']} schematic SVGs, "
             f"{design_review['pcb_svg_count']} PCB SVGs, "
-            f"{design_review['net_count']} nets); compiled graph: "
-            f"`{design_review['compiled_schematic_graph']}`\n"
+            f"{design_review['net_count']} nets); summary: "
+            f"`{design_review['review_summary']}`, compilation: "
+            f"`{design_review['compilation']}`\n"
         )
     library_tables = manifest.get("library_tables")
     source_relink = manifest.get("source_relink")

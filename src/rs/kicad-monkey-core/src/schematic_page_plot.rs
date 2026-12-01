@@ -5,10 +5,9 @@ use std::fmt;
 use kicad_monkey_contracts::generated::schematic_plot_document::SchematicPlotDocumentA0;
 
 use crate::{
-    PlotDocumentProjectionLimits, PlotProjectionError, PlotterTextCacheResources,
-    SchematicBundleIndex, SchematicDrawingSettings, SchematicOccurrence, SchematicPlotContext,
-    SchematicPlotDocument, SchematicPlotLimits, SchematicPlotVariables, SourceBundle,
-    schematic_plot_document_with_sheets,
+    PlotProjectionError, PlotterTextCacheResources, SchematicBundleIndex, SchematicDrawingSettings,
+    SchematicOccurrence, SchematicPlotContext, SchematicPlotDocument, SchematicPlotVariables,
+    SourceBundle, schematic_plot_document_with_sheets,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,7 +29,6 @@ pub struct SchematicPagePlotRequest<'resources, 'font> {
     pub worksheet_source: Option<Vec<u8>>,
     pub variables: SchematicPlotVariables,
     pub text_resources: Option<&'resources PlotterTextCacheResources<'font>>,
-    pub plot_limits: SchematicPlotLimits,
 }
 
 impl<'resources, 'font> SchematicPagePlotRequest<'resources, 'font> {
@@ -42,7 +40,6 @@ impl<'resources, 'font> SchematicPagePlotRequest<'resources, 'font> {
             worksheet_source: None,
             variables: SchematicPlotVariables::default(),
             text_resources: None,
-            plot_limits: SchematicPlotLimits::default(),
         }
     }
 }
@@ -160,15 +157,32 @@ pub fn schematic_page_plot_document(
             format!("schematic occurrence address {address:?} is ambiguous"),
         ));
     }
-    build_occurrence_document(bundle, index, occurrence, request)
+    build_occurrence_document(bundle, index, occurrence, request, None)
+        .map(|(artifact, _, _)| artifact)
+}
+
+pub(crate) fn owned_page_plot(
+    bundle: &SourceBundle,
+    index: &SchematicBundleIndex,
+    occurrence: &SchematicOccurrence,
+    request: SchematicPagePlotRequest<'_, '_>,
+    input: crate::schematic_plotter_ir::owned::OwnedPlotInput,
+) -> Result<
+    (
+        SchematicPagePlotSourceArtifact,
+        Vec<crate::schematic_plotter_ir::owned::NativePlotBinding>,
+        Vec<crate::KiCadDiagnostic>,
+    ),
+    SchematicPagePlotError,
+> {
+    build_occurrence_document(bundle, index, occurrence, request, Some(input))
 }
 
 pub fn project_schematic_page_plot_artifact_a0(
     source: SchematicPagePlotSourceArtifact,
-    limits: PlotDocumentProjectionLimits,
 ) -> Result<ProjectedSchematicPagePlotArtifact, PlotProjectionError> {
     let (document, occurrence_address, source_path) = source.into_parts();
-    let document = crate::project_schematic_plot_document_a0(&document, limits)?;
+    let document = crate::project_schematic_plot_document_a0(&document)?;
     Ok(ProjectedSchematicPagePlotArtifact {
         document,
         occurrence_address,
@@ -181,9 +195,17 @@ fn build_occurrence_document(
     index: &SchematicBundleIndex,
     occurrence: &SchematicOccurrence,
     request: SchematicPagePlotRequest<'_, '_>,
-) -> Result<SchematicPagePlotSourceArtifact, SchematicPagePlotError> {
-    let source = bundle
-        .source(&occurrence.source_path)
+    owned: Option<crate::schematic_plotter_ir::owned::OwnedPlotInput>,
+) -> Result<
+    (
+        SchematicPagePlotSourceArtifact,
+        Vec<crate::schematic_plotter_ir::owned::NativePlotBinding>,
+        Vec<crate::KiCadDiagnostic>,
+    ),
+    SchematicPagePlotError,
+> {
+    let source_text = index
+        .source_text(bundle, &occurrence.source_path)
         .map_err(|error| {
             SchematicPagePlotError::new(SchematicPagePlotErrorKind::Source, error.to_string())
         })?
@@ -215,7 +237,7 @@ fn build_occurrence_document(
     });
     let sheet_name = request.context_overrides.sheet_name.unwrap_or_else(|| {
         if occurrence.parent_index.is_none() {
-            source_stem(&occurrence.source_path, occurrence.index)
+            index.root_sheet_name().to_owned()
         } else {
             occurrence.sheet_name.clone()
         }
@@ -231,24 +253,35 @@ fn build_occurrence_document(
         project_variables: request.variables,
         worksheet_source: request.worksheet_source,
     };
-    let source_text = source.text().map_err(|error| {
-        SchematicPagePlotError::new(SchematicPagePlotErrorKind::Source, error.to_string())
-    })?;
-    let document = schematic_plot_document_with_sheets(
-        source_text,
-        request.plot_limits,
-        &context,
-        request.drawing_settings,
-        request.text_resources,
-    )
+    let (document, bindings, diagnostics) = if let Some(input) = owned {
+        crate::schematic_plotter_ir::owned::render(
+            source_text,
+            &context,
+            request.drawing_settings,
+            request.text_resources,
+            input,
+        )
+    } else {
+        schematic_plot_document_with_sheets(
+            source_text,
+            &context,
+            request.drawing_settings,
+            request.text_resources,
+        )
+        .map(|document| (document, Vec::new(), Vec::new()))
+    }
     .map_err(|error| {
         SchematicPagePlotError::new(SchematicPagePlotErrorKind::Producer, error.to_string())
     })?;
-    Ok(SchematicPagePlotSourceArtifact {
-        document,
-        occurrence_address: occurrence.occurrence_address.clone(),
-        source_path,
-    })
+    Ok((
+        SchematicPagePlotSourceArtifact {
+            document,
+            occurrence_address: occurrence.occurrence_address.clone(),
+            source_path,
+        },
+        bindings,
+        diagnostics,
+    ))
 }
 
 fn normalize_selector(value: &str) -> Result<String, SchematicPagePlotError> {

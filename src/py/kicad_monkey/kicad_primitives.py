@@ -7,10 +7,12 @@ Shared building block classes used by PCB, footprint, symbol, and schematic elem
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence, Tuple
+import math
+from typing import Any, List, Optional, Sequence, Tuple
 
 from .kicad_defaults import KICAD_DEFAULT_TEXT_SIZE_MM
-from .kicad_sexpr import QuotedString, SexpList
+from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_sexpr import QuotedString, SexpList, _RoundTripFloat
 from .kicad_base import (
     StrokeType,
     find_element,
@@ -27,21 +29,26 @@ class Stroke:
     width: float = 0.0
     type: StrokeType = StrokeType.DEFAULT
     color: Optional[Tuple[int, int, int, float]] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Stroke':
         stroke_elem = find_element(sexp, 'stroke')
         if not stroke_elem:
+            legacy_width = get_value(sexp, 'width')
+            if legacy_width is not None:
+                return cls(width=float(legacy_width))
             return cls()
 
-        width = get_value(stroke_elem, 'width', 0.0)
-        type_str = get_value(stroke_elem, 'type', 'default')
+        reader = SexpReader(stroke_elem)
+        width = reader.take_value('width', 0.0)
+        type_str = reader.take_value('type', 'default')
         stroke_type = StrokeType(type_str) if type_str else StrokeType.DEFAULT
 
         # (color R G B A) — KiCad emits this when a non-default stroke
         # colour is set; preserve it on round-trip.
         color: Optional[Tuple[int, int, int, float]] = None
-        color_elem = find_element(stroke_elem, 'color')
+        color_elem = reader.take_last('color')
         if color_elem and len(color_elem) >= 5:
             try:
                 color = (
@@ -53,13 +60,19 @@ class Stroke:
             except (ValueError, TypeError):
                 color = None
 
-        return cls(width=float(width), type=stroke_type, color=color)
+        return cls(
+            width=float(width),
+            type=stroke_type,
+            color=color,
+            _unknown_sexp=reader.remaining(),
+        )
 
     def to_sexp(self) -> list:
         result: SexpList = ['stroke', ['width', self.width], ['type', self.type.value]]
         if self.color is not None:
             r, g, b, a = self.color
             result.append(['color', r, g, b, a])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -86,6 +99,7 @@ class Font:
     italic: bool = False
     line_spacing: Optional[float] = None
     color: Optional[Tuple[int, int, int, float]] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Font':
@@ -93,8 +107,9 @@ class Font:
         if not font_elem:
             return cls()
 
-        face = get_value(font_elem, 'face')
-        size_elem = find_element(font_elem, 'size')
+        reader = SexpReader(font_elem)
+        face = reader.take_value('face')
+        size_elem = reader.take_last('size')
         size_y = (
             float(size_elem[1])
             if size_elem and len(size_elem) > 1
@@ -105,18 +120,20 @@ class Font:
             if size_elem and len(size_elem) > 2
             else KICAD_DEFAULT_TEXT_SIZE_MM
         )
-        thickness_elem = find_element(font_elem, 'thickness')
+        thickness_elem = reader.take_last('thickness')
         thickness = float(thickness_elem[1]) if thickness_elem and len(thickness_elem) > 1 else None
-        bold = has_flag(font_elem, 'bold') or get_value(font_elem, 'bold') == 'yes'
-        italic = has_flag(font_elem, 'italic') or get_value(font_elem, 'italic') == 'yes'
+        bold_present, bold_val, _ = reader.take_flag('bold')
+        bold = bool(bold_val) if bold_present else False
+        italic_present, italic_val, _ = reader.take_flag('italic')
+        italic = bool(italic_val) if italic_present else False
 
-        line_spacing_elem = find_element(font_elem, 'line_spacing')
+        line_spacing_elem = reader.take_last('line_spacing')
         line_spacing = (float(line_spacing_elem[1])
                         if line_spacing_elem and len(line_spacing_elem) > 1
                         else None)
 
         color: Optional[Tuple[int, int, int, float]] = None
-        color_elem = find_element(font_elem, 'color')
+        color_elem = reader.take_last('color')
         if color_elem and len(color_elem) >= 5:
             color = (int(color_elem[1]), int(color_elem[2]),
                      int(color_elem[3]), float(color_elem[4]))
@@ -130,6 +147,7 @@ class Font:
             italic=italic,
             line_spacing=line_spacing,
             color=color,
+            _unknown_sexp=reader.remaining(),
         )
 
     @property
@@ -166,6 +184,7 @@ class Font:
         if self.color is not None:
             r, g, b, a = self.color
             result.append(['color', r, g, b, a])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -178,6 +197,9 @@ class Effects:
     # Optional hyperlink URL — EDA_TEXT::Format writes `(href "url")` inside
     # (effects ...) after justify when HasHyperlink() (eda_text.cpp:1145).
     href: Optional[str] = None
+    _hide_style: Optional[str] = field(default=None, repr=False, compare=False, kw_only=True)
+    _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Effects':
@@ -185,28 +207,46 @@ class Effects:
         if not effects_elem:
             return cls()
 
-        font = Font.from_sexp(effects_elem)
-        justify_elem = find_element(effects_elem, 'justify')
+        reader = SexpReader(effects_elem)
+        font_elem = reader.take_last('font')
+        font = Font.from_sexp(['effects', font_elem]) if font_elem is not None else Font()
+        justify_elem = reader.take_last('justify')
         justify = list(justify_elem[1:]) if justify_elem else None
         # KiCad 9 nested (hide yes) inside (effects ...); KiCad 10 emits
         # (hide yes) as a sibling at the parent (property/text) level and
-        # EDA_TEXT::Format no longer writes hide. Accept either form.
-        hide = (has_flag(effects_elem, 'hide')
-                or get_value(effects_elem, 'hide') == 'yes')
+        # EDA_TEXT::Format no longer writes hide. Accept either form and
+        # preserve parsed list vs bare-atom spelling on round-trip.
+        hide_present, hide_val, hide_style = reader.take_flag('hide')
+        hide = bool(hide_val) if hide_present else False
+        hide_explicit_no = bool(hide_present and hide_val is False)
 
-        href_elem = find_element(effects_elem, 'href')
+        href_elem = reader.take_last('href')
         href = unquote_string(href_elem[1]) if href_elem and len(href_elem) > 1 else None
 
-        return cls(font=font, justify=justify, hide=hide, href=href)
+        return cls(
+            font=font,
+            justify=justify,
+            hide=hide,
+            href=href,
+            _hide_style=hide_style,
+            _hide_explicit_no=hide_explicit_no,
+            _unknown_sexp=reader.remaining(),
+        )
 
     def to_sexp(self) -> list:
-        result = ['effects', self.font.to_sexp()]
+        result: SexpList = ['effects', self.font.to_sexp()]
         if self.justify:
             result.append(['justify'] + self.justify)
         if self.hide:
-            result.append('hide')
+            if self._hide_style == 'list':
+                result.append(['hide', 'yes'])
+            else:
+                result.append('hide')
+        elif self._hide_explicit_no:
+            result.append(['hide', 'no'])
         if self.href is not None:
             result.append(['href', QuotedString(self.href)])
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -219,13 +259,17 @@ class RenderCacheContour:
     @classmethod
     def from_pts_sexp(cls, sexp: list) -> 'RenderCacheContour':
         points: List[Tuple[float, float]] = []
-        for xy in find_all_elements(sexp, 'xy'):
-            if len(xy) >= 3:
-                points.append((float(xy[1]), float(xy[2])))
+        for xy in sexp[1:]:
+            if not isinstance(xy, list) or len(xy) != 3 or xy[0] != 'xy':
+                raise ValueError('render-cache contour requires exact xy pairs')
+            point = (float(xy[1]), float(xy[2]))
+            if not all(math.isfinite(value) for value in point):
+                raise ValueError('render-cache coordinates must be finite')
+            points.append(point)
         return cls(points=points)
 
     def to_sexp(self) -> list:
-        return ['pts'] + [['xy', p[0], p[1]] for p in self.points]
+        return ['pts'] + [['xy', _RoundTripFloat(p[0]), _RoundTripFloat(p[1])] for p in self.points]
 
 
 @dataclass(init=False)
@@ -283,10 +327,11 @@ class RenderCachePolygon:
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'RenderCachePolygon':
-        contours = [
-            RenderCacheContour.from_pts_sexp(pts_elem)
-            for pts_elem in find_all_elements(sexp, 'pts')
-        ]
+        contours = []
+        for pts_elem in sexp[1:]:
+            if not isinstance(pts_elem, list) or not pts_elem or pts_elem[0] != 'pts':
+                raise ValueError('render-cache polygon requires pts contours')
+            contours.append(RenderCacheContour.from_pts_sexp(pts_elem))
         return cls(contours=contours)
 
     def to_sexp(self) -> list:
@@ -305,17 +350,38 @@ class RenderCache:
     @classmethod
     def from_sexp(cls, sexp: list) -> Optional['RenderCache']:
         rc_elem = find_element(sexp, 'render_cache')
-        if not rc_elem or len(rc_elem) < 3:
+        if rc_elem is None:
             return None
+        if len(rc_elem) < 3:
+            raise ValueError('render-cache requires text and angle')
+        if not isinstance(rc_elem[1], str):
+            raise ValueError('render-cache text must be a scalar string')
 
         text = unquote_string(rc_elem[1])
         angle = float(rc_elem[2])
+        if not math.isfinite(angle):
+            raise ValueError('render-cache angle must be finite')
 
         polygons = []
-        for poly_elem in find_all_elements(rc_elem, 'polygon'):
+        for poly_elem in rc_elem[3:]:
+            if not isinstance(poly_elem, list) or not poly_elem or poly_elem[0] != 'polygon':
+                raise ValueError('render-cache requires polygon children')
             polygons.append(RenderCachePolygon.from_sexp(poly_elem))
 
         return cls(text=text, angle=angle, polygons=polygons)
+
+    @classmethod
+    def read_optional(cls, sexp: list) -> tuple[Optional['RenderCache'], Optional[str]]:
+        """Read optional realization data without losing a valid text owner.
+
+        Absent cache is (None, None); a present invalid cache carries its error.
+        Consumers must not mistake that error for permission to regenerate.
+        The owner's raw source remains available for source round-trip.
+        """
+        try:
+            return cls.from_sexp(sexp), None
+        except (ValueError, TypeError, OverflowError) as error:
+            return None, str(error)
 
     def to_sexp(self) -> list:
         result = ['render_cache', QuotedString(self.text), self.angle]

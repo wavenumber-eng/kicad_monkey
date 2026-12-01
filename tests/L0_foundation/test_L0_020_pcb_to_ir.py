@@ -294,6 +294,33 @@ def test_offset_moves_pad_copper_but_not_physical_drill() -> None:
     assert bounds.height == pytest.approx(1.2, abs=1e-6)
 
 
+def test_svg_bounds_take_arc_bulge_stroke_and_drawn_zone_fill() -> None:
+    """SVG bounds take what is drawn, as KiCad Monkey Rust's (``direct.rs``).
+
+    The arc sweeps -30 to 60 degrees on a 10 mm radius, so its bulge passes the
+    0-degree axis at x = 10, beyond its start, mid and end; its 0.2 mm stroke
+    adds 0.1 mm. The zone's outline runs far past its fill and is not drawn.
+    """
+    from kicad_monkey.kicad_pcb_bounds import compute_pcb_svg_bounding_box
+
+    pcb = KiCadPcb.from_string(
+        """(kicad_pcb
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (gr_arc (start 8.660254 -5) (mid 9.659258 2.58819) (end 5 8.660254)
+    (stroke (width 0.2) (type solid)) (layer "Edge.Cuts"))
+  (zone (net 0) (net_name "") (layer "F.Cu") (hatch edge 0.5) (fill yes)
+    (polygon (pts (xy -5 -5) (xy 20 -5) (xy 20 20) (xy -5 20)))
+    (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 2 1) (xy 2 2) (xy 1 2)))))"""
+    )
+
+    arc = compute_pcb_svg_bounding_box(pcb, ["Edge.Cuts"])
+    assert (arc.min_x, arc.min_y, arc.max_x, arc.max_y) == pytest.approx(
+        (4.9, -5.1, 10.1, 8.760254), abs=1e-5
+    )
+    zone = compute_pcb_svg_bounding_box(pcb, ["F.Cu"])
+    assert (zone.min_x, zone.min_y, zone.max_x, zone.max_y) == pytest.approx((1, 1, 2, 2))
+
+
 @pytest.mark.parametrize(
     ("graphic", "expected"),
     [
@@ -719,7 +746,11 @@ def test_pcb_to_ir_footprint_text_attaches_local_render_cache_polygons():
 
     cached = [op for op in text_ops if op.payload.get("render_cache_polygons")]
     assert len(cached) == 3
-    assert {op.payload["text"] for op in cached} == {"D1", "D1-P"}
+    assert {op.payload["text"] for op in cached} == {"REF**", "REF**-P"}
+    assert footprint.extras["reference"] == "REF**"
+    assert pcb.footprints[0].properties[0].value == "D1"
+    assert pcb.footprints[0].fp_texts[0].text == "REF**"
+    assert pcb.footprints[0].fp_texts[0].render_cache.text == "STALE"
     for op in cached:
         polygons = op.payload["render_cache_polygons"]
         assert op.payload["render_cache_source"] == "python_generated_cache"
@@ -1513,21 +1544,14 @@ def test_pcb_footprint_to_record_skips_metadata_only_properties():
 
 
 def test_pcb_footprint_to_record_resolves_fp_text_and_tags_child_metadata():
-    fp = Footprint(
-        library_link="lib:J",
-        uuid="fp-uuid",
-        properties=[Property(name="Reference", value="J1", hide=True)],
-        fp_texts=[
-            FpText(
-                text_type="user",
-                text="${REFERENCE}",
-                at_x=0.0,
-                at_y=0.0,
-                layer="F.SilkS",
-                uuid="text-uuid",
-            )
-        ],
-    )
+    pcb = KiCadPcb.from_string("""(kicad_pcb
+      (version 20240108) (generator "pytest")
+      (layers (0 "F.Cu" signal) (37 "F.SilkS" user))
+      (footprint "lib:J" (layer "F.Cu") (uuid "fp-uuid")
+        (property "Reference" "J1" (hide yes))
+        (fp_text user "${REFERENCE}" (at 0 0) (layer "F.SilkS")
+          (uuid "text-uuid"))))""")
+    (fp,) = pcb.footprints
 
     rec = pcb_footprint_to_record(fp)
 
