@@ -47,10 +47,14 @@ Assigning `fp.transform` selects the native form. To author native transforms
 on older source, use a board already migrated by KiCad 11 so the header and
 child coordinate conventions are consistent.
 
-This Python slice covers footprint pose parsing, writing, and the unit-scale
-Fab outline bake. Non-unit scale is retained in the source model. The vdoc bake
-reports scaled footprints until their derived pad and STEP outline geometry
-is qualified.
+Both Python (`KiCadPcb`, `pcb_to_ir`, `KiCadFabView`, `vdoc`) and Rust (`PcbView`,
+`board_plot_document`, `kicad-monkey-fab`, `k3`) lower scaled footprints — including
+non-uniform `(scale SX SY)` circle/arc ellipse tessellation, pad scale conjugation,
+oval/round drill scaling, text size/thickness scaling, and footprint-owned `vdoc`
+baking. 3D STEP models stay unscaled, matching KiCad 11 C++. Stroke line endings
+(`start_shape` / `end_shape` — `none`, `arrow`, `arrow_open`, `circle`, `square`)
+and footprint Bezier curves (`fp_curve`) are likewise parsed, round-tripped, and
+lowered across Plotter IR and `FabView`.
 
 ## Key Capabilities
 

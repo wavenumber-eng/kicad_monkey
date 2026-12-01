@@ -86,7 +86,7 @@ fn graphic_operations(
         BoardGraphicRecordKind::GrArc => arc_operations(source, graphic, remaining, limits),
         BoardGraphicRecordKind::GrCircle => Ok(vec![circle_operation(source, graphic, limits)?]),
         BoardGraphicRecordKind::GrRect => Ok(vec![rect_operation(source, graphic, limits)?]),
-        BoardGraphicRecordKind::GrPoly => Ok(vec![poly_operation(source, graphic, limits)?]),
+        BoardGraphicRecordKind::GrPoly => poly_operations(source, graphic, limits),
         BoardGraphicRecordKind::GrCurve => curve_operations(source, graphic, limits),
     }
 }
@@ -191,6 +191,69 @@ fn line_operations(
     limits: BoardPlotLimits,
 ) -> Result<Vec<PlotterOperation>, Error> {
     let stroke = resolve_stroke(source, graphic, limits)?;
+    if crate::line_ending::has_active_endings(
+        graphic.start_shape.as_ref(),
+        graphic.end_shape.as_ref(),
+    ) {
+        let orig_s = graphic.start.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
+        let orig_e = graphic.end.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
+        let s_mm = [orig_s.x, orig_s.y];
+        let e_mm = [orig_e.x, orig_e.y];
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let mut ops = Vec::new();
+        if let Some((sh_s, sh_e)) = crate::line_ending::shorten_segment_mm(
+            s_mm,
+            e_mm,
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+            lw_mm,
+        ) {
+            let start = [mm_to_nm(sh_s[0])?, mm_to_nm(sh_s[1])?];
+            let end = [mm_to_nm(sh_e[0])?, mm_to_nm(sh_e[1])?];
+            if matches!(stroke.style, StrokeStyle::Default | StrokeStyle::Solid) {
+                ops.push(layerless_segment(start, end, stroke.width_nm));
+            } else {
+                let pieces = decompose_segment(
+                    start[0],
+                    start[1],
+                    end[0],
+                    end[1],
+                    stroke.width_nm,
+                    stroke.style,
+                    max_operations,
+                )?;
+                if pieces.is_empty() {
+                    ops.push(layerless_segment(start, end, stroke.width_nm));
+                } else {
+                    ops.extend(pieces.into_iter().map(|[sx, sy, ex, ey]| {
+                        layerless_segment([sx, sy], [ex, ey], stroke.width_nm)
+                    }));
+                }
+            }
+        }
+        let (st, et) = crate::line_ending::segment_tangents(s_mm, e_mm);
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            s_mm,
+            st,
+            graphic.start_shape.as_ref(),
+            lw_mm,
+            None,
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            e_mm,
+            et,
+            graphic.end_shape.as_ref(),
+            lw_mm,
+            None,
+            None,
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
+    }
     let start = point_nm(graphic.start)?;
     let end = point_nm(graphic.end)?;
     if matches!(stroke.style, StrokeStyle::Default | StrokeStyle::Solid) {
@@ -216,16 +279,13 @@ fn line_operations(
         .collect())
 }
 
-fn arc_operations(
-    source: &str,
-    graphic: &PcbGraphic,
+fn board_arc_body_operations(
+    start: [i64; 2],
+    mid: [i64; 2],
+    end: [i64; 2],
+    stroke: BoardStroke,
     max_operations: usize,
-    limits: BoardPlotLimits,
 ) -> Result<Vec<PlotterOperation>, Error> {
-    let stroke = resolve_stroke(source, graphic, limits)?;
-    let start = point_nm(graphic.start)?;
-    let mid = point_nm(graphic.mid)?;
-    let end = point_nm(graphic.end)?;
     let solid = PlotterOperation::ArcThreePoint(ArcThreePoint {
         start_x: start[0],
         start_y: start[1],
@@ -260,6 +320,73 @@ fn arc_operations(
             layerless_segment([start_x, start_y], [end_x, end_y], stroke.width_nm)
         })
         .collect())
+}
+
+fn arc_operations(
+    source: &str,
+    graphic: &PcbGraphic,
+    max_operations: usize,
+    limits: BoardPlotLimits,
+) -> Result<Vec<PlotterOperation>, Error> {
+    let stroke = resolve_stroke(source, graphic, limits)?;
+    if crate::line_ending::has_active_endings(
+        graphic.start_shape.as_ref(),
+        graphic.end_shape.as_ref(),
+    ) {
+        let orig_s = graphic.start.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
+        let orig_m = graphic.mid.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
+        let orig_e = graphic.end.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
+        let s_mm = [orig_s.x, orig_s.y];
+        let m_mm = [orig_m.x, orig_m.y];
+        let e_mm = [orig_e.x, orig_e.y];
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let (short, st, et) = crate::line_ending::arc_tangents_and_shortened(
+            s_mm,
+            m_mm,
+            e_mm,
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+            lw_mm,
+        );
+        let mut ops = Vec::new();
+        if let Some((sh_s, sh_m, sh_e)) = short {
+            let start = [mm_to_nm(sh_s[0])?, mm_to_nm(sh_s[1])?];
+            let mid = [mm_to_nm(sh_m[0])?, mm_to_nm(sh_m[1])?];
+            let end = [mm_to_nm(sh_e[0])?, mm_to_nm(sh_e[1])?];
+            ops.extend(board_arc_body_operations(
+                start,
+                mid,
+                end,
+                stroke,
+                max_operations,
+            )?);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            s_mm,
+            st,
+            graphic.start_shape.as_ref(),
+            lw_mm,
+            None,
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            e_mm,
+            et,
+            graphic.end_shape.as_ref(),
+            lw_mm,
+            None,
+            None,
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
+    }
+    let start = point_nm(graphic.start)?;
+    let mid = point_nm(graphic.mid)?;
+    let end = point_nm(graphic.end)?;
+    board_arc_body_operations(start, mid, end, stroke, max_operations)
 }
 
 fn circle_operation(
@@ -311,26 +438,27 @@ fn rect_operation(
     }))
 }
 
-fn poly_operation(
+fn poly_operations(
     source: &str,
     graphic: &PcbGraphic,
     limits: BoardPlotLimits,
-) -> Result<PlotterOperation, Error> {
+) -> Result<Vec<PlotterOperation>, Error> {
     let stroke = resolve_stroke(source, graphic, limits)?;
+    let fill = board_fill(graphic);
     let points = graphic
         .points
         .iter()
         .map(|point| Ok([mm_to_nm(point.x)?, mm_to_nm(point.y)?]))
         .collect::<Result<Vec<_>, Error>>()?;
-    Ok(PlotterOperation::PlotPoly(PlotterPoly {
+    Ok(vec![PlotterOperation::PlotPoly(PlotterPoly {
         points,
-        fill: board_fill(graphic),
+        fill,
         width_nm: stroke.width_nm,
         layer: None,
         stroke_color: None,
         fill_color: None,
         line_style: None,
-    }))
+    })])
 }
 
 fn curve_operations(
@@ -345,6 +473,63 @@ fn curve_operations(
     // produce an empty-operation record.
     if graphic.points.len() < 4 {
         return Ok(Vec::new());
+    }
+    if crate::line_ending::has_active_endings(
+        graphic.start_shape.as_ref(),
+        graphic.end_shape.as_ref(),
+    ) {
+        let raw = [
+            [graphic.points[0].x, graphic.points[0].y],
+            [graphic.points[1].x, graphic.points[1].y],
+            [graphic.points[2].x, graphic.points[2].y],
+            [graphic.points[3].x, graphic.points[3].y],
+        ];
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let (short, st, et) = crate::line_ending::bezier_tangents_and_shortened(
+            raw,
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+            lw_mm,
+        );
+        let mut ops = Vec::new();
+        if let Some(sub) = short {
+            ops.push(PlotterOperation::BezierCurve(BezierCurve {
+                start_x: mm_to_nm(sub[0][0])?,
+                start_y: mm_to_nm(sub[0][1])?,
+                ctrl1_x: mm_to_nm(sub[1][0])?,
+                ctrl1_y: mm_to_nm(sub[1][1])?,
+                ctrl2_x: mm_to_nm(sub[2][0])?,
+                ctrl2_y: mm_to_nm(sub[2][1])?,
+                end_x: mm_to_nm(sub[3][0])?,
+                end_y: mm_to_nm(sub[3][1])?,
+                width_nm: stroke.width_nm,
+                tolerance_nm: 0,
+                layer: None,
+                stroke_color: None,
+                line_style: None,
+            }));
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            raw[0],
+            st,
+            graphic.start_shape.as_ref(),
+            lw_mm,
+            None,
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            raw[3],
+            et,
+            graphic.end_shape.as_ref(),
+            lw_mm,
+            None,
+            None,
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
     }
     let points = graphic.points[..4]
         .iter()

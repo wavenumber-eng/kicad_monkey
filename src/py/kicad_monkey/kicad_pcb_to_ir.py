@@ -139,14 +139,67 @@ def gr_line_to_op(line: "GrLine") -> KiCadPlotterOp:
 
 
 def gr_line_to_ops(line: "GrLine") -> list[KiCadPlotterOp]:
-    """Convert a ``gr_line`` to one or more ``ThickSegment`` ops.
+    """Convert a ``gr_line`` to one or more ``ThickSegment`` / ``PlotPoly`` ops."""
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        segment_tangents,
+        shorten_segment_mm,
+    )
 
-    For SOLID/DEFAULT styles emits a single op. For DASH/DOT/DASH_DOT/
-    DASH_DOT_DOT decomposes into per-dash sub-segments (matching kicad-cli
-    ``STROKE_PARAMS::Stroke`` output: one segment per dash).
-    """
     style = getattr(line.stroke, "type", None) if line.stroke else None
     width_nm = _pcb_stroke_width_nm(line.stroke)
+    start_shape = getattr(line, "start_shape", None)
+    end_shape = getattr(line, "end_shape", None)
+    orig_start = (float(line.start_x), float(line.start_y))
+    orig_end = (float(line.end_x), float(line.end_y))
+    active = has_active_endings(start_shape, end_shape)
+    line_width_mm = width_nm / 1_000_000.0
+
+    body_ops: list[KiCadPlotterOp] = []
+    if active:
+        short = shorten_segment_mm(orig_start, orig_end, start_shape, end_shape, line_width_mm)
+        if short is not None:
+            s_pt, e_pt = short
+            if not is_decomposable_style(style):
+                body_ops.append(
+                    KiCadPlotterOp.thick_segment(
+                        start_x=mm_to_nm(s_pt[0]),
+                        start_y=mm_to_nm(s_pt[1]),
+                        end_x=mm_to_nm(e_pt[0]),
+                        end_y=mm_to_nm(e_pt[1]),
+                        width_nm=width_nm,
+                    )
+                )
+            else:
+                pieces = decompose_segment(
+                    mm_to_nm(s_pt[0]), mm_to_nm(s_pt[1]),
+                    mm_to_nm(e_pt[0]), mm_to_nm(e_pt[1]),
+                    width_nm,
+                    cast(Any, style),
+                )
+                if pieces:
+                    body_ops.extend(
+                        KiCadPlotterOp.thick_segment(
+                            start_x=sx, start_y=sy, end_x=ex, end_y=ey, width_nm=width_nm,
+                        )
+                        for sx, sy, ex, ey in pieces
+                    )
+                else:
+                    body_ops.append(
+                        KiCadPlotterOp.thick_segment(
+                            start_x=mm_to_nm(s_pt[0]),
+                            start_y=mm_to_nm(s_pt[1]),
+                            end_x=mm_to_nm(e_pt[0]),
+                            end_y=mm_to_nm(e_pt[1]),
+                            width_nm=width_nm,
+                        )
+                    )
+        st, et = segment_tangents(orig_start, orig_end)
+        body_ops.extend(line_ending_plot_poly_ops(orig_start, st, start_shape, line_width_mm))
+        body_ops.extend(line_ending_plot_poly_ops(orig_end, et, end_shape, line_width_mm))
+        return body_ops
+
     if not is_decomposable_style(style):
         return [gr_line_to_op(line)]
     pieces = decompose_segment(
@@ -180,14 +233,60 @@ def gr_arc_to_op(arc: "GrArc") -> KiCadPlotterOp:
 
 
 def gr_arc_to_ops(arc: "GrArc") -> list[KiCadPlotterOp]:
-    """Convert a ``gr_arc`` to one or more ops.
+    """Convert a ``gr_arc`` to one or more ops (including v11 line endings)."""
+    from .kicad_line_ending import (
+        arc_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
 
-    For SOLID/DEFAULT styles emits the single ``ArcThreePoint`` op. For
-    non-solid styles decomposes into chord sub-segments per kicad-cli
-    (0.5-degree steps within each dash, single chord per dot interval).
-    """
     style = getattr(arc.stroke, "type", None) if arc.stroke else None
     width_nm = _pcb_stroke_width_nm(arc.stroke)
+    start_shape = getattr(arc, "start_shape", None)
+    end_shape = getattr(arc, "end_shape", None)
+    if has_active_endings(start_shape, end_shape):
+        orig_s = (float(arc.start_x), float(arc.start_y))
+        orig_m = (float(arc.mid_x), float(arc.mid_y))
+        orig_e = (float(arc.end_x), float(arc.end_y))
+        lw_mm = width_nm / 1_000_000.0
+        short, st, et = arc_tangents_and_shortened(
+            orig_s, orig_m, orig_e, start_shape, end_shape, lw_mm
+        )
+        ops: list[KiCadPlotterOp] = []
+        if short is not None:
+            s_pt, m_pt, e_pt = short
+            if not is_decomposable_style(style):
+                ops.append(
+                    KiCadPlotterOp.arc_three_point(
+                        start_x=mm_to_nm(s_pt[0]),
+                        start_y=mm_to_nm(s_pt[1]),
+                        mid_x=mm_to_nm(m_pt[0]),
+                        mid_y=mm_to_nm(m_pt[1]),
+                        end_x=mm_to_nm(e_pt[0]),
+                        end_y=mm_to_nm(e_pt[1]),
+                        fill=KiCadFillType.NO_FILL,
+                        width_nm=width_nm,
+                    )
+                )
+            else:
+                pieces = decompose_arc(
+                    mm_to_nm(s_pt[0]), mm_to_nm(s_pt[1]),
+                    mm_to_nm(m_pt[0]), mm_to_nm(m_pt[1]),
+                    mm_to_nm(e_pt[0]), mm_to_nm(e_pt[1]),
+                    width_nm,
+                    cast(Any, style),
+                )
+                if pieces:
+                    ops.extend(
+                        KiCadPlotterOp.thick_segment(
+                            start_x=sx, start_y=sy, end_x=ex, end_y=ey, width_nm=width_nm,
+                        )
+                        for sx, sy, ex, ey in pieces
+                    )
+        ops.extend(line_ending_plot_poly_ops(orig_s, st, start_shape, lw_mm))
+        ops.extend(line_ending_plot_poly_ops(orig_e, et, end_shape, lw_mm))
+        return ops
+
     if not is_decomposable_style(style):
         return [gr_arc_to_op(arc)]
     pieces = decompose_arc(
@@ -249,6 +348,15 @@ def gr_poly_to_op(poly: "GrPoly") -> KiCadPlotterOp:
     )
 
 
+def gr_poly_to_ops(poly: "GrPoly") -> list[KiCadPlotterOp]:
+    """Convert a ``gr_poly`` to ``PlotPoly`` op(s).
+
+    KiCad PCB ``gr_poly`` shapes are always closed contours, so v11 line endings
+    are preserved on the AST for round-trip but not plotted on PCB polygons.
+    """
+    return [gr_poly_to_op(poly)]
+
+
 def gr_curve_to_op(curve: "GrCurve") -> KiCadPlotterOp | None:
     """
     Convert a ``gr_curve`` (4 control points) into a ``BezierCurve`` op.
@@ -266,6 +374,41 @@ def gr_curve_to_op(curve: "GrCurve") -> KiCadPlotterOp | None:
         end_x=mm_to_nm(pts[3][0]), end_y=mm_to_nm(pts[3][1]),
         width_nm=_pcb_stroke_width_nm(curve.stroke),
     )
+
+
+def gr_curve_to_ops(curve: "GrCurve") -> list[KiCadPlotterOp]:
+    """Convert a ``gr_curve`` to ``BezierCurve`` + v11 line-ending ``PlotPoly`` ops."""
+    from .kicad_line_ending import (
+        bezier_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
+
+    pts = curve.points
+    if len(pts) < 4:
+        return []
+    start_shape = getattr(curve, "start_shape", None)
+    end_shape = getattr(curve, "end_shape", None)
+    if not has_active_endings(start_shape, end_shape):
+        op = gr_curve_to_op(curve)
+        return [op] if op is not None else []
+    width_nm = _pcb_stroke_width_nm(curve.stroke)
+    lw_mm = width_nm / 1_000_000.0
+    short, st, et = bezier_tangents_and_shortened(pts[:4], start_shape, end_shape, lw_mm)
+    ops: list[KiCadPlotterOp] = []
+    if short is not None:
+        ops.append(
+            KiCadPlotterOp.bezier_curve(
+                start_x=mm_to_nm(short[0][0]), start_y=mm_to_nm(short[0][1]),
+                ctrl1_x=mm_to_nm(short[1][0]), ctrl1_y=mm_to_nm(short[1][1]),
+                ctrl2_x=mm_to_nm(short[2][0]), ctrl2_y=mm_to_nm(short[2][1]),
+                end_x=mm_to_nm(short[3][0]), end_y=mm_to_nm(short[3][1]),
+                width_nm=width_nm,
+            )
+        )
+    ops.extend(line_ending_plot_poly_ops(pts[0], st, start_shape, lw_mm))
+    ops.extend(line_ending_plot_poly_ops(pts[3], et, end_shape, lw_mm))
+    return ops
 
 
 def _board_point_to_footprint_local(
@@ -1191,18 +1334,17 @@ def gr_poly_to_record(poly: "GrPoly") -> KiCadPlotterRecord:
         uuid=poly.uuid or "",
         kind="gr_poly",
         object_id="gr_poly",
-        operations=[gr_poly_to_op(poly)],
+        operations=gr_poly_to_ops(poly),
         extras={"layer": poly.layer},
     )
 
 
 def gr_curve_to_record(curve: "GrCurve") -> KiCadPlotterRecord:
-    op = gr_curve_to_op(curve)
     return KiCadPlotterRecord(
         uuid=curve.uuid or "",
         kind="gr_curve",
         object_id="gr_curve",
-        operations=[op] if op is not None else [],
+        operations=gr_curve_to_ops(curve),
         extras={"layer": curve.layer},
     )
 
@@ -2420,6 +2562,208 @@ def _op_with_footprint_graphic_metadata(
     )
 
 
+def _scale_nm(value: int | float, factor: float) -> int:
+    return int(round(float(value) * factor))
+
+
+def _scale_footprint_ops(
+    ops: Sequence[KiCadPlotterOp],
+    footprint: "Footprint",
+) -> list[KiCadPlotterOp]:
+    """Scale footprint-local Plotter IR ops in pre-rotation footprint space (KiCad v11 20260616)."""
+    tf = footprint.transform
+    if tf.is_unit_scale:
+        return list(ops)
+    sx = float(tf.scale_x)
+    sy = float(tf.scale_y)
+    lin = float(tf.linear_scale)
+    uniform = tf.is_uniform_scale
+    out: list[KiCadPlotterOp] = []
+    for op in ops:
+        kind = op.kind
+        p = copy.deepcopy(op.payload)
+        if kind == "ThickSegment":
+            if p.get("role") in {"pad-drill", "drill"}:
+                mid_x = 0.5 * (float(p["start_x"]) + float(p["end_x"]))
+                mid_y = 0.5 * (float(p["start_y"]) + float(p["end_y"]))
+                hdx = 0.5 * (float(p["end_x"]) - float(p["start_x"]))
+                hdy = 0.5 * (float(p["end_y"]) - float(p["start_y"]))
+                p["start_x"] = int(round(mid_x * sx - hdx * sx))
+                p["start_y"] = int(round(mid_y * sy - hdy * sy))
+                p["end_x"] = int(round(mid_x * sx + hdx * sx))
+                p["end_y"] = int(round(mid_y * sy + hdy * sy))
+            else:
+                p["start_x"] = _scale_nm(p["start_x"], sx)
+                p["start_y"] = _scale_nm(p["start_y"], sy)
+                p["end_x"] = _scale_nm(p["end_x"], sx)
+                p["end_y"] = _scale_nm(p["end_y"], sy)
+            p["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+            if "pad_size_x_nm" in p and p["pad_size_x_nm"] is not None:
+                p["pad_size_x_nm"] = max(0, _scale_nm(p["pad_size_x_nm"], sx))
+            if "pad_size_y_nm" in p and p["pad_size_y_nm"] is not None:
+                p["pad_size_y_nm"] = max(0, _scale_nm(p["pad_size_y_nm"], sy))
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        elif kind == "Rect":
+            p["x1"] = _scale_nm(p["x1"], sx)
+            p["y1"] = _scale_nm(p["y1"], sy)
+            p["x2"] = _scale_nm(p["x2"], sx)
+            p["y2"] = _scale_nm(p["y2"], sy)
+            p["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+            if "corner_radius_nm" in p and p["corner_radius_nm"] is not None:
+                p["corner_radius_nm"] = max(0, _scale_nm(p["corner_radius_nm"], lin))
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        elif kind == "Circle":
+            if uniform or p.get("role") in {"pad-drill", "drill"}:
+                p["cx"] = _scale_nm(p["cx"], sx)
+                p["cy"] = _scale_nm(p["cy"], sy)
+                p["diameter_nm"] = max(0, _scale_nm(p["diameter_nm"], lin))
+                p["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+                out.append(KiCadPlotterOp(kind=kind, payload=p))
+            else:
+                rx = float(p["diameter_nm"]) * 0.5 * abs(sx)
+                ry = float(p["diameter_nm"]) * 0.5 * abs(sy)
+                cx = float(p["cx"]) * sx
+                cy = float(p["cy"]) * sy
+                segs = 64
+                pts = [
+                    [
+                        int(round(cx + rx * math.cos(2.0 * math.pi * i / segs))),
+                        int(round(cy + ry * math.sin(2.0 * math.pi * i / segs))),
+                    ]
+                    for i in range(segs + 1)
+                ]
+                poly_payload = {
+                    k: v
+                    for k, v in p.items()
+                    if k
+                    in {
+                        "fill",
+                        "layer",
+                        "stroke_color",
+                        "fill_color",
+                        "line_style",
+                        "data_uuid",
+                        "data_ref",
+                        "object_id",
+                        "extra_attrs",
+                    }
+                }
+                poly_payload["points"] = pts
+                poly_payload["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+                out.append(KiCadPlotterOp(kind="PlotPoly", payload=poly_payload))
+        elif kind == "ArcThreePoint":
+            if uniform:
+                for k_x, k_y in (("start_x", "start_y"), ("mid_x", "mid_y"), ("end_x", "end_y")):
+                    p[k_x] = _scale_nm(p[k_x], sx)
+                    p[k_y] = _scale_nm(p[k_y], sy)
+                p["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+                out.append(KiCadPlotterOp(kind=kind, payload=p))
+            else:
+                ax, ay = float(p["start_x"]), float(p["start_y"])
+                bx, by = float(p["mid_x"]), float(p["mid_y"])
+                cx, cy = float(p["end_x"]), float(p["end_y"])
+                d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+                if abs(d) > 1e-6:
+                    a2 = ax * ax + ay * ay
+                    b2 = bx * bx + by * by
+                    c2 = cx * cx + cy * cy
+                    ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+                    uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+                    rad = math.hypot(ax - ux, ay - uy)
+                    a0 = math.atan2(ay - uy, ax - ux)
+                    am = math.atan2(by - uy, bx - ux)
+                    a1 = math.atan2(cy - uy, cx - ux)
+                    ccw_m = (am - a0) % (2.0 * math.pi)
+                    ccw_1 = (a1 - a0) % (2.0 * math.pi)
+                    sweep = ccw_1 if ccw_m <= ccw_1 else ccw_1 - 2.0 * math.pi
+                    segs = max(16, min(64, int(math.ceil(abs(sweep) / (2.0 * math.pi) * 64.0))))
+                    pts = [
+                        [
+                            int(round((ux + rad * math.cos(a0 + sweep * i / segs)) * sx)),
+                            int(round((uy + rad * math.sin(a0 + sweep * i / segs)) * sy)),
+                        ]
+                        for i in range(segs + 1)
+                    ]
+                else:
+                    pts = [
+                        [_scale_nm(ax, sx), _scale_nm(ay, sy)],
+                        [_scale_nm(bx, sx), _scale_nm(by, sy)],
+                        [_scale_nm(cx, sx), _scale_nm(cy, sy)],
+                    ]
+                poly_payload = {
+                    k: v
+                    for k, v in p.items()
+                    if k
+                    in {
+                        "fill",
+                        "layer",
+                        "stroke_color",
+                        "fill_color",
+                        "line_style",
+                        "data_uuid",
+                        "data_ref",
+                        "object_id",
+                        "extra_attrs",
+                    }
+                }
+                poly_payload["points"] = pts
+                poly_payload["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+                out.append(KiCadPlotterOp(kind="PlotPoly", payload=poly_payload))
+        elif kind == "PlotPoly":
+            p["points"] = [[_scale_nm(pt[0], sx), _scale_nm(pt[1], sy)] for pt in p["points"]]
+            p["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        elif kind == "BezierCurve":
+            for k_x, k_y in (
+                ("start_x", "start_y"),
+                ("ctrl1_x", "ctrl1_y"),
+                ("ctrl2_x", "ctrl2_y"),
+                ("end_x", "end_y"),
+            ):
+                p[k_x] = _scale_nm(p[k_x], sx)
+                p[k_y] = _scale_nm(p[k_y], sy)
+            p["width_nm"] = max(0, _scale_nm(p["width_nm"], lin))
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        elif kind == "Text":
+            p["x"] = _scale_nm(p["x"], sx)
+            p["y"] = _scale_nm(p["y"], sy)
+            p["size_x_nm"] = max(0, _scale_nm(p["size_x_nm"], abs(sx)))
+            p["size_y_nm"] = max(0, _scale_nm(p["size_y_nm"], abs(sy)))
+            p["pen_width_nm"] = max(0, _scale_nm(p["pen_width_nm"], lin))
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        elif kind == "FlashPadCircle":
+            p["x"] = _scale_nm(p["x"], sx)
+            p["y"] = _scale_nm(p["y"], sy)
+            p["diameter_nm"] = max(0, _scale_nm(p["diameter_nm"], lin))
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        elif kind in {"FlashPadOval", "FlashPadRect", "FlashPadRoundRect", "FlashPadCustom", "FlashPadTrapez"}:
+            rel_orient = float(p.get("orient_deg", 0.0) or 0.0)
+            lsx, lsy = tf.conjugate_pad_scale(rel_orient)
+            p["x"] = _scale_nm(p["x"], sx)
+            p["y"] = _scale_nm(p["y"], sy)
+            p["size_x_nm"] = max(0, _scale_nm(p["size_x_nm"], lsx))
+            p["size_y_nm"] = max(0, _scale_nm(p["size_y_nm"], lsy))
+            if kind == "FlashPadRoundRect" and "corner_radius_nm" in p:
+                p["corner_radius_nm"] = max(0, _scale_nm(p["corner_radius_nm"], min(lsx, lsy)))
+            elif kind == "FlashPadCustom":
+                p["polygons"] = [
+                    [[_scale_nm(pt[0], lsx), _scale_nm(pt[1], lsy)] for pt in poly]
+                    for poly in p.get("polygons", ())
+                ]
+                if p.get("polygon_widths_nm") is not None:
+                    p["polygon_widths_nm"] = [
+                        max(0, _scale_nm(w, lin)) for w in p["polygon_widths_nm"]
+                    ]
+            elif kind == "FlashPadTrapez" and "corners" in p:
+                p["corners"] = [
+                    [_scale_nm(pt[0], lsx), _scale_nm(pt[1], lsy)] for pt in p["corners"]
+                ]
+            out.append(KiCadPlotterOp(kind=kind, payload=p))
+        else:
+            out.append(op)
+    return out
+
+
 def pcb_footprint_to_record(
     footprint: "Footprint",
     *,
@@ -2628,8 +2972,17 @@ def pcb_footprint_to_record(
                     component_attrs=component_attrs,
                 )
             ops.append(_op_with_pcb_layer(op, text_box.layer))
+    tf = footprint.transform
+    fp_scale = (float(tf.scale_x), float(tf.scale_y))
+    prescaled_indices: set[int] = set()
+    from .kicad_line_ending import has_active_endings as _has_active_endings
+
     for graphic_index, line in enumerate(footprint.fp_lines):
-        for op_index, op in enumerate(fp_line_to_ops(line)):
+        use_prescale = not tf.is_unit_scale and _has_active_endings(
+            getattr(line, "start_shape", None), getattr(line, "end_shape", None)
+        )
+        line_ops = fp_line_to_ops(line, scale=fp_scale) if use_prescale else fp_line_to_ops(line)
+        for op_index, op in enumerate(line_ops):
             op = _op_with_footprint_graphic_metadata(
                 op,
                 footprint,
@@ -2642,9 +2995,15 @@ def pcb_footprint_to_record(
                 layer=line.layer,
                 component_attrs=component_attrs,
             )
+            if use_prescale:
+                prescaled_indices.add(len(ops))
             ops.append(_op_with_pcb_layer(op, line.layer))
     for graphic_index, arc in enumerate(footprint.fp_arcs):
-        for op_index, op in enumerate(fp_arc_to_ops(arc)):
+        use_prescale = not tf.is_unit_scale and _has_active_endings(
+            getattr(arc, "start_shape", None), getattr(arc, "end_shape", None)
+        )
+        arc_ops = fp_arc_to_ops(arc, scale=fp_scale) if use_prescale else fp_arc_to_ops(arc)
+        for op_index, op in enumerate(arc_ops):
             op = _op_with_footprint_graphic_metadata(
                 op,
                 footprint,
@@ -2657,6 +3016,8 @@ def pcb_footprint_to_record(
                 layer=arc.layer,
                 component_attrs=component_attrs,
             )
+            if use_prescale:
+                prescaled_indices.add(len(ops))
             ops.append(_op_with_pcb_layer(op, arc.layer))
     for graphic_index, circle in enumerate(footprint.fp_circles):
         op = _op_with_footprint_graphic_metadata(
@@ -2685,18 +3046,48 @@ def pcb_footprint_to_record(
         )
         ops.append(_op_with_pcb_layer(op, rect.layer))
     for graphic_index, poly in enumerate(footprint.fp_polys):
-        op = _op_with_footprint_graphic_metadata(
-            fp_poly_to_op(poly),
-            footprint,
-            poly,
-            data_ref="fp_poly",
-            graphic_kind="poly",
-            object_id=f"poly:{graphic_index}",
-            index=graphic_index,
-            layer=poly.layer,
-            component_attrs=component_attrs,
+        from .kicad_footprint_to_ir import fp_poly_to_ops
+
+        poly_ops = fp_poly_to_ops(poly)
+        for op_index, raw_op in enumerate(poly_ops):
+            op = _op_with_footprint_graphic_metadata(
+                raw_op,
+                footprint,
+                poly,
+                data_ref="fp_poly",
+                graphic_kind="poly",
+                object_id=f"poly:{graphic_index}",
+                index=graphic_index,
+                sub_index=op_index if len(poly_ops) > 1 else None,
+                layer=poly.layer,
+                component_attrs=component_attrs,
+            )
+            ops.append(_op_with_pcb_layer(op, poly.layer))
+    for graphic_index, curve in enumerate(getattr(footprint, "fp_curves", ()) or ()):
+        from .kicad_footprint_to_ir import fp_curve_to_ops
+
+        use_prescale = not tf.is_unit_scale and _has_active_endings(
+            getattr(curve, "start_shape", None), getattr(curve, "end_shape", None)
         )
-        ops.append(_op_with_pcb_layer(op, poly.layer))
+        curve_ops = (
+            fp_curve_to_ops(curve, scale=fp_scale) if use_prescale else fp_curve_to_ops(curve)
+        )
+        for op_index, raw_op in enumerate(curve_ops):
+            op = _op_with_footprint_graphic_metadata(
+                raw_op,
+                footprint,
+                curve,
+                data_ref="fp_curve",
+                graphic_kind="curve",
+                object_id=f"curve:{graphic_index}",
+                index=graphic_index,
+                sub_index=op_index if len(curve_ops) > 1 else None,
+                layer=curve.layer,
+                component_attrs=component_attrs,
+            )
+            if use_prescale:
+                prescaled_indices.add(len(ops))
+            ops.append(_op_with_pcb_layer(op, curve.layer))
     for pad_index, pad in enumerate(footprint.pads):
         pad_orient_offset = -float(getattr(footprint, "at_angle", 0.0) or 0.0)
         flashed_layers = (
@@ -2723,6 +3114,24 @@ def pcb_footprint_to_record(
             )
         )
 
+    if not tf.is_unit_scale:
+        if prescaled_indices:
+            ops = [
+                op if idx in prescaled_indices else _scale_footprint_ops([op], footprint)[0]
+                for idx, op in enumerate(ops)
+            ]
+        else:
+            ops = _scale_footprint_ops(ops, footprint)
+
+    placement_dict: dict[str, Any] = {
+        "x_nm": mm_to_nm(footprint.at_x),
+        "y_nm": mm_to_nm(footprint.at_y),
+        "angle_deg": float(footprint.at_angle),
+    }
+    if not tf.is_unit_scale:
+        placement_dict["scale_x"] = float(tf.scale_x)
+        placement_dict["scale_y"] = float(tf.scale_y)
+
     extras: dict[str, Any] = {
         "library_link": footprint.library_link,
         "reference": primary_values.get("Reference", ""),
@@ -2732,11 +3141,7 @@ def pcb_footprint_to_record(
         "descr": footprint.descr,
         "tags": footprint.tags,
         "attr": list(footprint.attr) if footprint.attr else [],
-        "placement": {
-            "x_nm": mm_to_nm(footprint.at_x),
-            "y_nm": mm_to_nm(footprint.at_y),
-            "angle_deg": float(footprint.at_angle),
-        },
+        "placement": placement_dict,
     }
 
     return KiCadPlotterRecord(

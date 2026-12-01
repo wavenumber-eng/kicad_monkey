@@ -69,6 +69,7 @@ from .kicad_pcb_footprint import (
     FpCircle,
     FpRect,
     FpPoly,
+    FpCurve,
     Model,
     EmbeddedFile,
 )
@@ -86,6 +87,7 @@ _FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "fp_circles",
     "fp_rects",
     "fp_polys",
+    "fp_curves",
     "pads",
     "zones",
     "net_tie_pad_groups",
@@ -103,6 +105,7 @@ _FOOTPRINT_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "FpCircle": "fp_circles",
     "FpRect": "fp_rects",
     "FpPoly": "fp_polys",
+    "FpCurve": "fp_curves",
     "Pad": "pads",
     "Zone": "zones",
     "PadNameGroup": "net_tie_pad_groups",
@@ -267,6 +270,7 @@ class KiCadFootprint:
         self.fp_circles: list = []
         self.fp_rects: list = []
         self.fp_polys: list = []
+        self.fp_curves: list = []
         self.fp_texts: list = []
         self.fp_text_boxes: list = []
 
@@ -361,6 +365,7 @@ class KiCadFootprint:
         fp.fp_circles = [FpCircle.from_sexp(e) for e in find_all_elements(sexp, 'fp_circle')]
         fp.fp_rects = [FpRect.from_sexp(e) for e in find_all_elements(sexp, 'fp_rect')]
         fp.fp_polys = [FpPoly.from_sexp(e) for e in find_all_elements(sexp, 'fp_poly')]
+        fp.fp_curves = [FpCurve.from_sexp(e) for e in find_all_elements(sexp, 'fp_curve')]
         fp.fp_texts = [FpText.from_sexp(e) for e in find_all_elements(sexp, 'fp_text')]
         fp.fp_text_boxes = [FpTextBox.from_sexp(e) for e in find_all_elements(sexp, 'fp_text_box')]
 
@@ -422,7 +427,7 @@ class KiCadFootprint:
         known_fp_tags = {
             "version", "generator", "generator_version", "locked", "placed",
             "layer", "uuid", "descr", "tags", "attr", "property",
-            "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly",
+            "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
             "fp_text", "fp_text_box", "pad", "zone", "net_tie_pad_groups",
             "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups",
             "model", "embedded_fonts", "embedded_files",

@@ -2,12 +2,87 @@
 
 use crate::geom::{
     AreaKind, AreaShape, CoordNm, FabArea, FabLayerItems, FabStroke, Placement2D, Ring2D,
-    StrokeKind, StrokePath, circle_from_3pts, fp_local_to_board_mm, mm_to_nm, pt_up,
+    StrokeKind, StrokePath, circle_from_3pts, mm_to_nm, pt_up,
 };
 use crate::layer_map::LayerMap;
 use crate::view::pads::swept_arc_path;
+use kicad_monkey_core::line_ending::{
+    LineEnding, arc_tangents_and_shortened, bezier_tangents_and_shortened, has_active_endings,
+    segment_tangents, shorten_segment_mm,
+};
 use kicad_monkey_core::pcb::{PcbFootprint, PcbGraphic, PcbGraphicKind, PcbPolygonPoint};
 use std::collections::HashMap;
+
+fn board_mm(fp: Option<&PcbFootprint>, x: f64, y: f64) -> [f64; 2] {
+    match fp {
+        Some(owner) => {
+            let (bx, by) = owner.map_local_mm(x, y);
+            [bx, by]
+        }
+        None => [x, y],
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "fab line-ending emitter fans out filled regions and strokes across layers"
+)]
+fn emit_ending_fab(
+    point_mm: [f64; 2],
+    tangent_rad: f64,
+    ending: Option<&LineEnding>,
+    lw_mm: f64,
+    fk: &str,
+    comp_id: Option<&str>,
+    source: Option<&str>,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    let Some(ending) = ending.filter(|e| e.is_active()) else {
+        return;
+    };
+    let poly_mm = ending.polygon_mm(point_mm, tangent_rad, lw_mm);
+    if poly_mm.len() < 2 {
+        return;
+    }
+    let pts: Vec<CoordNm> = poly_mm.iter().map(|[x, y]| pt_up(*x, *y)).collect();
+    let bucket = buckets.entry(fk.to_owned()).or_default();
+    if ending.is_filled() && pts.len() >= 3 {
+        let slice = if pts.first() == pts.last() {
+            &pts[..pts.len() - 1]
+        } else {
+            pts.as_slice()
+        };
+        if let Some(ring) = Ring2D::from_points_oriented(slice, true) {
+            bucket.areas.push(FabArea {
+                kind: AreaKind::Region,
+                shape: AreaShape::Region {
+                    outer: ring,
+                    holes: Vec::new(),
+                },
+                placement: Placement2D::identity(),
+                net: None,
+                component: comp_id.map(str::to_owned),
+                source: source.map(str::to_owned),
+            });
+        }
+    }
+    let plot_w = mm_to_nm(ending.plot_stroke_width_mm(lw_mm));
+    if plot_w > 0 {
+        for win in pts.windows(2) {
+            bucket.push_stroke_or_dot(FabStroke {
+                kind: StrokeKind::Route,
+                path: StrokePath::Line {
+                    start: win[0],
+                    end: win[1],
+                },
+                width: plot_w,
+                net: None,
+                component: comp_id.map(str::to_owned),
+                source: source.map(str::to_owned),
+            });
+        }
+    }
+}
 
 /// Emit one board or footprint graphic item (skipping `Edge.Cuts`, which is owned by `profile`).
 pub fn emit_graphic(
@@ -21,29 +96,73 @@ pub fn emit_graphic(
     if klayers.is_empty() {
         return;
     }
+    let width_scale = fp.map_or(1.0, PcbFootprint::linear_scale);
+    let non_uniform = fp.is_some_and(|owner| !owner.is_uniform_scale());
     let xform = |x: f64, y: f64| -> CoordNm {
-        match fp {
-            Some(owner) => {
-                let (bx, by) = fp_local_to_board_mm(
-                    owner.at_x.unwrap_or(0.0),
-                    owner.at_y.unwrap_or(0.0),
-                    owner.angle.unwrap_or(0.0),
-                    x,
-                    y,
-                );
-                pt_up(bx, by)
-            }
-            None => pt_up(x, y),
-        }
+        let [bx, by] = board_mm(fp, x, y);
+        pt_up(bx, by)
     };
     match graphic.kind {
-        PcbGraphicKind::Line => emit_line(graphic, &klayers, &xform, comp_id, layer_map, buckets),
-        PcbGraphicKind::Arc => emit_arc(graphic, &klayers, &xform, comp_id, layer_map, buckets),
-        PcbGraphicKind::Circle => {
-            emit_circle(graphic, &klayers, &xform, comp_id, layer_map, buckets);
-        }
-        PcbGraphicKind::Rect => emit_rect(graphic, &klayers, &xform, comp_id, layer_map, buckets),
-        PcbGraphicKind::Poly => emit_poly(graphic, &klayers, &xform, comp_id, layer_map, buckets),
+        PcbGraphicKind::Line => emit_line(
+            graphic,
+            fp,
+            &klayers,
+            &xform,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
+        PcbGraphicKind::Arc => emit_arc(
+            graphic,
+            fp,
+            &klayers,
+            &xform,
+            width_scale,
+            non_uniform,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
+        PcbGraphicKind::Circle => emit_circle(
+            graphic,
+            &klayers,
+            &xform,
+            width_scale,
+            non_uniform,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
+        PcbGraphicKind::Rect => emit_rect(
+            graphic,
+            &klayers,
+            &xform,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
+        PcbGraphicKind::Poly => emit_poly(
+            graphic,
+            fp,
+            &klayers,
+            &xform,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
+        PcbGraphicKind::Curve => emit_curve(
+            graphic,
+            fp,
+            &klayers,
+            &xform,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
         _ => {}
     }
 }
@@ -71,10 +190,16 @@ fn is_filled(graphic: &PcbGraphic, klayer: &str) -> bool {
     )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
 fn emit_line(
     graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
     klayers: &[String],
     xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
     comp_id: Option<&str>,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
@@ -82,6 +207,61 @@ fn emit_line(
     let (Some(start), Some(end)) = (graphic.start, graphic.end) else {
         return;
     };
+    if has_active_endings(graphic.start_shape.as_ref(), graphic.end_shape.as_ref()) {
+        let b0 = board_mm(fp, start.x, start.y);
+        let b1 = board_mm(fp, end.x, end.y);
+        let (st, et) = segment_tangents(b0, b1);
+        for kl in klayers {
+            let Some(fk) = layer_map.fab_key(kl) else {
+                continue;
+            };
+            let lw_mm = (graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0.0);
+            let w = mm_to_nm(lw_mm).max(0);
+            if let Some((s, e)) = shorten_segment_mm(
+                b0,
+                b1,
+                graphic.start_shape.as_ref(),
+                graphic.end_shape.as_ref(),
+                lw_mm,
+            ) {
+                buckets
+                    .entry(fk.to_owned())
+                    .or_default()
+                    .push_stroke_or_dot(FabStroke {
+                        kind: StrokeKind::Route,
+                        path: StrokePath::Line {
+                            start: pt_up(s[0], s[1]),
+                            end: pt_up(e[0], e[1]),
+                        },
+                        width: w,
+                        net: None,
+                        component: comp_id.map(str::to_owned),
+                        source: graphic.uuid.clone(),
+                    });
+            }
+            emit_ending_fab(
+                b0,
+                st,
+                graphic.start_shape.as_ref(),
+                lw_mm,
+                fk,
+                comp_id,
+                graphic.uuid.as_deref(),
+                buckets,
+            );
+            emit_ending_fab(
+                b1,
+                et,
+                graphic.end_shape.as_ref(),
+                lw_mm,
+                fk,
+                comp_id,
+                graphic.uuid.as_deref(),
+                buckets,
+            );
+        }
+        return;
+    }
     let path = StrokePath::Line {
         start: xform(start.x, start.y),
         end: xform(end.x, end.y),
@@ -90,7 +270,7 @@ fn emit_line(
         let Some(fk) = layer_map.fab_key(kl) else {
             continue;
         };
-        let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl)).max(0);
+        let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
         buckets
             .entry(fk.to_owned())
             .or_default()
@@ -105,10 +285,44 @@ fn emit_line(
     }
 }
 
+fn push_polyline_strokes(
+    bucket: &mut FabLayerItems,
+    pts: &[CoordNm],
+    width: i64,
+    comp_id: Option<&str>,
+    source: Option<&str>,
+    closed: bool,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let count = if closed { pts.len() } else { pts.len() - 1 };
+    for idx in 0..count {
+        bucket.push_stroke_or_dot(FabStroke {
+            kind: StrokeKind::Route,
+            path: StrokePath::Line {
+                start: pts[idx],
+                end: pts[(idx + 1) % pts.len()],
+            },
+            width,
+            net: None,
+            component: comp_id.map(str::to_owned),
+            source: source.map(str::to_owned),
+        });
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
 fn emit_arc(
     graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
     klayers: &[String],
     xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
+    non_uniform: bool,
     comp_id: Option<&str>,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
@@ -116,6 +330,50 @@ fn emit_arc(
     let (Some(start), Some(mid), Some(end)) = (graphic.start, graphic.mid, graphic.end) else {
         return;
     };
+    if !non_uniform && has_active_endings(graphic.start_shape.as_ref(), graphic.end_shape.as_ref())
+    {
+        emit_arc_with_endings(
+            graphic,
+            fp,
+            klayers,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        );
+        return;
+    }
+    if non_uniform
+        && let Some(((cx, cy), r, ccw)) =
+            circle_from_3pts((start.x, start.y), (mid.x, mid.y), (end.x, end.y))
+        && r > 1e-6
+    {
+        let a0 = (start.y - cy).atan2(start.x - cx);
+        let a1 = (end.y - cy).atan2(end.x - cx);
+        let mut sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU);
+        if !ccw {
+            sweep -= std::f64::consts::TAU;
+        }
+        let segs = ((sweep.abs() / std::f64::consts::TAU) * 48.0)
+            .ceil()
+            .clamp(12.0, 48.0) as usize;
+        let pts: Vec<CoordNm> = (0..=segs)
+            .map(|idx| {
+                let theta = a0 + sweep * (idx as f64) / (segs as f64);
+                let (sin, cos) = theta.sin_cos();
+                xform(cx + r * cos, cy + r * sin)
+            })
+            .collect();
+        for kl in klayers {
+            let Some(fk) = layer_map.fab_key(kl) else {
+                continue;
+            };
+            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
+            let bucket = buckets.entry(fk.to_owned()).or_default();
+            push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
+        }
+        return;
+    }
     let path = swept_arc_path(
         xform(start.x, start.y),
         xform(mid.x, mid.y),
@@ -125,7 +383,7 @@ fn emit_arc(
         let Some(fk) = layer_map.fab_key(kl) else {
             continue;
         };
-        let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl)).max(0);
+        let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
         buckets
             .entry(fk.to_owned())
             .or_default()
@@ -140,10 +398,85 @@ fn emit_arc(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
+fn emit_arc_with_endings(
+    graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
+    klayers: &[String],
+    width_scale: f64,
+    comp_id: Option<&str>,
+    layer_map: &LayerMap,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    let (Some(start), Some(mid), Some(end)) = (graphic.start, graphic.mid, graphic.end) else {
+        return;
+    };
+    let b0 = board_mm(fp, start.x, start.y);
+    let bm = board_mm(fp, mid.x, mid.y);
+    let b1 = board_mm(fp, end.x, end.y);
+    for kl in klayers {
+        let Some(fk) = layer_map.fab_key(kl) else {
+            continue;
+        };
+        let lw_mm = (graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0.0);
+        let w = mm_to_nm(lw_mm).max(0);
+        let (short, st, et) = arc_tangents_and_shortened(
+            b0,
+            bm,
+            b1,
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+            lw_mm,
+        );
+        if let Some((s, m, e)) = short {
+            buckets
+                .entry(fk.to_owned())
+                .or_default()
+                .push_stroke_or_dot(FabStroke {
+                    kind: StrokeKind::Route,
+                    path: swept_arc_path(pt_up(s[0], s[1]), pt_up(m[0], m[1]), pt_up(e[0], e[1])),
+                    width: w,
+                    net: None,
+                    component: comp_id.map(str::to_owned),
+                    source: graphic.uuid.clone(),
+                });
+        }
+        emit_ending_fab(
+            b0,
+            st,
+            graphic.start_shape.as_ref(),
+            lw_mm,
+            fk,
+            comp_id,
+            graphic.uuid.as_deref(),
+            buckets,
+        );
+        emit_ending_fab(
+            b1,
+            et,
+            graphic.end_shape.as_ref(),
+            lw_mm,
+            fk,
+            comp_id,
+            graphic.uuid.as_deref(),
+            buckets,
+        );
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
 fn emit_circle(
     graphic: &PcbGraphic,
     klayers: &[String],
     xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
+    non_uniform: bool,
     comp_id: Option<&str>,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
@@ -151,6 +484,57 @@ fn emit_circle(
     let (Some(center), Some(end)) = (graphic.center, graphic.end) else {
         return;
     };
+    if non_uniform {
+        let r_local = (end.x - center.x).hypot(end.y - center.y);
+        if r_local <= 1e-9 {
+            return;
+        }
+        let segs = 48usize;
+        let pts: Vec<CoordNm> = (0..segs)
+            .map(|idx| {
+                let theta = std::f64::consts::TAU * (idx as f64) / (segs as f64);
+                let (sin, cos) = theta.sin_cos();
+                xform(center.x + r_local * cos, center.y + r_local * sin)
+            })
+            .collect();
+        for kl in klayers {
+            let Some(fk) = layer_map.fab_key(kl) else {
+                continue;
+            };
+            let bucket = buckets.entry(fk.to_owned()).or_default();
+            if is_filled(graphic, kl) {
+                if let Some(ring) = Ring2D::from_points_oriented(&pts, true) {
+                    bucket.areas.push(FabArea {
+                        kind: AreaKind::Region,
+                        shape: AreaShape::Region {
+                            outer: ring,
+                            holes: Vec::new(),
+                        },
+                        placement: Placement2D::identity(),
+                        net: None,
+                        component: comp_id.map(str::to_owned),
+                        source: graphic.uuid.clone(),
+                    });
+                }
+            } else {
+                let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
+                for idx in 0..pts.len() {
+                    bucket.push_stroke_or_dot(FabStroke {
+                        kind: StrokeKind::Route,
+                        path: StrokePath::Line {
+                            start: pts[idx],
+                            end: pts[(idx + 1) % pts.len()],
+                        },
+                        width: w,
+                        net: None,
+                        component: comp_id.map(str::to_owned),
+                        source: graphic.uuid.clone(),
+                    });
+                }
+            }
+        }
+        return;
+    }
     let c = xform(center.x, center.y);
     let e = xform(end.x, end.y);
     let r = ((e.x - c.x) as f64).hypot((e.y - c.y) as f64).round() as i64;
@@ -172,7 +556,7 @@ fn emit_circle(
                 source: graphic.uuid.clone(),
             });
         } else {
-            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl)).max(0);
+            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
             bucket.push_stroke_or_dot(FabStroke {
                 kind: StrokeKind::Route,
                 path: StrokePath::FullCircle {
@@ -188,10 +572,15 @@ fn emit_circle(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
 fn emit_rect(
     graphic: &PcbGraphic,
     klayers: &[String],
     xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
     comp_id: Option<&str>,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
@@ -225,7 +614,7 @@ fn emit_rect(
                 });
             }
         } else {
-            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl)).max(0);
+            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
             for idx in 0..4 {
                 bucket.push_stroke_or_dot(FabStroke {
                     kind: StrokeKind::Route,
@@ -243,14 +632,7 @@ fn emit_rect(
     }
 }
 
-fn emit_poly(
-    graphic: &PcbGraphic,
-    klayers: &[String],
-    xform: &impl Fn(f64, f64) -> CoordNm,
-    comp_id: Option<&str>,
-    layer_map: &LayerMap,
-    buckets: &mut HashMap<String, FabLayerItems>,
-) {
+fn collect_poly_points(graphic: &PcbGraphic, xform: &impl Fn(f64, f64) -> CoordNm) -> Vec<CoordNm> {
     let mut pts: Vec<CoordNm> =
         Vec::with_capacity(graphic.polygon_points.len().max(graphic.points.len()));
     if !graphic.polygon_points.is_empty() {
@@ -283,6 +665,24 @@ fn emit_poly(
     } else {
         pts.extend(graphic.points.iter().map(|p| xform(p.x, p.y)));
     }
+    pts
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
+fn emit_poly(
+    graphic: &PcbGraphic,
+    _fp: Option<&PcbFootprint>,
+    klayers: &[String],
+    xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
+    comp_id: Option<&str>,
+    layer_map: &LayerMap,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    let pts = collect_poly_points(graphic, xform);
     if pts.len() < 3 {
         return;
     }
@@ -290,36 +690,128 @@ fn emit_poly(
         let Some(fk) = layer_map.fab_key(kl) else {
             continue;
         };
-        let bucket = buckets.entry(fk.to_owned()).or_default();
         if is_filled(graphic, kl) {
             if let Some(ring) = Ring2D::from_points_oriented(&pts, true) {
-                bucket.areas.push(FabArea {
-                    kind: AreaKind::Region,
-                    shape: AreaShape::Region {
-                        outer: ring,
-                        holes: Vec::new(),
-                    },
-                    placement: Placement2D::identity(),
-                    net: None,
-                    component: comp_id.map(str::to_owned),
-                    source: graphic.uuid.clone(),
-                });
+                buckets
+                    .entry(fk.to_owned())
+                    .or_default()
+                    .areas
+                    .push(FabArea {
+                        kind: AreaKind::Region,
+                        shape: AreaShape::Region {
+                            outer: ring,
+                            holes: Vec::new(),
+                        },
+                        placement: Placement2D::identity(),
+                        net: None,
+                        component: comp_id.map(str::to_owned),
+                        source: graphic.uuid.clone(),
+                    });
             }
         } else {
-            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl)).max(0);
-            for idx in 0..pts.len() {
-                bucket.push_stroke_or_dot(FabStroke {
-                    kind: StrokeKind::Route,
-                    path: StrokePath::Line {
-                        start: pts[idx],
-                        end: pts[(idx + 1) % pts.len()],
-                    },
-                    width: w,
-                    net: None,
-                    component: comp_id.map(str::to_owned),
-                    source: graphic.uuid.clone(),
-                });
-            }
+            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
+            let bucket = buckets.entry(fk.to_owned()).or_default();
+            push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), true);
         }
+    }
+}
+
+fn sample_bezier_points(raw: [[f64; 2]; 4], map: impl Fn(f64, f64) -> CoordNm) -> Vec<CoordNm> {
+    const STEPS: usize = 24;
+    (0..=STEPS)
+        .map(|idx| {
+            let t = (idx as f64) / (STEPS as f64);
+            let mt = 1.0 - t;
+            let x = mt * mt * mt * raw[0][0]
+                + 3.0 * mt * mt * t * raw[1][0]
+                + 3.0 * mt * t * t * raw[2][0]
+                + t * t * t * raw[3][0];
+            let y = mt * mt * mt * raw[0][1]
+                + 3.0 * mt * mt * t * raw[1][1]
+                + 3.0 * mt * t * t * raw[2][1]
+                + t * t * t * raw[3][1];
+            map(x, y)
+        })
+        .collect()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
+fn emit_curve(
+    graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
+    klayers: &[String],
+    xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
+    comp_id: Option<&str>,
+    layer_map: &LayerMap,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    if graphic.points.len() != 4 {
+        return;
+    }
+    let local = [
+        [graphic.points[0].x, graphic.points[0].y],
+        [graphic.points[1].x, graphic.points[1].y],
+        [graphic.points[2].x, graphic.points[2].y],
+        [graphic.points[3].x, graphic.points[3].y],
+    ];
+    if has_active_endings(graphic.start_shape.as_ref(), graphic.end_shape.as_ref()) {
+        let bpts = [
+            board_mm(fp, local[0][0], local[0][1]),
+            board_mm(fp, local[1][0], local[1][1]),
+            board_mm(fp, local[2][0], local[2][1]),
+            board_mm(fp, local[3][0], local[3][1]),
+        ];
+        for kl in klayers {
+            let Some(fk) = layer_map.fab_key(kl) else {
+                continue;
+            };
+            let lw_mm = (graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0.0);
+            let w = mm_to_nm(lw_mm).max(0);
+            let (short, st, et) = bezier_tangents_and_shortened(
+                bpts,
+                graphic.start_shape.as_ref(),
+                graphic.end_shape.as_ref(),
+                lw_mm,
+            );
+            if let Some(sub) = short {
+                let pts = sample_bezier_points(sub, pt_up);
+                let bucket = buckets.entry(fk.to_owned()).or_default();
+                push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
+            }
+            emit_ending_fab(
+                bpts[0],
+                st,
+                graphic.start_shape.as_ref(),
+                lw_mm,
+                fk,
+                comp_id,
+                graphic.uuid.as_deref(),
+                buckets,
+            );
+            emit_ending_fab(
+                bpts[3],
+                et,
+                graphic.end_shape.as_ref(),
+                lw_mm,
+                fk,
+                comp_id,
+                graphic.uuid.as_deref(),
+                buckets,
+            );
+        }
+        return;
+    }
+    let pts = sample_bezier_points(local, xform);
+    for kl in klayers {
+        let Some(fk) = layer_map.fab_key(kl) else {
+            continue;
+        };
+        let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
+        let bucket = buckets.entry(fk.to_owned()).or_default();
+        push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
     }
 }

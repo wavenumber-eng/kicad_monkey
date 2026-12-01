@@ -219,36 +219,88 @@ fn shape_operations(
     close_rule_polyline: bool,
 ) -> Result<Vec<SchematicPlotOperation>, Error> {
     let style = graphic_style(form)?;
-    let built = match kind {
+    let built: Vec<PlotterOperation> = match kind {
         SchematicGraphicRecordKind::GraphicPolyline => {
-            polyline_shape(form, &style, close_rule_polyline)?
+            polyline_shapes(form, &style, close_rule_polyline)?
         }
-        SchematicGraphicRecordKind::GraphicArc => Some(arc_shape(form, &style)?),
-        SchematicGraphicRecordKind::GraphicCircle => Some(circle_shape(form, &style)?),
-        SchematicGraphicRecordKind::GraphicRectangle => Some(rectangle_shape(form, &style)?),
-        SchematicGraphicRecordKind::GraphicBezier => bezier_shape(form, &style)?,
+        SchematicGraphicRecordKind::GraphicArc => arc_shapes(form, &style)?,
+        SchematicGraphicRecordKind::GraphicCircle => vec![circle_shape(form, &style)?],
+        SchematicGraphicRecordKind::GraphicRectangle => vec![rectangle_shape(form, &style)?],
+        SchematicGraphicRecordKind::GraphicBezier => bezier_shapes(form, &style)?,
     };
-    Ok(built.map_or_else(Vec::new, |operation| {
-        split_fill_outline(operation)
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    }))
+    let mut out = Vec::with_capacity(built.len());
+    for operation in built {
+        out.extend(split_fill_outline(operation).into_iter().map(Into::into));
+    }
+    Ok(out)
 }
 
-fn polyline_shape(
+fn polyline_shapes(
     form: &Sexp,
     style: &GraphicStyle,
     close_rule_polyline: bool,
-) -> Result<Option<PlotterOperation>, Error> {
+) -> Result<Vec<PlotterOperation>, Error> {
     let mut points = child(form, "pts").map_or(Ok(Vec::new()), parse_points)?;
     if points.len() < 2 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if close_rule_polyline && points.last() != points.first() {
         points.push(points[0]);
     }
-    Ok(Some(PlotterOperation::PlotPoly(PlotterPoly {
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
+    let raw_mm: Vec<[f64; 2]> = points
+        .iter()
+        .map(|[x, y]| [*x as f64 / 1_000_000.0, *y as f64 / 1_000_000.0])
+        .collect();
+    if crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref())
+        && let Some((st, et)) = crate::line_ending::polyline_tangents(&raw_mm)
+    {
+        let lw_mm = style.stroke.width_nm as f64 / 1_000_000.0;
+        let mut ops = Vec::new();
+        if let Some(short) = crate::line_ending::shorten_polyline_mm(
+            &raw_mm,
+            start_shape.as_ref(),
+            end_shape.as_ref(),
+            lw_mm,
+        ) && short.len() >= 2
+        {
+            let short_nm = short
+                .into_iter()
+                .map(|[x, y]| Ok([mm_to_nm(x)?, mm_to_nm(y)?]))
+                .collect::<Result<Vec<_>, Error>>()?;
+            ops.push(PlotterOperation::PlotPoly(PlotterPoly {
+                points: short_nm,
+                fill: style.fill,
+                width_nm: style.stroke.width_nm,
+                layer: None,
+                stroke_color: Some(style.stroke.color.clone()),
+                fill_color: style.fill_color.clone(),
+                line_style: Some(style.stroke.style),
+            }));
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            raw_mm[0],
+            st,
+            start_shape.as_ref(),
+            lw_mm,
+            None,
+            Some(style.stroke.color.clone()),
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            raw_mm[raw_mm.len() - 1],
+            et,
+            end_shape.as_ref(),
+            lw_mm,
+            None,
+            Some(style.stroke.color.clone()),
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
+    }
+    Ok(vec![PlotterOperation::PlotPoly(PlotterPoly {
         points,
         fill: style.fill,
         width_nm: style.stroke.width_nm,
@@ -256,14 +308,67 @@ fn polyline_shape(
         stroke_color: Some(style.stroke.color.clone()),
         fill_color: style.fill_color.clone(),
         line_style: Some(style.stroke.style),
-    })))
+    })])
 }
 
-fn arc_shape(form: &Sexp, style: &GraphicStyle) -> Result<PlotterOperation, Error> {
+fn arc_shapes(form: &Sexp, style: &GraphicStyle) -> Result<Vec<PlotterOperation>, Error> {
     let [start_x, start_y] = child(form, "start").map_or(Ok([0, 0]), parse_point)?;
     let [mid_x, mid_y] = child(form, "mid").map_or(Ok([0, 0]), parse_point)?;
     let [end_x, end_y] = child(form, "end").map_or(Ok([0, 0]), parse_point)?;
-    Ok(PlotterOperation::ArcThreePoint(ArcThreePoint {
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
+    if crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref()) {
+        let s_mm = [start_x as f64 / 1_000_000.0, start_y as f64 / 1_000_000.0];
+        let m_mm = [mid_x as f64 / 1_000_000.0, mid_y as f64 / 1_000_000.0];
+        let e_mm = [end_x as f64 / 1_000_000.0, end_y as f64 / 1_000_000.0];
+        let lw_mm = style.stroke.width_nm as f64 / 1_000_000.0;
+        let (short, st, et) = crate::line_ending::arc_tangents_and_shortened(
+            s_mm,
+            m_mm,
+            e_mm,
+            start_shape.as_ref(),
+            end_shape.as_ref(),
+            lw_mm,
+        );
+        let mut ops = Vec::new();
+        if let Some((sh_s, sh_m, sh_e)) = short {
+            ops.push(PlotterOperation::ArcThreePoint(ArcThreePoint {
+                start_x: mm_to_nm(sh_s[0])?,
+                start_y: mm_to_nm(sh_s[1])?,
+                mid_x: mm_to_nm(sh_m[0])?,
+                mid_y: mm_to_nm(sh_m[1])?,
+                end_x: mm_to_nm(sh_e[0])?,
+                end_y: mm_to_nm(sh_e[1])?,
+                fill: style.fill,
+                width_nm: style.stroke.width_nm,
+                layer: None,
+                stroke_color: Some(style.stroke.color.clone()),
+                fill_color: style.fill_color.clone(),
+                line_style: Some(style.stroke.style),
+            }));
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            s_mm,
+            st,
+            start_shape.as_ref(),
+            lw_mm,
+            None,
+            Some(style.stroke.color.clone()),
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            e_mm,
+            et,
+            end_shape.as_ref(),
+            lw_mm,
+            None,
+            Some(style.stroke.color.clone()),
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
+    }
+    Ok(vec![PlotterOperation::ArcThreePoint(ArcThreePoint {
         start_x,
         start_y,
         mid_x,
@@ -276,7 +381,7 @@ fn arc_shape(form: &Sexp, style: &GraphicStyle) -> Result<PlotterOperation, Erro
         stroke_color: Some(style.stroke.color.clone()),
         fill_color: style.fill_color.clone(),
         line_style: Some(style.stroke.style),
-    }))
+    })])
 }
 
 fn circle_shape(form: &Sexp, style: &GraphicStyle) -> Result<PlotterOperation, Error> {
@@ -327,27 +432,76 @@ fn rectangle_shape(form: &Sexp, style: &GraphicStyle) -> Result<PlotterOperation
     }))
 }
 
-fn bezier_shape(form: &Sexp, style: &GraphicStyle) -> Result<Option<PlotterOperation>, Error> {
+fn schematic_bezier_op(pts: [[i64; 2]; 4], style: &GraphicStyle) -> PlotterOperation {
+    PlotterOperation::BezierCurve(BezierCurve {
+        start_x: pts[0][0],
+        start_y: pts[0][1],
+        ctrl1_x: pts[1][0],
+        ctrl1_y: pts[1][1],
+        ctrl2_x: pts[2][0],
+        ctrl2_y: pts[2][1],
+        end_x: pts[3][0],
+        end_y: pts[3][1],
+        width_nm: style.stroke.width_nm,
+        tolerance_nm: 0,
+        layer: None,
+        stroke_color: Some(style.stroke.color.clone()),
+        line_style: Some(style.stroke.style),
+    })
+}
+
+fn bezier_shapes(form: &Sexp, style: &GraphicStyle) -> Result<Vec<PlotterOperation>, Error> {
     let points = child(form, "pts").map_or(Ok(Vec::new()), parse_points)?;
     if points.len() < 2 {
-        return Ok(None);
+        return Ok(Vec::new());
+    }
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
+    if points.len() == 4
+        && crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref())
+    {
+        let nm_to_mm = |p: [i64; 2]| [p[0] as f64 / 1_000_000.0, p[1] as f64 / 1_000_000.0];
+        let raw_mm = [
+            nm_to_mm(points[0]),
+            nm_to_mm(points[1]),
+            nm_to_mm(points[2]),
+            nm_to_mm(points[3]),
+        ];
+        let lw_mm = style.stroke.width_nm as f64 / 1_000_000.0;
+        let (short, st, et) = crate::line_ending::bezier_tangents_and_shortened(
+            raw_mm,
+            start_shape.as_ref(),
+            end_shape.as_ref(),
+            lw_mm,
+        );
+        let mut ops = Vec::new();
+        if let Some(sub) = short {
+            let sub_nm = [
+                [mm_to_nm(sub[0][0])?, mm_to_nm(sub[0][1])?],
+                [mm_to_nm(sub[1][0])?, mm_to_nm(sub[1][1])?],
+                [mm_to_nm(sub[2][0])?, mm_to_nm(sub[2][1])?],
+                [mm_to_nm(sub[3][0])?, mm_to_nm(sub[3][1])?],
+            ];
+            ops.push(schematic_bezier_op(sub_nm, style));
+        }
+        for (pt, ang, ending) in [
+            (raw_mm[0], st, start_shape.as_ref()),
+            (raw_mm[3], et, end_shape.as_ref()),
+        ] {
+            if let Some(op) = crate::line_ending::ending_plot_poly_op(
+                pt,
+                ang,
+                ending,
+                lw_mm,
+                None,
+                Some(style.stroke.color.clone()),
+            ) {
+                ops.push(op);
+            }
+        }
+        return Ok(ops);
     }
     let operation = if points.len() == 4 {
-        PlotterOperation::BezierCurve(BezierCurve {
-            start_x: points[0][0],
-            start_y: points[0][1],
-            ctrl1_x: points[1][0],
-            ctrl1_y: points[1][1],
-            ctrl2_x: points[2][0],
-            ctrl2_y: points[2][1],
-            end_x: points[3][0],
-            end_y: points[3][1],
-            width_nm: style.stroke.width_nm,
-            tolerance_nm: 0,
-            layer: None,
-            stroke_color: Some(style.stroke.color.clone()),
-            line_style: Some(style.stroke.style),
-        })
+        schematic_bezier_op([points[0], points[1], points[2], points[3]], style)
     } else {
         PlotterOperation::PlotPoly(PlotterPoly {
             points,
@@ -359,7 +513,7 @@ fn bezier_shape(form: &Sexp, style: &GraphicStyle) -> Result<Option<PlotterOpera
             line_style: Some(style.stroke.style),
         })
     };
-    Ok(Some(operation))
+    Ok(vec![operation])
 }
 
 fn parse_points(form: &Sexp) -> Result<Vec<[i64; 2]>, Error> {

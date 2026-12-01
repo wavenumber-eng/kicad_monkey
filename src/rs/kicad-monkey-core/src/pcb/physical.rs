@@ -69,6 +69,8 @@ pub struct PcbFootprintTransform {
     pub x: f64,
     pub y: f64,
     pub angle: f64,
+    pub scale_x: f64,
+    pub scale_y: f64,
     pub layer: String,
     pub locked: bool,
     pub path: Option<String>,
@@ -169,7 +171,7 @@ impl<'a> PcbView<'a> {
 pub(super) fn is_footprint_profile_head(head: &str) -> bool {
     matches!(
         head,
-        "fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly"
+        "fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_curve"
     )
 }
 
@@ -302,18 +304,25 @@ fn footprint_transform_from_span(
     limits: PcbLimits,
 ) -> Result<PcbFootprintTransform, Error> {
     let children = direct_children(source, &indexed.span, limits.max_footprint_children, limits)?;
-    let at = optional_vector(
-        source,
-        &children,
-        "at",
-        [0.0, 0.0, 0.0],
-        limits.max_footprint_header_scalars,
-    )?;
+    let (x, y, angle, scale_x, scale_y) = if let Some(tf_span) = child(&children, "transform") {
+        parse_footprint_transform_form(source, tf_span, limits)?
+    } else {
+        let at = optional_vector(
+            source,
+            &children,
+            "at",
+            [0.0, 0.0, 0.0],
+            limits.max_footprint_header_scalars,
+        )?;
+        (at[0], at[1], at[2], 1.0, 1.0)
+    };
     Ok(PcbFootprintTransform {
         footprint_index,
-        x: at[0],
-        y: at[1],
-        angle: at[2],
+        x,
+        y,
+        angle,
+        scale_x,
+        scale_y,
         layer: optional_child_string(source, &children, "layer")?
             .unwrap_or_else(|| "F.Cu".to_owned()),
         locked: child_bool(source, &children, "locked")?,

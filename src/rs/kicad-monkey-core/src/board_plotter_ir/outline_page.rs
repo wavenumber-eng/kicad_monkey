@@ -46,11 +46,8 @@ pub fn board_outline_page_bounds(view: &PcbView<'_>) -> Result<Option<[i64; 4]>,
 
 /// A footprint-local point on the board, as KiCad places footprint shapes.
 fn place(point: PcbPoint, footprint: &PcbFootprint) -> [f64; 2] {
-    let (sin, cos) = footprint.angle.unwrap_or(0.0).to_radians().sin_cos();
-    [
-        footprint.at_x.unwrap_or(0.0) + point.x * cos + point.y * sin,
-        footprint.at_y.unwrap_or(0.0) - point.x * sin + point.y * cos,
-    ]
+    let (bx, by) = footprint.map_local_mm(point.x, point.y);
+    [bx, by]
 }
 
 #[derive(Default)]

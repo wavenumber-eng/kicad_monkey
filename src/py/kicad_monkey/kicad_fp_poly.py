@@ -21,6 +21,7 @@ from .kicad_base import (
     find_all_elements,
     unquote_string,
 )
+from .kicad_line_ending import LineEnding, append_line_endings, take_line_endings
 from .kicad_primitives import Stroke
 
 
@@ -35,6 +36,8 @@ class FpPoly:
     _raw_sexp: Optional[list] = field(default=None, repr=False)
     pts_segments: List[list] = field(default_factory=list)
     layers: Optional[List[str]] = field(default=None, kw_only=True)
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
@@ -77,6 +80,7 @@ class FpPoly:
         else:
             legacy_w = reader.take_value('width')
             stroke = Stroke(width=float(legacy_w)) if legacy_w is not None else Stroke()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
@@ -88,6 +92,8 @@ class FpPoly:
             _raw_sexp=sexp,
             pts_segments=segments,
             layers=layers_list,
+            start_shape=start_shape,
+            end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
         )
@@ -149,8 +155,9 @@ class FpPoly:
         )
         result = ['fp_poly', pts,
                   self.stroke.to_sexp(),
-                  ['fill', self.fill.value],
-                  layer_elem]
+                  ['fill', self.fill.value]]
+        append_line_endings(result, self.start_shape, self.end_shape)
+        result.append(layer_elem)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])

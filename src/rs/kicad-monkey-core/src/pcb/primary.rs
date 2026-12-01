@@ -358,7 +358,8 @@ fn reduce(
             if at.is_none()
                 && (footprint.angle.unwrap_or(0.) != 0.
                     || footprint.at_x.unwrap_or(0.) != 0.
-                    || footprint.at_y.unwrap_or(0.) != 0.)
+                    || footprint.at_y.unwrap_or(0.) != 0.
+                    || !footprint.is_unit_scale())
             {
                 return Err(capability(
                     "primary partial placement requires qualified source frame replay",

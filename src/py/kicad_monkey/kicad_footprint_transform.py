@@ -94,3 +94,32 @@ class FootprintTransform:
         angle = math.radians(self.rotation_deg)
         c, s = math.cos(angle), math.sin(angle)
         return (x * c - y * s) / self.scale_x, (x * s + y * c) / self.scale_y
+
+    @property
+    def is_unit_scale(self) -> bool:
+        """Return True when scale is effectively ``(1.0, 1.0)``."""
+        return abs(self.scale_x - 1.0) <= 1e-9 and abs(self.scale_y - 1.0) <= 1e-9
+
+    @property
+    def is_uniform_scale(self) -> bool:
+        """Return True when ``scale_x`` and ``scale_y`` agree within KiCad tolerance."""
+        return abs(self.scale_x - self.scale_y) <= 1e-9 * max(
+            abs(self.scale_x), abs(self.scale_y), 1.0
+        )
+
+    @property
+    def linear_scale(self) -> float:
+        """KiCad linear scale factor: ``scale_x`` if uniform, else ``(sx + sy) / 2``."""
+        return self.scale_x if self.is_uniform_scale else 0.5 * (self.scale_x + self.scale_y)
+
+    def conjugate_pad_scale(self, rel_orient_deg: float) -> tuple[float, float]:
+        """Conjugate footprint scale into a pad's local frame (KiCad ``scaleInChildFrame``)."""
+        sx = abs(self.scale_x)
+        sy = abs(self.scale_y)
+        if self.is_uniform_scale:
+            return sx, sy
+        rad = math.radians(rel_orient_deg)
+        c = math.cos(rad)
+        s = math.sin(rad)
+        c2, s2 = c * c, s * s
+        return sx * c2 + sy * s2, sx * s2 + sy * c2

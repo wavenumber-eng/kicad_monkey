@@ -173,14 +173,8 @@ def _affine_translate_rotate(tx_nm: int, ty_nm: int, angle_deg_ccw: float) -> Ge
 
 
 def _fp_local_to_board_mm(fp: Footprint, lx: float, ly: float) -> tuple[float, float]:
-    """Map footprint-local mm (+Y down) to KiCad board mm (+Y down)."""
-    rad = math.radians(float(fp.at_angle or 0.0))
-    c = math.cos(rad)
-    s = math.sin(rad)
-    return (
-        float(fp.at_x or 0.0) + lx * c + ly * s,
-        float(fp.at_y or 0.0) - lx * s + ly * c,
-    )
+    """Map footprint-local mm (+Y down) to KiCad board mm (+Y down), including v11 scale."""
+    return fp.transform.map_point(lx, ly)
 
 
 def _kicad_layer_to_fab_key(layer_name: str, copper_stack: Sequence[str]) -> str | None:
@@ -414,6 +408,19 @@ def _pad_shape_and_placement(
         sy_mm = float(pad.size_y or 0.0)
         ox_mm = float(getattr(pad, "drill_offset_x", 0.0) or 0.0)
         oy_mm = float(getattr(pad, "drill_offset_y", 0.0) or 0.0)
+    tf = fp.transform
+    pad_angle = float(pad.at_angle or 0.0)
+    if not tf.is_unit_scale:
+        lsx, lsy = tf.conjugate_pad_scale(pad_angle - float(fp.at_angle or 0.0))
+        lin = tf.linear_scale
+        if shape_name == "circle":
+            sx_mm *= lin
+            sy_mm *= lin
+        else:
+            sx_mm *= lsx
+            sy_mm *= lsy
+        ox_mm *= lsx
+        oy_mm *= lsy
     if ratio is not None and ratio != 0.0:
         sx_mm = sx_mm * (1.0 + 2.0 * ratio)
         sy_mm = sy_mm * (1.0 + 2.0 * ratio)
@@ -425,7 +432,6 @@ def _pad_shape_and_placement(
     # Pad board center: fp transform of pad.at_x, pad.at_y, then drill offset rotated by pad.at_angle
     px_mm, py_mm = _fp_local_to_board_mm(fp, float(pad.at_x or 0.0), float(pad.at_y or 0.0))
     # KiCad pad.at_angle is absolute CCW in +Y up
-    pad_angle = float(pad.at_angle or 0.0)
     if ox_mm != 0.0 or oy_mm != 0.0:
         rad = math.radians(pad_angle)
         c, s = math.cos(rad), math.sin(rad)
@@ -1396,13 +1402,15 @@ class KiCadFabView(FabView):
             return
         px_mm, py_mm = _fp_local_to_board_mm(fp, float(pad.at_x or 0.0), float(pad.at_y or 0.0))
         pad_cx_nm, pad_cy_nm = _pt_up(px_mm, py_mm)
-        rad = math.radians(float(pad.at_angle or 0.0))
+        pad_angle = float(pad.at_angle or 0.0)
+        rad = math.radians(pad_angle)
         c_rot, s_rot = math.cos(rad), math.sin(rad)
+        lsx, lsy = fp.transform.conjugate_pad_scale(pad_angle - float(fp.at_angle or 0.0))
 
         def pad_local_to_board_nm(lx_mm: float, ly_mm: float) -> tuple[int, int]:
             # Pad local (+X right, +Y down) -> +Y up is (lx, -ly), then rotate CCW by pad.at_angle
-            ux = lx_mm * 1_000_000.0
-            uy = -ly_mm * 1_000_000.0
+            ux = lx_mm * lsx * 1_000_000.0
+            uy = -ly_mm * lsy * 1_000_000.0
             bx = pad_cx_nm + ux * c_rot - uy * s_rot
             by = pad_cy_nm + ux * s_rot + uy * c_rot
             return (int(round(bx)), int(round(by)))
@@ -1612,6 +1620,10 @@ class KiCadFabView(FabView):
                 if font is not None and hasattr(font, "effective_thickness")
                 else max(0.15, min(size_x, size_y) / 8.0)
             )
+            if fp is not None and not fp.transform.is_unit_scale:
+                size_x *= abs(fp.transform.scale_x)
+                size_y *= abs(fp.transform.scale_y)
+                eff_thick *= fp.transform.linear_scale
             stroke_w_nm = max(1, _nm(eff_thick))
 
             at_x = float(getattr(item, "at_x", 0.0) or 0.0)
@@ -1761,22 +1773,96 @@ class KiCadFabView(FabView):
         fp: Footprint | None,
         comp_id: str | None,
     ) -> None:
-        def xform(x: float, y: float) -> tuple[int, int]:
+        def board_mm(x: float, y: float) -> tuple[float, float]:
             if fp is not None:
-                bx, by = _fp_local_to_board_mm(fp, x, y)
-                return _pt_up(bx, by)
-            return _pt_up(x, y)
+                return _fp_local_to_board_mm(fp, x, y)
+            return (x, y)
+
+        def xform(x: float, y: float) -> tuple[int, int]:
+            bx, by = board_mm(x, y)
+            return _pt_up(bx, by)
+
+        from kicad_monkey.kicad_line_ending import (
+            arc_tangents_and_shortened,
+            bezier_tangents_and_shortened,
+            has_active_endings,
+            segment_tangents,
+            shorten_segment_mm,
+        )
+
+        width_scale = fp.transform.linear_scale if fp is not None else 1.0
+        non_uniform = fp is not None and not fp.transform.is_uniform_scale
+
+        def scaled_width_nm(item: Any) -> int:
+            raw = _stroke_width_nm(item)
+            return max(0, int(round(raw * width_scale)))
 
         id_affine = GeomAffine2D.identity()
         comp_val = comp_id if comp_id else UNSET
+
+        def emit_ending_fab(
+            point_mm: tuple[float, float],
+            tangent_rad: float,
+            ending: Any,
+            lw_mm: float,
+            fab_keys: Sequence[str],
+            src_uid: Any,
+        ) -> None:
+            if ending is None or not ending.is_active:
+                return
+            poly_mm = ending.polygon_mm(point_mm, tangent_rad, lw_mm)
+            if len(poly_mm) < 2:
+                return
+            pts_nm = [_pt_up(px, py) for px, py in poly_mm]
+            if ending.is_filled and len(pts_nm) >= 3:
+                ring = _ring_from_points_nm_oriented(pts_nm[:-1] if pts_nm[0] == pts_nm[-1] else pts_nm, ccw=True)
+                if ring is not None:
+                    region = GeomPlanarRegion(outer=ring, holes=[])
+                    for fk in fab_keys:
+                        self._areas[fk].append(
+                            FabArea(
+                                kind="region",
+                                component=comp_val,
+                                source=src_uid,
+                                shape=region,
+                                placement=id_affine,
+                            )
+                        )
+            plot_w_nm = _nm(ending.plot_stroke_width_mm(lw_mm))
+            if plot_w_nm > 0:
+                for idx in range(len(pts_nm) - 1):
+                    edge = _swept_line(pts_nm[idx], pts_nm[idx + 1], plot_w_nm)
+                    for fk in fab_keys:
+                        self._append_stroke_or_dot(
+                            fk, edge, kind="route", component=comp_val, source=src_uid
+                        )
+
         for item in lines:
             fab_keys = self._graphic_item_fab_keys(item)
             if not fab_keys:
                 continue
-            p0 = xform(float(item.start_x), float(item.start_y))
-            p1 = xform(float(item.end_x), float(item.end_y))
-            shape = _swept_line(p0, p1, _stroke_width_nm(item))
+            w_nm = scaled_width_nm(item)
             src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            s_sh = getattr(item, "start_shape", None)
+            e_sh = getattr(item, "end_shape", None)
+            b0 = board_mm(float(item.start_x), float(item.start_y))
+            b1 = board_mm(float(item.end_x), float(item.end_y))
+            if has_active_endings(s_sh, e_sh):
+                lw_mm = w_nm / 1_000_000.0
+                short = shorten_segment_mm(b0, b1, s_sh, e_sh, lw_mm)
+                if short is not None:
+                    shape = _swept_line(_pt_up(*short[0]), _pt_up(*short[1]), w_nm)
+                    for fab_key in fab_keys:
+                        self._append_stroke_or_dot(
+                            fab_key, shape, kind="route", component=comp_val, source=src_uid
+                        )
+                st, et = segment_tangents(b0, b1)
+                emit_ending_fab(b0, st, s_sh, lw_mm, fab_keys, src_uid)
+                emit_ending_fab(b1, et, e_sh, lw_mm, fab_keys, src_uid)
+                continue
+            p0 = _pt_up(*b0)
+            p1 = _pt_up(*b1)
+            shape = _swept_line(p0, p1, w_nm)
             for fab_key in fab_keys:
                 self._append_stroke_or_dot(
                     fab_key, shape, kind="route", component=comp_val, source=src_uid
@@ -1785,11 +1871,62 @@ class KiCadFabView(FabView):
             fab_keys = self._graphic_item_fab_keys(item)
             if not fab_keys:
                 continue
+            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            w_nm = scaled_width_nm(item)
+            s_sh = getattr(item, "start_shape", None)
+            e_sh = getattr(item, "end_shape", None)
+            if has_active_endings(s_sh, e_sh) and not non_uniform:
+                b0 = board_mm(float(item.start_x), float(item.start_y))
+                bm = board_mm(float(item.mid_x), float(item.mid_y))
+                b1 = board_mm(float(item.end_x), float(item.end_y))
+                lw_mm = w_nm / 1_000_000.0
+                short, st, et = arc_tangents_and_shortened(b0, bm, b1, s_sh, e_sh, lw_mm)
+                if short is not None:
+                    shape = _swept_arc(_pt_up(*short[0]), _pt_up(*short[1]), _pt_up(*short[2]), w_nm)
+                    for fab_key in fab_keys:
+                        self._append_stroke_or_dot(
+                            fab_key, shape, kind="route", component=comp_val, source=src_uid
+                        )
+                emit_ending_fab(b0, st, s_sh, lw_mm, fab_keys, src_uid)
+                emit_ending_fab(b1, et, e_sh, lw_mm, fab_keys, src_uid)
+                continue
+            if non_uniform:
+                ax, ay = float(item.start_x), float(item.start_y)
+                bx, by = float(item.mid_x), float(item.mid_y)
+                cx, cy = float(item.end_x), float(item.end_y)
+                d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+                if abs(d) > 1e-9:
+                    a2 = ax * ax + ay * ay
+                    b2 = bx * bx + by * by
+                    c2 = cx * cx + cy * cy
+                    ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+                    uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+                    rad = math.hypot(ax - ux, ay - uy)
+                    a0 = math.atan2(ay - uy, ax - ux)
+                    am = math.atan2(by - uy, bx - ux)
+                    a1 = math.atan2(cy - uy, cx - ux)
+                    ccw_m = (am - a0) % (2.0 * math.pi)
+                    ccw_1 = (a1 - a0) % (2.0 * math.pi)
+                    sweep = ccw_1 if ccw_m <= ccw_1 else ccw_1 - 2.0 * math.pi
+                    segs = max(12, min(48, int(math.ceil(abs(sweep) / (2.0 * math.pi) * 48.0))))
+                    pts_arc = [
+                        xform(
+                            ux + rad * math.cos(a0 + sweep * i / segs),
+                            uy + rad * math.sin(a0 + sweep * i / segs),
+                        )
+                        for i in range(segs + 1)
+                    ]
+                    edges = [_swept_line(pts_arc[i], pts_arc[i + 1], w_nm) for i in range(segs)]
+                    for fab_key in fab_keys:
+                        for edge in edges:
+                            self._append_stroke_or_dot(
+                                fab_key, edge, kind="route", component=comp_val, source=src_uid
+                            )
+                    continue
             p0 = xform(float(item.start_x), float(item.start_y))
             pm = xform(float(item.mid_x), float(item.mid_y))
             p1 = xform(float(item.end_x), float(item.end_y))
-            shape = _swept_arc(p0, pm, p1, _stroke_width_nm(item))
-            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            shape = _swept_arc(p0, pm, p1, w_nm)
             for fab_key in fab_keys:
                 self._append_stroke_or_dot(
                     fab_key, shape, kind="route", component=comp_val, source=src_uid
@@ -1798,12 +1935,50 @@ class KiCadFabView(FabView):
             fab_keys = self._graphic_item_fab_keys(item)
             if not fab_keys:
                 continue
+            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            if non_uniform:
+                cx_l, cy_l = float(item.center_x), float(item.center_y)
+                r_l = math.hypot(float(item.end_x) - cx_l, float(item.end_y) - cy_l)
+                if r_l <= 1e-9:
+                    continue
+                segs = 48
+                pts_ell = [
+                    xform(
+                        cx_l + r_l * math.cos(2.0 * math.pi * i / segs),
+                        cy_l + r_l * math.sin(2.0 * math.pi * i / segs),
+                    )
+                    for i in range(segs)
+                ]
+                if _is_item_filled(item):
+                    ring = _ring_from_points_nm_oriented(pts_ell, ccw=True)
+                    if ring is not None:
+                        region = GeomPlanarRegion(outer=ring, holes=[])
+                        for fab_key in fab_keys:
+                            self._areas[fab_key].append(
+                                FabArea(
+                                    kind="region",
+                                    component=comp_val,
+                                    source=src_uid,
+                                    shape=region,
+                                    placement=id_affine,
+                                )
+                            )
+                else:
+                    w_nm = scaled_width_nm(item)
+                    edges = [
+                        _swept_line(pts_ell[i], pts_ell[(i + 1) % segs], w_nm) for i in range(segs)
+                    ]
+                    for fab_key in fab_keys:
+                        for edge in edges:
+                            self._append_stroke_or_dot(
+                                fab_key, edge, kind="route", component=comp_val, source=src_uid
+                            )
+                continue
             c = xform(float(item.center_x), float(item.center_y))
             e = xform(float(item.end_x), float(item.end_y))
             r_nm = int(round(math.hypot(e[0] - c[0], e[1] - c[1])))
             if r_nm <= 0:
                 continue
-            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
             if _is_item_filled(item):
                 disk = GeomDisk2D(center=Coordinate2D(0, 0), radius=r_nm)
                 place = GeomAffine2D(a=1.0, b=0.0, c=0.0, d=1.0, tx=c[0], ty=c[1])
@@ -1826,7 +2001,7 @@ class KiCadFabView(FabView):
                 ]
                 c_shape = GeomSweptPath2D(
                     path=GeomPath2D(points=[p_right, p_right], segs=c_segs),
-                    width=_stroke_width_nm(item),
+                    width=scaled_width_nm(item),
                     cap="round",
                     join="round",
                 )
@@ -1867,7 +2042,7 @@ class KiCadFabView(FabView):
                             )
                         )
             else:
-                w_nm = _stroke_width_nm(item)
+                w_nm = scaled_width_nm(item)
                 edges = [_swept_line(corners[idx], corners[(idx + 1) % 4], w_nm) for idx in range(4)]
                 for fab_key in fab_keys:
                     for edge in edges:
@@ -1898,7 +2073,7 @@ class KiCadFabView(FabView):
                             )
                         )
             else:
-                w_nm = _stroke_width_nm(item)
+                w_nm = scaled_width_nm(item)
                 edges = [_swept_line(pts[idx], pts[(idx + 1) % len(pts)], w_nm) for idx in range(len(pts))]
                 for fab_key in fab_keys:
                     for edge in edges:
@@ -1912,12 +2087,33 @@ class KiCadFabView(FabView):
             raw_pts = getattr(item, "points", ()) or ()
             if len(raw_pts) < 4:
                 continue
-            cpts = [xform(float(p[0]), float(p[1])) for p in raw_pts[:4]]
+            w_nm = scaled_width_nm(item)
+            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            bpts = [board_mm(float(p[0]), float(p[1])) for p in raw_pts[:4]]
+            s_sh = getattr(item, "start_shape", None)
+            e_sh = getattr(item, "end_shape", None)
+            if has_active_endings(s_sh, e_sh):
+                lw_mm = w_nm / 1_000_000.0
+                short, st, et = bezier_tangents_and_shortened(bpts, s_sh, e_sh, lw_mm)
+                if short is not None:
+                    cpts = [_pt_up(*p) for p in short]
+                    sampled = _flatten_cubic_bezier_nm(cpts[0], cpts[1], cpts[2], cpts[3])
+                    for fab_key in fab_keys:
+                        for idx in range(len(sampled) - 1):
+                            self._append_stroke_or_dot(
+                                fab_key,
+                                _swept_line(sampled[idx], sampled[idx + 1], w_nm),
+                                kind="route",
+                                component=comp_val,
+                                source=src_uid,
+                            )
+                emit_ending_fab(bpts[0], st, s_sh, lw_mm, fab_keys, src_uid)
+                emit_ending_fab(bpts[3], et, e_sh, lw_mm, fab_keys, src_uid)
+                continue
+            cpts = [_pt_up(*p) for p in bpts]
             sampled = _flatten_cubic_bezier_nm(cpts[0], cpts[1], cpts[2], cpts[3])
             if len(sampled) < 2:
                 continue
-            w_nm = _stroke_width_nm(item)
-            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
             for fab_key in fab_keys:
                 for idx in range(len(sampled) - 1):
                     self._append_stroke_or_dot(
@@ -2228,11 +2424,23 @@ class KiCadFabView(FabView):
                 dw_mm = float(getattr(pad, "drill_width", None) or d_mm)
                 dh_mm = float(getattr(pad, "drill_height", None) or d_mm)
                 is_oval = bool(getattr(pad, "drill_oval", False)) or abs(dw_mm - dh_mm) > 1e-4
+                pad_angle = float(pad.at_angle or 0.0)
+                if not fp.transform.is_unit_scale:
+                    if is_oval:
+                        lsx, lsy = fp.transform.conjugate_pad_scale(
+                            pad_angle - float(fp.at_angle or 0.0)
+                        )
+                        dw_mm *= lsx
+                        dh_mm *= lsy
+                    else:
+                        lin = fp.transform.linear_scale
+                        d_mm *= lin
+                        dw_mm *= lin
+                        dh_mm *= lin
                 px_mm, py_mm = _fp_local_to_board_mm(
                     fp, float(pad.at_x or 0.0), float(pad.at_y or 0.0)
                 )
                 tx_nm, ty_nm = _pt_up(px_mm, py_mm)
-                pad_angle = float(pad.at_angle or 0.0)
                 zero = Coordinate2D(0, 0)
                 slot_rout: tuple[Coordinate2D, Coordinate2D] | UnsetType = UNSET
                 if is_oval:

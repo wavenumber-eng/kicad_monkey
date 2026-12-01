@@ -116,15 +116,66 @@ def fp_line_to_op(line: "FpLine") -> KiCadPlotterOp:
     )
 
 
-def fp_line_to_ops(line: "FpLine") -> list[KiCadPlotterOp]:
-    """Convert an :class:`FpLine` to one or more ``ThickSegment`` ops.
+def fp_line_to_ops(
+    line: "FpLine",
+    *,
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> list[KiCadPlotterOp]:
+    """Convert an :class:`FpLine` to one or more ``ThickSegment`` / ``PlotPoly`` ops.
 
-    Mirrors :func:`gr_line_to_ops` for footprint-local fp_line records:
-    SOLID/DEFAULT → single op; DASH/DOT/DASH_DOT/DASH_DOT_DOT → per-dash
-    sub-segments.
+    When *scale* is non-unit and v11 line endings are active, endpoints are scaled
+    before shortening and cap generation so arrowhead dimensions match KiCad 10.99+.
     """
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        segment_tangents,
+        shorten_segment_mm,
+    )
+
+    sx_f, sy_f = float(scale[0]), float(scale[1])
+    lin_scale = 0.5 * (abs(sx_f) + abs(sy_f))
     style = line.stroke.type if line.stroke else None
-    width_nm = stroke_width_nm(line.stroke)
+    width_nm = max(0, int(round(stroke_width_nm(line.stroke) * lin_scale)))
+    start_shape = getattr(line, "start_shape", None)
+    end_shape = getattr(line, "end_shape", None)
+    if has_active_endings(start_shape, end_shape):
+        orig_s = (float(line.start_x) * sx_f, float(line.start_y) * sy_f)
+        orig_e = (float(line.end_x) * sx_f, float(line.end_y) * sy_f)
+        lw_mm = width_nm / 1_000_000.0
+        ops: list[KiCadPlotterOp] = []
+        short = shorten_segment_mm(orig_s, orig_e, start_shape, end_shape, lw_mm)
+        if short is not None:
+            s_pt, e_pt = short
+            if not is_decomposable_style(style):
+                ops.append(
+                    KiCadPlotterOp.thick_segment(
+                        start_x=mm_to_nm(s_pt[0]),
+                        start_y=mm_to_nm(s_pt[1]),
+                        end_x=mm_to_nm(e_pt[0]),
+                        end_y=mm_to_nm(e_pt[1]),
+                        width_nm=width_nm,
+                    )
+                )
+            else:
+                pieces = decompose_segment(
+                    mm_to_nm(s_pt[0]), mm_to_nm(s_pt[1]),
+                    mm_to_nm(e_pt[0]), mm_to_nm(e_pt[1]),
+                    width_nm,
+                    cast(StrokeType, style),
+                )
+                if pieces:
+                    ops.extend(
+                        KiCadPlotterOp.thick_segment(
+                            start_x=sx, start_y=sy, end_x=ex, end_y=ey, width_nm=width_nm,
+                        )
+                        for sx, sy, ex, ey in pieces
+                    )
+        st, et = segment_tangents(orig_s, orig_e)
+        ops.extend(line_ending_plot_poly_ops(orig_s, st, start_shape, lw_mm))
+        ops.extend(line_ending_plot_poly_ops(orig_e, et, end_shape, lw_mm))
+        return ops
+
     if not is_decomposable_style(style):
         return [fp_line_to_op(line)]
     decomposable_style = cast(StrokeType, style)
@@ -158,14 +209,111 @@ def fp_arc_to_op(arc: "FpArc") -> KiCadPlotterOp:
     )
 
 
-def fp_arc_to_ops(arc: "FpArc") -> list[KiCadPlotterOp]:
-    """Convert an :class:`FpArc` to one or more ops.
+def fp_arc_to_ops(
+    arc: "FpArc",
+    *,
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> list[KiCadPlotterOp]:
+    """Convert an :class:`FpArc` to one or more ops (including v11 line endings)."""
+    from .kicad_line_ending import (
+        arc_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        polyline_tangents,
+        shorten_polyline_mm,
+    )
 
-    SOLID/DEFAULT → single ``ArcThreePoint`` op; non-solid styles → chord
-    sub-segments via :func:`decompose_arc`.
-    """
+    sx_f, sy_f = float(scale[0]), float(scale[1])
+    lin_scale = 0.5 * (abs(sx_f) + abs(sy_f))
+    uniform = abs(sx_f - sy_f) <= 1e-9
     style = arc.stroke.type if arc.stroke else None
-    width_nm = stroke_width_nm(arc.stroke)
+    width_nm = max(0, int(round(stroke_width_nm(arc.stroke) * lin_scale)))
+    start_shape = getattr(arc, "start_shape", None)
+    end_shape = getattr(arc, "end_shape", None)
+    if has_active_endings(start_shape, end_shape):
+        lw_mm = width_nm / 1_000_000.0
+        ops: list[KiCadPlotterOp] = []
+        if not uniform:
+            # Elliptical arc in scaled local space: tessellate first, then shorten + cap.
+            ax, ay = float(arc.start_x), float(arc.start_y)
+            bx, by = float(arc.mid_x), float(arc.mid_y)
+            cx, cy = float(arc.end_x), float(arc.end_y)
+            d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+            if abs(d) > 1e-9:
+                a2 = ax * ax + ay * ay
+                b2 = bx * bx + by * by
+                c2 = cx * cx + cy * cy
+                ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+                uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+                rad = math.hypot(ax - ux, ay - uy)
+                a0 = math.atan2(ay - uy, ax - ux)
+                am = math.atan2(by - uy, bx - ux)
+                a1 = math.atan2(cy - uy, cx - ux)
+                ccw_m = (am - a0) % (2.0 * math.pi)
+                ccw_1 = (a1 - a0) % (2.0 * math.pi)
+                sweep = ccw_1 if ccw_m <= ccw_1 else ccw_1 - 2.0 * math.pi
+                segs = max(16, min(64, int(math.ceil(abs(sweep) / (2.0 * math.pi) * 64.0))))
+                pts = [
+                    (
+                        (ux + rad * math.cos(a0 + sweep * i / segs)) * sx_f,
+                        (uy + rad * math.sin(a0 + sweep * i / segs)) * sy_f,
+                    )
+                    for i in range(segs + 1)
+                ]
+                short_pts = shorten_polyline_mm(pts, start_shape, end_shape, lw_mm)
+                if short_pts is not None and len(short_pts) >= 2:
+                    ops.append(
+                        KiCadPlotterOp.plot_poly(
+                            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short_pts],
+                            fill=KiCadFillType.NO_FILL,
+                            width_nm=width_nm,
+                        )
+                    )
+                tangents = polyline_tangents(pts)
+                if tangents is not None:
+                    ops.extend(line_ending_plot_poly_ops(pts[0], tangents[0], start_shape, lw_mm))
+                    ops.extend(line_ending_plot_poly_ops(pts[-1], tangents[1], end_shape, lw_mm))
+                return ops
+        orig_s = (float(arc.start_x) * sx_f, float(arc.start_y) * sy_f)
+        orig_m = (float(arc.mid_x) * sx_f, float(arc.mid_y) * sy_f)
+        orig_e = (float(arc.end_x) * sx_f, float(arc.end_y) * sy_f)
+        short, st, et = arc_tangents_and_shortened(
+            orig_s, orig_m, orig_e, start_shape, end_shape, lw_mm
+        )
+        if short is not None:
+            s_pt, m_pt, e_pt = short
+            if not is_decomposable_style(style):
+                ops.append(
+                    KiCadPlotterOp.arc_three_point(
+                        start_x=mm_to_nm(s_pt[0]),
+                        start_y=mm_to_nm(s_pt[1]),
+                        mid_x=mm_to_nm(m_pt[0]),
+                        mid_y=mm_to_nm(m_pt[1]),
+                        end_x=mm_to_nm(e_pt[0]),
+                        end_y=mm_to_nm(e_pt[1]),
+                        fill=KiCadFillType.NO_FILL,
+                        width_nm=width_nm,
+                    )
+                )
+            else:
+                pieces = decompose_arc(
+                    mm_to_nm(s_pt[0]), mm_to_nm(s_pt[1]),
+                    mm_to_nm(m_pt[0]), mm_to_nm(m_pt[1]),
+                    mm_to_nm(e_pt[0]), mm_to_nm(e_pt[1]),
+                    width_nm,
+                    cast(StrokeType, style),
+                )
+                if pieces:
+                    ops.extend(
+                        KiCadPlotterOp.thick_segment(
+                            start_x=sx, start_y=sy, end_x=ex, end_y=ey, width_nm=width_nm,
+                        )
+                        for sx, sy, ex, ey in pieces
+                    )
+        ops.extend(line_ending_plot_poly_ops(orig_s, st, start_shape, lw_mm))
+        ops.extend(line_ending_plot_poly_ops(orig_e, et, end_shape, lw_mm))
+        return ops
+
     if not is_decomposable_style(style):
         return [fp_arc_to_op(arc)]
     decomposable_style = cast(StrokeType, style)
@@ -223,6 +371,64 @@ def fp_poly_to_op(poly: "FpPoly") -> KiCadPlotterOp:
         fill=fp_fill_to_kicad_fill(poly.fill),
         width_nm=stroke_width_nm(poly.stroke),
     )
+
+
+def fp_poly_to_ops(poly: "FpPoly") -> list[KiCadPlotterOp]:
+    """Convert an :class:`FpPoly` to ``PlotPoly`` op(s).
+
+    KiCad PCB polygons (``fp_poly``) are always closed contours, so v11 line
+    endings are preserved on the AST for round-trip but not plotted on PCB polygons.
+    """
+    return [fp_poly_to_op(poly)]
+
+
+def fp_curve_to_ops(
+    curve: Any,
+    *,
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> list[KiCadPlotterOp]:
+    """Convert an :class:`FpCurve` to ``BezierCurve`` + v11 line-ending ``PlotPoly`` ops."""
+    from .kicad_line_ending import (
+        bezier_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
+
+    pts = getattr(curve, "points", ()) or ()
+    if len(pts) < 4:
+        return []
+    sx_f, sy_f = float(scale[0]), float(scale[1])
+    lin_scale = 0.5 * (abs(sx_f) + abs(sy_f))
+    width_nm = max(0, int(round(stroke_width_nm(curve.stroke) * lin_scale)))
+    scaled_pts = [(float(p[0]) * sx_f, float(p[1]) * sy_f) for p in pts[:4]]
+    start_shape = getattr(curve, "start_shape", None)
+    end_shape = getattr(curve, "end_shape", None)
+    if not has_active_endings(start_shape, end_shape):
+        return [
+            KiCadPlotterOp.bezier_curve(
+                start_x=mm_to_nm(scaled_pts[0][0]), start_y=mm_to_nm(scaled_pts[0][1]),
+                ctrl1_x=mm_to_nm(scaled_pts[1][0]), ctrl1_y=mm_to_nm(scaled_pts[1][1]),
+                ctrl2_x=mm_to_nm(scaled_pts[2][0]), ctrl2_y=mm_to_nm(scaled_pts[2][1]),
+                end_x=mm_to_nm(scaled_pts[3][0]), end_y=mm_to_nm(scaled_pts[3][1]),
+                width_nm=width_nm,
+            )
+        ]
+    lw_mm = width_nm / 1_000_000.0
+    short, st, et = bezier_tangents_and_shortened(scaled_pts, start_shape, end_shape, lw_mm)
+    ops: list[KiCadPlotterOp] = []
+    if short is not None:
+        ops.append(
+            KiCadPlotterOp.bezier_curve(
+                start_x=mm_to_nm(short[0][0]), start_y=mm_to_nm(short[0][1]),
+                ctrl1_x=mm_to_nm(short[1][0]), ctrl1_y=mm_to_nm(short[1][1]),
+                ctrl2_x=mm_to_nm(short[2][0]), ctrl2_y=mm_to_nm(short[2][1]),
+                end_x=mm_to_nm(short[3][0]), end_y=mm_to_nm(short[3][1]),
+                width_nm=width_nm,
+            )
+        )
+    ops.extend(line_ending_plot_poly_ops(scaled_pts[0], st, start_shape, lw_mm))
+    ops.extend(line_ending_plot_poly_ops(scaled_pts[3], et, end_shape, lw_mm))
+    return ops
 
 
 def _resolved_fp_text_value(
@@ -855,7 +1061,11 @@ def footprint_to_record(footprint: "KiCadFootprint", *, primary_errors=None) -> 
     for rect in footprint.fp_rects:
         ops.append(_op_with_layer(fp_rect_to_op(rect), rect.layer))
     for poly in footprint.fp_polys:
-        ops.append(_op_with_layer(fp_poly_to_op(poly), poly.layer))
+        for op in fp_poly_to_ops(poly):
+            ops.append(_op_with_layer(op, poly.layer))
+    for curve in getattr(footprint, "fp_curves", ()) or ():
+        for op in fp_curve_to_ops(curve):
+            ops.append(_op_with_layer(op, curve.layer))
     for pad in footprint.pads:
         ops.extend(
             _op_with_pad_mask_hints(

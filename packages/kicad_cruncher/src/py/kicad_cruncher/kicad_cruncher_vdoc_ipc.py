@@ -318,6 +318,108 @@ def _apply_layer_specs_to_sexp(
     return set(entries)
 
 
+def _board_graphic_to_footprint_sexp(graphic: VdocGraphic, transform: Any) -> list:
+    """Convert a board-space vdoc graphic into a footprint-owned ``fp_*`` S-expr."""
+    import math
+
+    non_uniform = not transform.is_uniform_scale
+    lin_scale = transform.linear_scale
+
+    def _unscale_stroke(node: list) -> None:
+        if transform.is_unit_scale or lin_scale <= 0.0:
+            return
+        for leaf in node[1:]:
+            if isinstance(leaf, list) and leaf and leaf[0] == "stroke":
+                for sub in leaf[1:]:
+                    if isinstance(sub, list) and len(sub) >= 2 and sub[0] == "width":
+                        sub[1] = round(float(sub[1]) / lin_scale, 6)
+
+    if non_uniform and isinstance(graphic, GrCircle):
+        cx, cy = float(graphic.center_x), float(graphic.center_y)
+        r = math.hypot(float(graphic.end_x) - cx, float(graphic.end_y) - cy)
+        pts = [
+            transform.unmap_point(
+                cx + r * math.cos(2.0 * math.pi * i / 36.0),
+                cy + r * math.sin(2.0 * math.pi * i / 36.0),
+            )
+            for i in range(36)
+        ]
+        poly = GrPoly(
+            points=pts,
+            layer=graphic.layer,
+            stroke=graphic.stroke,
+            fill=graphic.fill,
+            uuid=graphic.uuid,
+        ).to_sexp()
+        poly[0] = "fp_poly"
+        for leaf in poly[1:]:
+            if isinstance(leaf, list) and leaf and leaf[0] == "pts":
+                for pt in leaf[1:]:
+                    pt[1:] = [round(axis, 6) for axis in pt[1:]]
+        _unscale_stroke(poly)
+        return poly
+
+    if non_uniform and isinstance(graphic, GrArc):
+        # Sample the circular board-space arc and unmap into footprint-local polyline.
+        ax, ay = float(graphic.start_x), float(graphic.start_y)
+        bx, by = float(graphic.mid_x), float(graphic.mid_y)
+        cx, cy = float(graphic.end_x), float(graphic.end_y)
+        d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+        pts_board: list[tuple[float, float]] = [(ax, ay), (bx, by), (cx, cy)]
+        if abs(d) > 1e-9:
+            a2 = ax * ax + ay * ay
+            b2 = bx * bx + by * by
+            c2 = cx * cx + cy * cy
+            ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+            uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+            rad = math.hypot(ax - ux, ay - uy)
+            a0 = math.atan2(ay - uy, ax - ux)
+            am = math.atan2(by - uy, bx - ux)
+            a1 = math.atan2(cy - uy, cx - ux)
+            ccw_m = (am - a0) % (2.0 * math.pi)
+            ccw_1 = (a1 - a0) % (2.0 * math.pi)
+            sweep = ccw_1 if ccw_m <= ccw_1 else ccw_1 - 2.0 * math.pi
+            segs = max(8, min(36, int(math.ceil(abs(sweep) / (2.0 * math.pi) * 36.0))))
+            pts_board = [
+                (
+                    ux + rad * math.cos(a0 + sweep * i / segs),
+                    uy + rad * math.sin(a0 + sweep * i / segs),
+                )
+                for i in range(segs + 1)
+            ]
+        pts_local = [transform.unmap_point(px, py) for px, py in pts_board]
+        poly = GrPoly(
+            points=pts_local,
+            layer=graphic.layer,
+            stroke=graphic.stroke,
+            fill="none",
+            uuid=graphic.uuid,
+        ).to_sexp()
+        poly[0] = "fp_poly"
+        for leaf in poly[1:]:
+            if isinstance(leaf, list) and leaf and leaf[0] == "pts":
+                for pt in leaf[1:]:
+                    pt[1:] = [round(axis, 6) for axis in pt[1:]]
+        _unscale_stroke(poly)
+        return poly
+
+    native = graphic.to_sexp()
+    native[0] = "fp_" + native[0].split("_", 1)[1]
+    for leaf in native[1:]:
+        if not isinstance(leaf, list):
+            continue
+        if leaf[0] in {"start", "mid", "end", "center"}:
+            points = (leaf,)
+        elif leaf[0] == "pts":
+            points = leaf[1:]
+        else:
+            continue
+        for pt in points:
+            pt[1:] = [round(axis, 6) for axis in transform.unmap_point(*pt[1:])]
+    _unscale_stroke(native)
+    return native
+
+
 def render_footprint_vdoc(source: str, plan: LiveVdocPlan) -> str:
     """Materialize the selected Fab graphics as native graphics owned by placed footprints."""
     if _digest(source) != plan.snapshot_sha256:
@@ -355,18 +457,7 @@ def render_footprint_vdoc(source: str, plan: LiveVdocPlan) -> str:
                     raise ValueError(f"Missing footprint owner in {group.name}")
                 destination = nodes[owner]
                 transform = footprints[owner].transform
-                native[0] = "fp_" + native[0].split("_", 1)[1]
-                for leaf in native[1:]:
-                    if not isinstance(leaf, list):
-                        continue
-                    if leaf[0] in {"start", "mid", "end", "center"}:
-                        points = (leaf,)
-                    elif leaf[0] == "pts":
-                        points = leaf[1:]
-                    else:
-                        continue
-                    for pt in points:
-                        pt[1:] = [round(axis, 6) for axis in transform.unmap_point(*pt[1:])]
+                native = _board_graphic_to_footprint_sexp(graphic, transform)
             destination.append(native)
             members.setdefault(owner, []).append(uid)
         for owner, ids in members.items():

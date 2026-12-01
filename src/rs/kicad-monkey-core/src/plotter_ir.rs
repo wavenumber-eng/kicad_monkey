@@ -72,6 +72,7 @@ struct FootprintGeometrySpans {
     circles: Vec<FormSpan>,
     rects: Vec<FormSpan>,
     polys: Vec<FormSpan>,
+    curves: Vec<FormSpan>,
     pads: Vec<FormSpan>,
 }
 
@@ -133,6 +134,7 @@ fn footprint_plot_document_internal(
         "fp_circle",
         "fp_rect",
         "fp_poly",
+        "fp_curve",
         "pad",
     ]
     .into_iter()
@@ -162,7 +164,7 @@ fn footprint_plot_document_internal(
     for span in spans {
         if !matches!(
             span.head.as_deref(),
-            Some("fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "pad")
+            Some("fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_curve" | "pad")
         ) {
             metadata_forms = metadata_forms.saturating_add(1);
             if metadata_forms > limits.max_metadata_forms {
@@ -202,6 +204,7 @@ fn footprint_plot_document_internal(
             Some("fp_circle") => geometry.circles.push(span),
             Some("fp_rect") => geometry.rects.push(span),
             Some("fp_poly") => geometry.polys.push(span),
+            Some("fp_curve") => geometry.curves.push(span),
             Some("pad") => geometry.pads.push(span),
             _ => {}
         }
@@ -244,12 +247,12 @@ fn build_geometry_operations(
     let mut point_count = 0usize;
     for span in geometry.lines {
         let remaining = remaining_operations(&operations, limits)?;
-        let additions = parse_line(source, &span, remaining)?;
+        let additions = parse_line(source, &span, remaining, [1.0, 1.0])?;
         append_bounded_operations(&mut operations, additions, limits, &mut point_count)?;
     }
     for span in geometry.arcs {
         let remaining = remaining_operations(&operations, limits)?;
-        let additions = parse_arc(source, &span, remaining)?;
+        let additions = parse_arc(source, &span, remaining, [1.0, 1.0])?;
         append_bounded_operations(&mut operations, additions, limits, &mut point_count)?;
     }
     for span in geometry.circles {
@@ -272,7 +275,15 @@ fn build_geometry_operations(
         let remaining_points = limits.max_points.saturating_sub(point_count);
         append_bounded_operations(
             &mut operations,
-            vec![parse_poly(source, &span, remaining_points)?],
+            parse_poly(source, &span, remaining_points)?,
+            limits,
+            &mut point_count,
+        )?;
+    }
+    for span in geometry.curves {
+        append_bounded_operations(
+            &mut operations,
+            parse_curve(source, &span, [1.0, 1.0])?,
             limits,
             &mut point_count,
         )?;
@@ -297,10 +308,15 @@ fn build_geometry_operations(
 /// Footprint graphic conversion shared by standalone and board-embedded
 /// producers. The source range is already bounded and owned by a typed PCB
 /// view; reparsing just the selected form avoids rebuilding a second tree.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "bounded footprint graphic lowering forwards scale and parse limits from board IR"
+)]
 pub(crate) fn footprint_graphic_operations_from_range(
     source: &str,
     range: Range<usize>,
     head: &str,
+    scale: [f64; 2],
     max_operations: usize,
     max_points: usize,
     max_depth: usize,
@@ -309,11 +325,12 @@ pub(crate) fn footprint_graphic_operations_from_range(
     validate_selected_form(source, range.clone(), max_depth, max_nodes)?;
     let span = selected_form_span(range, head);
     match head {
-        "fp_line" => parse_line(source, &span, max_operations),
-        "fp_arc" => parse_arc(source, &span, max_operations),
+        "fp_line" => parse_line(source, &span, max_operations, scale),
+        "fp_arc" => parse_arc(source, &span, max_operations, scale),
         "fp_circle" => Ok(vec![parse_circle(source, &span)?]),
         "fp_rect" => Ok(vec![parse_rect(source, &span)?]),
-        "fp_poly" => Ok(vec![parse_poly(source, &span, max_points)?]),
+        "fp_poly" => parse_poly(source, &span, max_points),
+        "fp_curve" => parse_curve(source, &span, scale),
         _ => Err(model_error(
             "Unsupported footprint graphic",
             Position::START,
@@ -387,69 +404,172 @@ fn selected_form_span(range: Range<usize>, head: &str) -> FormSpan {
     }
 }
 
-fn parse_line(
-    source: &str,
-    span: &FormSpan,
-    max_operations: usize,
-) -> Result<Vec<PlotterOperation>, Error> {
-    let form = parse_span(source, span)?;
-    let start =
-        child(&form, "start").ok_or_else(|| model_error("fp_line requires start", span.start))?;
-    let end = child(&form, "end").ok_or_else(|| model_error("fp_line requires end", span.start))?;
-    let start_x = mm_to_nm(numeric_at(start, 1, span.start)?)?;
-    let start_y = mm_to_nm(numeric_at(start, 2, span.start)?)?;
-    let end_x = mm_to_nm(numeric_at(end, 1, span.start)?)?;
-    let end_y = mm_to_nm(numeric_at(end, 2, span.start)?)?;
-    let layer = child(&form, "layer")
-        .and_then(|value| value_at(value, 1))
-        .unwrap_or(DEFAULT_LINE_LAYER)
-        .to_owned();
-    let stroke = parse_stroke(&form, span.start)?;
-    let solid = ThickSegment {
-        start_x,
-        start_y,
-        end_x,
-        end_y,
-        width_nm: stroke.width_nm,
-        layer: Some(layer.clone()),
+fn fp_thick_segment(
+    start: [i64; 2],
+    end: [i64; 2],
+    width_nm: i64,
+    layer: &str,
+) -> PlotterOperation {
+    PlotterOperation::ThickSegment(ThickSegment {
+        start_x: start[0],
+        start_y: start[1],
+        end_x: end[0],
+        end_y: end[1],
+        width_nm,
+        layer: Some(layer.to_owned()),
         role: None,
         layers: Vec::new(),
         mask_margin_nm: None,
         pad_size_x_nm: None,
         pad_size_y_nm: None,
-    };
+    })
+}
+
+fn fp_line_body_operations(
+    start: [i64; 2],
+    end: [i64; 2],
+    stroke: StrokeSpec,
+    layer: &str,
+    max_operations: usize,
+) -> Result<Vec<PlotterOperation>, Error> {
     if matches!(stroke.style, StrokeStyle::Default | StrokeStyle::Solid) {
-        return Ok(vec![PlotterOperation::ThickSegment(solid)]);
+        return Ok(vec![fp_thick_segment(start, end, stroke.width_nm, layer)]);
     }
     let pieces = decompose_segment(
-        start_x,
-        start_y,
-        end_x,
-        end_y,
+        start[0],
+        start[1],
+        end[0],
+        end[1],
         stroke.width_nm,
         stroke.style,
         max_operations,
     )?;
     if pieces.is_empty() {
-        return Ok(vec![PlotterOperation::ThickSegment(solid)]);
+        return Ok(vec![fp_thick_segment(start, end, stroke.width_nm, layer)]);
     }
     Ok(pieces
         .into_iter()
-        .map(|[start_x, start_y, end_x, end_y]| {
-            PlotterOperation::ThickSegment(ThickSegment {
-                start_x,
-                start_y,
-                end_x,
-                end_y,
-                width_nm: stroke.width_nm,
-                layer: Some(layer.clone()),
-                role: None,
-                layers: Vec::new(),
-                mask_margin_nm: None,
-                pad_size_x_nm: None,
-                pad_size_y_nm: None,
-            })
-        })
+        .map(|[sx, sy, ex, ey]| fp_thick_segment([sx, sy], [ex, ey], stroke.width_nm, layer))
+        .collect())
+}
+
+fn parse_line(
+    source: &str,
+    span: &FormSpan,
+    max_operations: usize,
+    scale: [f64; 2],
+) -> Result<Vec<PlotterOperation>, Error> {
+    let form = parse_span(source, span)?;
+    let start =
+        child(&form, "start").ok_or_else(|| model_error("fp_line requires start", span.start))?;
+    let end = child(&form, "end").ok_or_else(|| model_error("fp_line requires end", span.start))?;
+    let s_mm = [
+        numeric_at(start, 1, span.start)?,
+        numeric_at(start, 2, span.start)?,
+    ];
+    let e_mm = [
+        numeric_at(end, 1, span.start)?,
+        numeric_at(end, 2, span.start)?,
+    ];
+    let layer = child(&form, "layer")
+        .and_then(|value| value_at(value, 1))
+        .unwrap_or(DEFAULT_LINE_LAYER)
+        .to_owned();
+    let mut stroke = parse_stroke(&form, span.start)?;
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(&form);
+    if crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref()) {
+        let lin = 0.5 * (scale[0].abs() + scale[1].abs());
+        stroke.width_nm = ((stroke.width_nm as f64) * lin).round().max(0.0) as i64;
+        let s_sc = [s_mm[0] * scale[0], s_mm[1] * scale[1]];
+        let e_sc = [e_mm[0] * scale[0], e_mm[1] * scale[1]];
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let mut ops = Vec::new();
+        if let Some((sh_s, sh_e)) = crate::line_ending::shorten_segment_mm(
+            s_sc,
+            e_sc,
+            start_shape.as_ref(),
+            end_shape.as_ref(),
+            lw_mm,
+        ) {
+            ops.extend(fp_line_body_operations(
+                [mm_to_nm(sh_s[0])?, mm_to_nm(sh_s[1])?],
+                [mm_to_nm(sh_e[0])?, mm_to_nm(sh_e[1])?],
+                stroke,
+                &layer,
+                max_operations,
+            )?);
+        }
+        let (st, et) = crate::line_ending::segment_tangents(s_sc, e_sc);
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            s_sc,
+            st,
+            start_shape.as_ref(),
+            lw_mm,
+            Some(layer.clone()),
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            e_sc,
+            et,
+            end_shape.as_ref(),
+            lw_mm,
+            Some(layer),
+            None,
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
+    }
+    fp_line_body_operations(
+        [mm_to_nm(s_mm[0])?, mm_to_nm(s_mm[1])?],
+        [mm_to_nm(e_mm[0])?, mm_to_nm(e_mm[1])?],
+        stroke,
+        &layer,
+        max_operations,
+    )
+}
+
+fn fp_arc_body_operations(
+    start: [i64; 2],
+    mid: [i64; 2],
+    end: [i64; 2],
+    stroke: StrokeSpec,
+    layer: &str,
+    max_operations: usize,
+) -> Result<Vec<PlotterOperation>, Error> {
+    let solid = PlotterOperation::ArcThreePoint(ArcThreePoint {
+        start_x: start[0],
+        start_y: start[1],
+        mid_x: mid[0],
+        mid_y: mid[1],
+        end_x: end[0],
+        end_y: end[1],
+        fill: PlotterFill::NoFill,
+        width_nm: stroke.width_nm,
+        layer: Some(layer.to_owned()),
+        stroke_color: None,
+        fill_color: None,
+        line_style: None,
+    });
+    if matches!(stroke.style, StrokeStyle::Default | StrokeStyle::Solid) {
+        return Ok(vec![solid]);
+    }
+    let pieces = decompose_arc(
+        start,
+        mid,
+        end,
+        stroke.width_nm,
+        stroke.style,
+        max_operations,
+    )?;
+    if pieces.is_empty() {
+        return Ok(vec![solid]);
+    }
+    Ok(pieces
+        .into_iter()
+        .map(|[sx, sy, ex, ey]| fp_thick_segment([sx, sy], [ex, ey], stroke.width_nm, layer))
         .collect())
 }
 
@@ -457,78 +577,84 @@ fn parse_arc(
     source: &str,
     span: &FormSpan,
     max_operations: usize,
+    scale: [f64; 2],
 ) -> Result<Vec<PlotterOperation>, Error> {
     let form = parse_span(source, span)?;
     let start =
         child(&form, "start").ok_or_else(|| model_error("fp_arc requires start", span.start))?;
     let mid = child(&form, "mid").ok_or_else(|| model_error("fp_arc requires mid", span.start))?;
     let end = child(&form, "end").ok_or_else(|| model_error("fp_arc requires end", span.start))?;
-    let start_x = mm_to_nm(numeric_at(start, 1, span.start)?)?;
-    let start_y = mm_to_nm(numeric_at(start, 2, span.start)?)?;
-    let mid_x = mm_to_nm(numeric_at(mid, 1, span.start)?)?;
-    let mid_y = mm_to_nm(numeric_at(mid, 2, span.start)?)?;
-    let end_x = mm_to_nm(numeric_at(end, 1, span.start)?)?;
-    let end_y = mm_to_nm(numeric_at(end, 2, span.start)?)?;
+    let s_mm = [
+        numeric_at(start, 1, span.start)?,
+        numeric_at(start, 2, span.start)?,
+    ];
+    let m_mm = [
+        numeric_at(mid, 1, span.start)?,
+        numeric_at(mid, 2, span.start)?,
+    ];
+    let e_mm = [
+        numeric_at(end, 1, span.start)?,
+        numeric_at(end, 2, span.start)?,
+    ];
     let layer = graphic_layer(&form);
-    let stroke = parse_stroke(&form, span.start)?;
-    if matches!(stroke.style, StrokeStyle::Default | StrokeStyle::Solid) {
-        return Ok(vec![PlotterOperation::ArcThreePoint(ArcThreePoint {
-            start_x,
-            start_y,
-            mid_x,
-            mid_y,
-            end_x,
-            end_y,
-            fill: PlotterFill::NoFill,
-            width_nm: stroke.width_nm,
-            layer: Some(layer),
-            stroke_color: None,
-            fill_color: None,
-            line_style: None,
-        })]);
+    let mut stroke = parse_stroke(&form, span.start)?;
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(&form);
+    if crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref()) {
+        let lin = 0.5 * (scale[0].abs() + scale[1].abs());
+        stroke.width_nm = ((stroke.width_nm as f64) * lin).round().max(0.0) as i64;
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let s_sc = [s_mm[0] * scale[0], s_mm[1] * scale[1]];
+        let m_sc = [m_mm[0] * scale[0], m_mm[1] * scale[1]];
+        let e_sc = [e_mm[0] * scale[0], e_mm[1] * scale[1]];
+        let (short, st, et) = crate::line_ending::arc_tangents_and_shortened(
+            s_sc,
+            m_sc,
+            e_sc,
+            start_shape.as_ref(),
+            end_shape.as_ref(),
+            lw_mm,
+        );
+        let mut ops = Vec::new();
+        if let Some((sh_s, sh_m, sh_e)) = short {
+            ops.extend(fp_arc_body_operations(
+                [mm_to_nm(sh_s[0])?, mm_to_nm(sh_s[1])?],
+                [mm_to_nm(sh_m[0])?, mm_to_nm(sh_m[1])?],
+                [mm_to_nm(sh_e[0])?, mm_to_nm(sh_e[1])?],
+                stroke,
+                &layer,
+                max_operations,
+            )?);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            s_sc,
+            st,
+            start_shape.as_ref(),
+            lw_mm,
+            Some(layer.clone()),
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            e_sc,
+            et,
+            end_shape.as_ref(),
+            lw_mm,
+            Some(layer),
+            None,
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
     }
-    let pieces = decompose_arc(
-        [start_x, start_y],
-        [mid_x, mid_y],
-        [end_x, end_y],
-        stroke.width_nm,
-        stroke.style,
+    fp_arc_body_operations(
+        [mm_to_nm(s_mm[0])?, mm_to_nm(s_mm[1])?],
+        [mm_to_nm(m_mm[0])?, mm_to_nm(m_mm[1])?],
+        [mm_to_nm(e_mm[0])?, mm_to_nm(e_mm[1])?],
+        stroke,
+        &layer,
         max_operations,
-    )?;
-    if pieces.is_empty() {
-        return Ok(vec![PlotterOperation::ArcThreePoint(ArcThreePoint {
-            start_x,
-            start_y,
-            mid_x,
-            mid_y,
-            end_x,
-            end_y,
-            fill: PlotterFill::NoFill,
-            width_nm: stroke.width_nm,
-            layer: Some(layer),
-            stroke_color: None,
-            fill_color: None,
-            line_style: None,
-        })]);
-    }
-    Ok(pieces
-        .into_iter()
-        .map(|[start_x, start_y, end_x, end_y]| {
-            PlotterOperation::ThickSegment(ThickSegment {
-                start_x,
-                start_y,
-                end_x,
-                end_y,
-                width_nm: stroke.width_nm,
-                layer: Some(layer.clone()),
-                role: None,
-                layers: Vec::new(),
-                mask_margin_nm: None,
-                pad_size_x_nm: None,
-                pad_size_y_nm: None,
-            })
-        })
-        .collect())
+    )
 }
 
 fn parse_circle(source: &str, span: &FormSpan) -> Result<PlotterOperation, Error> {
@@ -581,7 +707,11 @@ fn parse_rect(source: &str, span: &FormSpan) -> Result<PlotterOperation, Error> 
     }))
 }
 
-fn parse_poly(source: &str, span: &FormSpan, max_points: usize) -> Result<PlotterOperation, Error> {
+fn parse_poly(
+    source: &str,
+    span: &FormSpan,
+    max_points: usize,
+) -> Result<Vec<PlotterOperation>, Error> {
     let form = parse_span(source, span)?;
     let points_form =
         child(&form, "pts").ok_or_else(|| model_error("fp_poly requires pts", span.start))?;
@@ -600,21 +730,129 @@ fn parse_poly(source: &str, span: &FormSpan, max_points: usize) -> Result<Plotte
         if points.len() >= max_points {
             return Err(geometry_limit_error());
         }
-        points.push([
-            mm_to_nm(numeric_at(value, 1, span.start)?)?,
-            mm_to_nm(numeric_at(value, 2, span.start)?)?,
-        ]);
+        let x = numeric_at(value, 1, span.start)?;
+        let y = numeric_at(value, 2, span.start)?;
+        points.push([mm_to_nm(x)?, mm_to_nm(y)?]);
     }
     let stroke = parse_stroke(&form, span.start)?;
-    Ok(PlotterOperation::PlotPoly(PlotterPoly {
+    let fill = graphic_fill(&form);
+    let layer = graphic_layer(&form);
+    Ok(vec![PlotterOperation::PlotPoly(PlotterPoly {
         points,
-        fill: graphic_fill(&form),
+        fill,
         width_nm: stroke.width_nm,
-        layer: Some(graphic_layer(&form)),
+        layer: Some(layer),
         stroke_color: None,
         fill_color: None,
         line_style: None,
-    }))
+    })])
+}
+
+fn parse_curve(
+    source: &str,
+    span: &FormSpan,
+    scale: [f64; 2],
+) -> Result<Vec<PlotterOperation>, Error> {
+    let form = parse_span(source, span)?;
+    let pts =
+        child(&form, "pts").ok_or_else(|| model_error("fp_curve requires pts", span.start))?;
+    let mut raw_mm = Vec::with_capacity(4);
+    for value in list(pts).unwrap_or_default().iter().skip(1) {
+        if list(value)
+            .and_then(|items| items.first())
+            .and_then(sexp_text)
+            == Some("xy")
+        {
+            raw_mm.push([
+                numeric_at(value, 1, span.start)?,
+                numeric_at(value, 2, span.start)?,
+            ]);
+        }
+    }
+    if raw_mm.len() != 4 {
+        return Err(model_error(
+            "fp_curve requires 4 control points",
+            span.start,
+        ));
+    }
+    let mut stroke = parse_stroke(&form, span.start)?;
+    let layer = graphic_layer(&form);
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(&form);
+    if crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref()) {
+        let lin = 0.5 * (scale[0].abs() + scale[1].abs());
+        stroke.width_nm = ((stroke.width_nm as f64) * lin).round().max(0.0) as i64;
+        let raw = [
+            [raw_mm[0][0] * scale[0], raw_mm[0][1] * scale[1]],
+            [raw_mm[1][0] * scale[0], raw_mm[1][1] * scale[1]],
+            [raw_mm[2][0] * scale[0], raw_mm[2][1] * scale[1]],
+            [raw_mm[3][0] * scale[0], raw_mm[3][1] * scale[1]],
+        ];
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let (short, st, et) = crate::line_ending::bezier_tangents_and_shortened(
+            raw,
+            start_shape.as_ref(),
+            end_shape.as_ref(),
+            lw_mm,
+        );
+        let mut ops = Vec::new();
+        if let Some(sub) = short {
+            ops.push(PlotterOperation::BezierCurve(
+                crate::plotter_types::BezierCurve {
+                    start_x: mm_to_nm(sub[0][0])?,
+                    start_y: mm_to_nm(sub[0][1])?,
+                    ctrl1_x: mm_to_nm(sub[1][0])?,
+                    ctrl1_y: mm_to_nm(sub[1][1])?,
+                    ctrl2_x: mm_to_nm(sub[2][0])?,
+                    ctrl2_y: mm_to_nm(sub[2][1])?,
+                    end_x: mm_to_nm(sub[3][0])?,
+                    end_y: mm_to_nm(sub[3][1])?,
+                    width_nm: stroke.width_nm,
+                    tolerance_nm: 0,
+                    layer: Some(layer.clone()),
+                    stroke_color: None,
+                    line_style: None,
+                },
+            ));
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            raw[0],
+            st,
+            start_shape.as_ref(),
+            lw_mm,
+            Some(layer.clone()),
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            raw[3],
+            et,
+            end_shape.as_ref(),
+            lw_mm,
+            Some(layer),
+            None,
+        ) {
+            ops.push(op);
+        }
+        return Ok(ops);
+    }
+    Ok(vec![PlotterOperation::BezierCurve(
+        crate::plotter_types::BezierCurve {
+            start_x: mm_to_nm(raw_mm[0][0])?,
+            start_y: mm_to_nm(raw_mm[0][1])?,
+            ctrl1_x: mm_to_nm(raw_mm[1][0])?,
+            ctrl1_y: mm_to_nm(raw_mm[1][1])?,
+            ctrl2_x: mm_to_nm(raw_mm[2][0])?,
+            ctrl2_y: mm_to_nm(raw_mm[2][1])?,
+            end_x: mm_to_nm(raw_mm[3][0])?,
+            end_y: mm_to_nm(raw_mm[3][1])?,
+            width_nm: stroke.width_nm,
+            tolerance_nm: 0,
+            layer: Some(layer),
+            stroke_color: None,
+            line_style: None,
+        },
+    )])
 }
 
 #[derive(Clone, Copy, Debug, Default)]

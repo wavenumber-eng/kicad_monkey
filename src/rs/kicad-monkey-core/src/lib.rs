@@ -48,6 +48,7 @@ pub mod footprint;
 pub mod footprint_plot_contract;
 mod footprint_plotter_text;
 mod footprint_text;
+pub mod line_ending;
 mod source_arc;
 mod source_dimension;
 mod source_font;

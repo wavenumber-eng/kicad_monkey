@@ -710,8 +710,6 @@ def bake_virtual_layers_to_pcb(
     from . import build_virtual_layer
 
     opts = options if options is not None else BakeVirtualLayersOptions()
-    if any(fp.transform.scale_x != 1 or fp.transform.scale_y != 1 for fp in pcb.footprints):
-        raise ValueError("Virtual documentation baking of scaled footprints is not supported yet")
     resolved = resolve_kicad_layer_map(opts.layer_map)
 
     collisions = detect_user_layer_collisions(pcb, opts.layers, resolved)

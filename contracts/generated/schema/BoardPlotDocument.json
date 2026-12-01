@@ -903,6 +903,12 @@
                 },
                 "angle_deg": {
                     "type": "number"
+                },
+                "scale_x": {
+                    "type": "number"
+                },
+                "scale_y": {
+                    "type": "number"
                 }
             },
             "required": [

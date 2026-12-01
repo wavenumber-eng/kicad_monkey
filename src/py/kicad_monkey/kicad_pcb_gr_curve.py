@@ -16,6 +16,7 @@ from .kicad_base import (
     find_all_elements,
     unquote_string,
 )
+from .kicad_line_ending import LineEnding, append_line_endings
 from .kicad_primitives import Stroke
 from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
 from .kicad_pcb_polygon_ops import (
@@ -47,6 +48,8 @@ class GrCurve(ToPolyMixin):
     stroke: Stroke = field(default_factory=Stroke)
     uuid: Optional[str] = None
     locked: bool = field(default=False, kw_only=True)
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -72,12 +75,23 @@ class GrCurve(ToPolyMixin):
             width = float(reader.take_value('width', 0.0))
             stroke = Stroke(width=width)
 
+        start_shape_elem = reader.take_last('start_shape')
+        end_shape_elem = reader.take_last('end_shape')
+        start_shape = LineEnding.from_sexp(start_shape_elem) if start_shape_elem is not None else None
+        end_shape = LineEnding.from_sexp(end_shape_elem) if end_shape_elem is not None else None
+        if start_shape is not None and not start_shape.is_active:
+            start_shape = None
+        if end_shape is not None and not end_shape.is_active:
+            end_shape = None
+
         return cls(
             points=points,
             layer=unquote_string(reader.take_value('layer', FRONT_SILKSCREEN_LAYER)),
             stroke=stroke,
             uuid=preserve_uuid(reader.take_value('uuid')),
             locked=locked,
+            start_shape=start_shape,
+            end_shape=end_shape,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -87,6 +101,7 @@ class GrCurve(ToPolyMixin):
         pts = ['pts'] + [['xy', p[0], p[1]] for p in self.points]
         result = ['gr_curve', pts,
                   self.stroke.to_sexp()]
+        append_line_endings(result, self.start_shape, self.end_shape)
         if self.locked:
             result.append(['locked', 'yes'])
         result.append(['layer', QuotedString(self.layer)])

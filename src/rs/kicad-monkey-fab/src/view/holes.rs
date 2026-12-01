@@ -1,6 +1,6 @@
 //! Drill pair and hole/slot lowering for pads and vias.
 
-use crate::geom::{CoordNm, FabDrillPair, FabHole, fp_local_to_board_mm, mm_to_nm, pt_up};
+use crate::geom::{CoordNm, FabDrillPair, FabHole, mm_to_nm, pt_up};
 use crate::layer_map::LayerMap;
 use kicad_monkey_core::pcb::{PcbFootprint, PcbHoleShape, PcbPad, PcbVia};
 use std::collections::HashMap;
@@ -49,16 +49,19 @@ pub fn build_holes_and_pairs(
         let Some(fp) = footprints.get(pad.footprint_index) else {
             continue;
         };
-        let dw_mm = drill.width;
-        let dh_mm = drill.height.unwrap_or(drill.width);
-        let is_oval = drill.shape == PcbHoleShape::Oval || (dw_mm - dh_mm).abs() > 1e-4;
-        let (px_mm, py_mm) = fp_local_to_board_mm(
-            fp.at_x.unwrap_or(0.0),
-            fp.at_y.unwrap_or(0.0),
-            fp.angle.unwrap_or(0.0),
-            pad.at_x,
-            pad.at_y,
-        );
+        let raw_w = drill.width;
+        let raw_h = drill.height.unwrap_or(drill.width);
+        let is_oval = drill.shape == PcbHoleShape::Oval || (raw_w - raw_h).abs() > 1e-4;
+        let (dw_mm, dh_mm) = if fp.is_unit_scale() {
+            (raw_w, raw_h)
+        } else if is_oval {
+            let (lsx, lsy) = fp.conjugate_pad_scale(pad.angle - fp.angle.unwrap_or(0.0));
+            (raw_w * lsx, raw_h * lsy)
+        } else {
+            let lin = fp.linear_scale();
+            (raw_w * lin, raw_h * lin)
+        };
+        let (px_mm, py_mm) = fp.map_local_mm(pad.at_x, pad.at_y);
         let center = pt_up(px_mm, py_mm);
         let (diameter, slot_rout) = if is_oval {
             let w_nm = mm_to_nm(dw_mm).max(1);

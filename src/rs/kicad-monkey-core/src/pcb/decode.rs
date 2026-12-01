@@ -121,6 +121,8 @@ fn empty_footprint(
         at_x: None,
         at_y: None,
         angle: None,
+        scale_x: None,
+        scale_y: None,
         locked,
         placement_path: None,
         placement_sheet_name: None,
@@ -185,6 +187,14 @@ fn apply_footprint_placement(
             result.at_y = optional_f64(values.get(1), child)?;
             result.angle = optional_f64(values.get(2), child)?;
         }
+        Some("transform") => {
+            let (tx, ty, rot, sx, sy) = parse_footprint_transform_form(source, child, limits)?;
+            result.at_x = Some(tx);
+            result.at_y = Some(ty);
+            result.angle = Some(rot);
+            result.scale_x = Some(sx);
+            result.scale_y = Some(sy);
+        }
         Some("path") => result.placement_path = first_string(source, child)?,
         Some("sheetname") => result.placement_sheet_name = first_string(source, child)?,
         Some("sheetfile") => result.placement_sheet_file = first_string(source, child)?,
@@ -194,6 +204,47 @@ fn apply_footprint_placement(
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+pub(super) fn parse_footprint_transform_form(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<(f64, f64, f64, f64, f64), Error> {
+    let parts = direct_children(source, span, limits.max_footprint_header_scalars, limits)?;
+    let mut tx = 0.0;
+    let mut ty = 0.0;
+    let mut rot = 0.0;
+    let mut sx = 1.0;
+    let mut sy = 1.0;
+    for part in &parts {
+        let values = bounded_scalar_values(source, part, limits.max_footprint_header_scalars)?;
+        match part.head.as_deref() {
+            Some("translate") => {
+                tx = optional_f64(values.first(), part)?.unwrap_or(0.0);
+                ty = optional_f64(values.get(1), part)?.unwrap_or(0.0);
+            }
+            Some("rotate") => {
+                rot = optional_f64(values.first(), part)?.unwrap_or(0.0);
+            }
+            Some("scale") => {
+                let raw_x = optional_f64(values.first(), part)?.unwrap_or(1.0);
+                let raw_y = optional_f64(values.get(1), part)?.unwrap_or(raw_x);
+                sx = if raw_x.is_finite() && raw_x > 0.0 {
+                    raw_x
+                } else {
+                    1.0
+                };
+                sy = if raw_y.is_finite() && raw_y > 0.0 {
+                    raw_y
+                } else {
+                    1.0
+                };
+            }
+            _ => {}
+        }
+    }
+    Ok((tx, ty, rot, sx, sy))
 }
 
 fn apply_footprint_metadata(
@@ -570,7 +621,7 @@ pub(super) fn graphic_from_span(
             Some(
                 "start" | "mid" | "end" | "center" | "pts" | "width" | "fill" | "layer" | "layers"
                 | "uuid" | "tstamp" | "locked" | "net" | "at" | "border" | "text" | "radius"
-                | "solder_mask_margin" | "render_cache" | "hide",
+                | "solder_mask_margin" | "render_cache" | "hide" | "start_shape" | "end_shape",
             ) => {}
             Some("stroke") => {
                 for field in
@@ -589,6 +640,14 @@ pub(super) fn graphic_from_span(
             None => {}
         }
     }
+    let start_shape = child(&children, "start_shape")
+        .and_then(|s| source.get(s.range.clone()))
+        .and_then(|slice| crate::sexpr::parse(slice).ok())
+        .and_then(|form| crate::line_ending::parse_line_ending_sexp(&form));
+    let end_shape = child(&children, "end_shape")
+        .and_then(|s| source.get(s.range.clone()))
+        .and_then(|slice| crate::sexpr::parse(slice).ok())
+        .and_then(|form| crate::line_ending::parse_line_ending_sexp(&form));
     Ok(PcbGraphic {
         kind,
         text: match kind {
@@ -614,6 +673,8 @@ pub(super) fn graphic_from_span(
         solder_mask_margin: optional_child_f64(source, &children, "solder_mask_margin")?,
         stroke_width,
         stroke_kind,
+        start_shape,
+        end_shape,
         extra_declarations,
         fill,
         border,
@@ -1067,6 +1128,8 @@ fn dimension_text_from_span(
         solder_mask_margin: None,
         stroke_width: None,
         stroke_kind: None,
+        start_shape: None,
+        end_shape: None,
         extra_declarations: Vec::new(),
         fill: None,
         border: None,

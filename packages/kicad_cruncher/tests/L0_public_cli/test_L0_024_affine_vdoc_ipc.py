@@ -121,13 +121,21 @@ def test_live_plan_uses_native_transforms_and_only_generated_shapes(tmp_path) ->
             assert abs(graphic.start_y - y) < 5
 
 
-def test_scaled_board_bake_fails_before_applying(tmp_path) -> None:
-    with pytest.raises(ValueError, match="scaled footprints"):
-        plan_live_vdoc(
-            BOARD.replace("(scale 1 1)", "(scale 2 2)", 1),
-            board_path=tmp_path / "scaled.kicad_pcb",
-            options=OPTIONS,
-        )
+def test_scaled_board_bake_succeeds_and_maps_footprint_children(tmp_path) -> None:
+    scaled_source = BOARD.replace("(scale 1 1)", "(scale 2 1.5)", 1)
+    plan = plan_live_vdoc(
+        scaled_source,
+        board_path=tmp_path / "scaled.kicad_pcb",
+        options=OPTIONS,
+    )
+    front = plan.groups[0]
+    assert front.name == "Virtual_ASSEMBLY_OUTLINES_TOP"
+    assert front.graphics
+    rendered = render_footprint_vdoc(scaled_source, plan)
+    reloaded = KiCadPcb.from_string(rendered)
+    assert reloaded.footprints[0].transform.scale_x == pytest.approx(2.0)
+    assert reloaded.footprints[0].transform.scale_y == pytest.approx(1.5)
+    assert reloaded.footprints[0].fp_lines or reloaded.footprints[0].fp_polys
 
 
 def test_live_plan_accepts_passives_diodes_and_designators_on_user_layers(tmp_path) -> None:

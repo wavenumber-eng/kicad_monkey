@@ -24,6 +24,7 @@ from typing import Any, List, Optional, Tuple
 from .kicad_sexpr import QuotedString
 from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import find_all_elements
+from .kicad_line_ending import LineEnding, append_line_endings, take_line_endings
 from .kicad_primitives import Stroke
 from .kicad_sym_rectangle import SymFill
 
@@ -37,6 +38,8 @@ class SchPolyline:
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -55,6 +58,7 @@ class SchPolyline:
         stroke = Stroke.from_sexp(['polyline', stroke_elem]) if stroke_elem is not None else Stroke()
         fill_elem = reader.take_last('fill')
         fill = SymFill.from_sexp(['polyline', fill_elem]) if fill_elem is not None else SymFill()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
         locked_present, locked_val, _ = reader.take_flag('locked')
         locked = bool(locked_val) if locked_present else False
@@ -62,6 +66,7 @@ class SchPolyline:
         return cls(
             points=points, stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
+            start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -71,6 +76,7 @@ class SchPolyline:
         result: list = ['polyline']
         result.append(['pts'] + [['xy', p[0], p[1]] for p in self.points])
         result.append(self.stroke.to_sexp())
+        append_line_endings(result, self.start_shape, self.end_shape)
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
@@ -162,6 +168,8 @@ class SchArc:
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -184,6 +192,7 @@ class SchArc:
         stroke = Stroke.from_sexp(['arc', stroke_elem]) if stroke_elem is not None else Stroke()
         fill_elem = reader.take_last('fill')
         fill = SymFill.from_sexp(['arc', fill_elem]) if fill_elem is not None else SymFill()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
         locked_present, locked_val, _ = reader.take_flag('locked')
         locked = bool(locked_val) if locked_present else False
@@ -194,6 +203,7 @@ class SchArc:
             end_x=ex, end_y=ey,
             stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
+            start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -205,6 +215,7 @@ class SchArc:
         result.append(['mid', self.mid_x, self.mid_y])
         result.append(['end', self.end_x, self.end_y])
         result.append(self.stroke.to_sexp())
+        append_line_endings(result, self.start_shape, self.end_shape)
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
@@ -280,6 +291,8 @@ class SchBezier:
     fill: SymFill = field(default_factory=SymFill)
     uuid: str = ""
     locked: bool = False
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -298,6 +311,7 @@ class SchBezier:
         stroke = Stroke.from_sexp(['bezier', stroke_elem]) if stroke_elem is not None else Stroke()
         fill_elem = reader.take_last('fill')
         fill = SymFill.from_sexp(['bezier', fill_elem]) if fill_elem is not None else SymFill()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
         locked_present, locked_val, _ = reader.take_flag('locked')
         locked = bool(locked_val) if locked_present else False
@@ -305,6 +319,7 @@ class SchBezier:
         return cls(
             points=points, stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
+            start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -314,6 +329,7 @@ class SchBezier:
         result: list = ['bezier']
         result.append(['pts'] + [['xy', p[0], p[1]] for p in self.points])
         result.append(self.stroke.to_sexp())
+        append_line_endings(result, self.start_shape, self.end_shape)
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])

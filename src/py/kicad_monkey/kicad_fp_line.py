@@ -19,6 +19,7 @@ from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     unquote_string,
 )
+from .kicad_line_ending import LineEnding, append_line_endings, take_line_endings
 from .kicad_primitives import Stroke
 
 
@@ -32,6 +33,8 @@ class FpLine:
     layer: str = FRONT_SILKSCREEN_LAYER
     stroke: Stroke = field(default_factory=Stroke)
     uuid: Optional[str] = None
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -48,6 +51,7 @@ class FpLine:
         else:
             legacy_w = reader.take_value('width')
             stroke = Stroke(width=float(legacy_w)) if legacy_w is not None else Stroke()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
@@ -58,6 +62,8 @@ class FpLine:
             layer=layer,
             stroke=stroke,
             uuid=uuid,
+            start_shape=start_shape,
+            end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
@@ -103,8 +109,9 @@ class FpLine:
         result = ['fp_line',
                   ['start', self.start_x, self.start_y],
                   ['end', self.end_x, self.end_y],
-                  self.stroke.to_sexp(),
-                  ['layer', QuotedString(self.layer)]]
+                  self.stroke.to_sexp()]
+        append_line_endings(result, self.start_shape, self.end_shape)
+        result.append(['layer', QuotedString(self.layer)])
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])

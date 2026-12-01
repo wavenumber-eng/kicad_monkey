@@ -2899,6 +2899,12 @@ impl ::std::convert::TryFrom<::std::string::String> for BoardFootprintPadBlockAt
 ///    "angle_deg": {
 ///      "type": "number"
 ///    },
+///    "scale_x": {
+///      "type": "number"
+///    },
+///    "scale_y": {
+///      "type": "number"
+///    },
 ///    "x_nm": {
 ///      "$ref": "#/$defs/JavaScriptSafeInteger"
 ///    },
@@ -2914,6 +2920,18 @@ impl ::std::convert::TryFrom<::std::string::String> for BoardFootprintPadBlockAt
 #[serde(deny_unknown_fields)]
 pub struct BoardFootprintPlacement {
     pub angle_deg: f64,
+    #[serde(
+        default,
+        deserialize_with = "crate::deserialize_present_nonnull",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub scale_x: ::std::option::Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "crate::deserialize_present_nonnull",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub scale_y: ::std::option::Option<f64>,
     pub x_nm: crate::JavaScriptSafeInteger,
     pub y_nm: crate::JavaScriptSafeInteger,
 }

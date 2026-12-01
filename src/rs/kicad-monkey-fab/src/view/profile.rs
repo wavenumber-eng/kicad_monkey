@@ -1,8 +1,6 @@
 //! Board profile (`Edge.Cuts`) loop chaining with a 200 um spatial grid index.
 
-use crate::geom::{
-    CoordNm, FabProfile, Ring2D, RingSeg, circle_from_3pts, fp_local_to_board_mm, pt_up,
-};
+use crate::geom::{CoordNm, FabProfile, Ring2D, RingSeg, circle_from_3pts, pt_up};
 use geo::{Contains, Coord, Intersects, LineString, Polygon as GeoPolygon};
 use kicad_monkey_core::pcb::{PcbFootprint, PcbFootprintGraphic, PcbGraphic, PcbGraphicKind};
 use std::collections::HashMap;
@@ -89,13 +87,7 @@ fn collect_edge_graphic(
     let xf = |x: f64, y: f64| -> CoordNm {
         match fp {
             Some(owner) => {
-                let (bx, by) = fp_local_to_board_mm(
-                    owner.at_x.unwrap_or(0.0),
-                    owner.at_y.unwrap_or(0.0),
-                    owner.angle.unwrap_or(0.0),
-                    x,
-                    y,
-                );
+                let (bx, by) = owner.map_local_mm(x, y);
                 pt_up(bx, by)
             }
             None => pt_up(x, y),

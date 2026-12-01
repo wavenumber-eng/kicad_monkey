@@ -377,17 +377,20 @@ fn include_footprint_properties(
                 (horizontal, vertical, mirror)
             },
         );
+        let sx = footprint.effective_scale_x();
+        let sy = footprint.effective_scale_y();
+        let lin = footprint.linear_scale();
         let operation = BoardTextOperation {
-            x: mm_to_nm(property.at.x)?,
-            y: mm_to_nm(property.at.y)?,
+            x: mm_to_nm(property.at.x * sx)?,
+            y: mm_to_nm(property.at.y * sy)?,
             text: property.value,
             color: String::new(),
             orient_deg: property.angle,
-            size_x_nm: mm_to_nm(property.effects.font.size_x)?,
-            size_y_nm: mm_to_nm(property.effects.font.size_y)?,
+            size_x_nm: mm_to_nm(property.effects.font.size_x * sx.abs())?,
+            size_y_nm: mm_to_nm(property.effects.font.size_y * sy.abs())?,
             h_align,
             v_align,
-            pen_width_nm: mm_to_nm(property.effects.font.thickness.unwrap_or(0.127))?,
+            pen_width_nm: mm_to_nm(property.effects.font.thickness.unwrap_or(0.127) * lin)?,
             italic: property.effects.font.italic,
             bold: property.effects.font.bold,
             multiline: false,

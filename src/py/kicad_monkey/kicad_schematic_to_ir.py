@@ -2734,9 +2734,48 @@ def _graphic_shape_style(stroke, fill) -> tuple[KiCadLineStyle, int, str | None,
 def schematic_polyline_to_ops(poly: "SchPolyline") -> List[KiCadPlotterOp]:
     if len(poly.points) < 2:
         return []
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        polyline_tangents,
+        shorten_polyline_mm,
+    )
+
     line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
         poly.stroke, poly.fill
     )
+    start_shape = getattr(poly, "start_shape", None)
+    end_shape = getattr(poly, "end_shape", None)
+    tangents = polyline_tangents(poly.points) if has_active_endings(start_shape, end_shape) else None
+    if tangents is not None:
+        lw_mm = width_nm / 1_000_000.0
+        short = shorten_polyline_mm(poly.points, start_shape, end_shape, lw_mm)
+        ops: List[KiCadPlotterOp] = []
+        if short is not None and len(short) >= 2:
+            body_op = styled_plotter_op(
+                KiCadPlotterOp.plot_poly(
+                    points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
+                    fill=sym_fill_to_kicad_fill(poly.fill.type),
+                    width_nm=width_nm,
+                ),
+                stroke_color=stroke_color,
+                fill_color=fill_color,
+                line_style=line_style,
+            )
+            ops.extend(_split_graphic_fill_outline_op(body_op))
+        st, et = tangents
+        ops.extend(
+            line_ending_plot_poly_ops(
+                poly.points[0], st, start_shape, lw_mm, stroke_color=stroke_color
+            )
+        )
+        ops.extend(
+            line_ending_plot_poly_ops(
+                poly.points[-1], et, end_shape, lw_mm, stroke_color=stroke_color
+            )
+        )
+        return ops
+
     op = styled_plotter_op(
         KiCadPlotterOp.plot_poly(
             points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in poly.points],
@@ -2772,9 +2811,48 @@ def schematic_rectangle_to_ops(rect: "SchRectangle") -> List[KiCadPlotterOp]:
 
 
 def schematic_arc_to_ops(arc: "SchArc") -> List[KiCadPlotterOp]:
+    from .kicad_line_ending import (
+        arc_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
+
     line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
         arc.stroke, arc.fill
     )
+    start_shape = getattr(arc, "start_shape", None)
+    end_shape = getattr(arc, "end_shape", None)
+    if has_active_endings(start_shape, end_shape):
+        orig_s = (float(arc.start_x), float(arc.start_y))
+        orig_m = (float(arc.mid_x), float(arc.mid_y))
+        orig_e = (float(arc.end_x), float(arc.end_y))
+        lw_mm = width_nm / 1_000_000.0
+        short, st, et = arc_tangents_and_shortened(
+            orig_s, orig_m, orig_e, start_shape, end_shape, lw_mm
+        )
+        ops: List[KiCadPlotterOp] = []
+        if short is not None:
+            s_pt, m_pt, e_pt = short
+            body_op = styled_plotter_op(
+                KiCadPlotterOp.arc_three_point(
+                    start_x=mm_to_nm(s_pt[0]),
+                    start_y=mm_to_nm(s_pt[1]),
+                    mid_x=mm_to_nm(m_pt[0]),
+                    mid_y=mm_to_nm(m_pt[1]),
+                    end_x=mm_to_nm(e_pt[0]),
+                    end_y=mm_to_nm(e_pt[1]),
+                    fill=sym_fill_to_kicad_fill(arc.fill.type),
+                    width_nm=width_nm,
+                ),
+                stroke_color=stroke_color,
+                fill_color=fill_color,
+                line_style=line_style,
+            )
+            ops.extend(_split_graphic_fill_outline_op(body_op))
+        ops.extend(line_ending_plot_poly_ops(orig_s, st, start_shape, lw_mm, stroke_color=stroke_color))
+        ops.extend(line_ending_plot_poly_ops(orig_e, et, end_shape, lw_mm, stroke_color=stroke_color))
+        return ops
+
     op = styled_plotter_op(
         KiCadPlotterOp.arc_three_point(
             start_x=mm_to_nm(arc.start_x),
@@ -2815,10 +2893,53 @@ def schematic_circle_to_ops(circle: "SchCircle") -> List[KiCadPlotterOp]:
 def schematic_bezier_to_ops(bez: "SchBezier") -> List[KiCadPlotterOp]:
     if len(bez.points) < 2:
         return []
+    from .kicad_line_ending import (
+        bezier_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
+
     line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
         bez.stroke, bez.fill
     )
+    start_shape = getattr(bez, "start_shape", None)
+    end_shape = getattr(bez, "end_shape", None)
     if len(bez.points) == 4:
+        if has_active_endings(start_shape, end_shape):
+            lw_mm = width_nm / 1_000_000.0
+            short, st, et = bezier_tangents_and_shortened(
+                bez.points[:4], start_shape, end_shape, lw_mm
+            )
+            ops: List[KiCadPlotterOp] = []
+            if short is not None:
+                ops.append(
+                    styled_plotter_op(
+                        KiCadPlotterOp.bezier_curve(
+                            start_x=mm_to_nm(short[0][0]),
+                            start_y=mm_to_nm(short[0][1]),
+                            ctrl1_x=mm_to_nm(short[1][0]),
+                            ctrl1_y=mm_to_nm(short[1][1]),
+                            ctrl2_x=mm_to_nm(short[2][0]),
+                            ctrl2_y=mm_to_nm(short[2][1]),
+                            end_x=mm_to_nm(short[3][0]),
+                            end_y=mm_to_nm(short[3][1]),
+                            width_nm=width_nm,
+                        ),
+                        stroke_color=stroke_color,
+                        line_style=line_style,
+                    )
+                )
+            ops.extend(
+                line_ending_plot_poly_ops(
+                    bez.points[0], st, start_shape, lw_mm, stroke_color=stroke_color
+                )
+            )
+            ops.extend(
+                line_ending_plot_poly_ops(
+                    bez.points[3], et, end_shape, lw_mm, stroke_color=stroke_color
+                )
+            )
+            return ops
         sx, sy = bez.points[0]
         c1x, c1y = bez.points[1]
         c2x, c2y = bez.points[2]

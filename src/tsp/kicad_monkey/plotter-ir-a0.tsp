@@ -893,6 +893,8 @@ model BoardFootprintPlacement {
   x_nm: JavaScriptSafeInteger;
   y_nm: JavaScriptSafeInteger;
   angle_deg: float64;
+  scale_x?: float64;
+  scale_y?: float64;
 }
 
 /** One board-embedded footprint in canonical child and pad-block order. */

@@ -2,8 +2,8 @@
 
 use crate::geom::{
     AreaKind, AreaShape, ChamferCorners, CoordNm, FabArea, FabLand, FabLayerItems, FabStroke,
-    LandKind, LandRole, Placement2D, Ring2D, StrokeKind, StrokePath, circle_from_3pts,
-    fp_local_to_board_mm, mm_to_nm, pt_up,
+    LandKind, LandRole, Placement2D, Ring2D, StrokeKind, StrokePath, circle_from_3pts, mm_to_nm,
+    pt_up,
 };
 use crate::layer_map::LayerMap;
 use geo::{Coord, LineString, Polygon as GeoPolygon};
@@ -326,7 +326,7 @@ pub fn build_pad_shape(
     ratio: Option<f64>,
     resolved: Option<&PcbResolvedPadCopperLayer<'_>>,
 ) -> Option<(AreaShape, Placement2D)> {
-    let (shape_name, mut sx_mm, mut sy_mm, ox_mm, oy_mm) = match resolved {
+    let (shape_name, mut sx_mm, mut sy_mm, mut ox_mm, mut oy_mm) = match resolved {
         Some(r) => (
             r.shape.to_ascii_lowercase(),
             r.size.x,
@@ -342,6 +342,20 @@ pub fn build_pad_shape(
             pad.offset.y,
         ),
     };
+    if !fp.is_unit_scale() {
+        let rel_orient = pad.angle - fp.angle.unwrap_or(0.0);
+        let (lsx, lsy) = fp.conjugate_pad_scale(rel_orient);
+        let lin = fp.linear_scale();
+        if shape_name == "circle" {
+            sx_mm *= lin;
+            sy_mm *= lin;
+        } else {
+            sx_mm *= lsx;
+            sy_mm *= lsy;
+        }
+        ox_mm *= lsx;
+        oy_mm *= lsy;
+    }
     if let Some(r) = ratio
         && r != 0.0
     {
@@ -354,13 +368,7 @@ pub fn build_pad_shape(
         return None;
     }
 
-    let (mut px_mm, mut py_mm) = fp_local_to_board_mm(
-        fp.at_x.unwrap_or(0.0),
-        fp.at_y.unwrap_or(0.0),
-        fp.angle.unwrap_or(0.0),
-        pad.at_x,
-        pad.at_y,
-    );
+    let (mut px_mm, mut py_mm) = fp.map_local_mm(pad.at_x, pad.at_y);
     let pad_angle = pad.angle;
     if ox_mm != 0.0 || oy_mm != 0.0 {
         let (s, c) = pad_angle.to_radians().sin_cos();
@@ -537,18 +545,13 @@ fn emit_custom_primitives(
     if primitives.is_empty() || fab_keys.is_empty() {
         return;
     }
-    let (px_mm, py_mm) = fp_local_to_board_mm(
-        fp.at_x.unwrap_or(0.0),
-        fp.at_y.unwrap_or(0.0),
-        fp.angle.unwrap_or(0.0),
-        pad.at_x,
-        pad.at_y,
-    );
+    let (px_mm, py_mm) = fp.map_local_mm(pad.at_x, pad.at_y);
+    let (lsx, lsy) = fp.conjugate_pad_scale(pad.angle - fp.angle.unwrap_or(0.0));
     let pad_center = pt_up(px_mm, py_mm);
     let (s_rot, c_rot) = pad.angle.to_radians().sin_cos();
     let to_board = |lx_mm: f64, ly_mm: f64| -> CoordNm {
-        let ux = lx_mm * 1_000_000.0;
-        let uy = -ly_mm * 1_000_000.0;
+        let ux = lx_mm * lsx * 1_000_000.0;
+        let uy = -ly_mm * lsy * 1_000_000.0;
         CoordNm::new(
             pad_center.x + (ux * c_rot - uy * s_rot).round() as i64,
             pad_center.y + (ux * s_rot + uy * c_rot).round() as i64,

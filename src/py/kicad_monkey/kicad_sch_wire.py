@@ -12,6 +12,7 @@ from typing import Any, List, Optional, Tuple
 from .kicad_sexpr import QuotedString, SexpList
 from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
 from .kicad_base import find_all_elements, unquote_string
+from .kicad_line_ending import LineEnding, append_line_endings, take_line_endings
 from .kicad_primitives import Stroke
 
 
@@ -21,6 +22,8 @@ class SchWire:
     points: List[Tuple[float, float]] = field(default_factory=list)
     stroke: Stroke = field(default_factory=Stroke)
     uuid: str = ""
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
@@ -39,10 +42,12 @@ class SchWire:
 
         stroke_elem = reader.take_last('stroke')
         stroke = Stroke.from_sexp(['wire', stroke_elem]) if stroke_elem is not None else Stroke()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             points=points, stroke=stroke, uuid=uuid,
+            start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -55,6 +60,7 @@ class SchWire:
             pts.append(['xy', x, y])
 
         result = ['wire', pts, self.stroke.to_sexp()]
+        append_line_endings(result, self.start_shape, self.end_shape)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         append_unclaimed(result, self._unknown_sexp)
@@ -77,6 +83,8 @@ class SchBus:
     points: List[Tuple[float, float]] = field(default_factory=list)
     stroke: Stroke = field(default_factory=Stroke)
     uuid: str = ""
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
@@ -95,10 +103,12 @@ class SchBus:
 
         stroke_elem = reader.take_last('stroke')
         stroke = Stroke.from_sexp(['bus', stroke_elem]) if stroke_elem is not None else Stroke()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
             points=points, stroke=stroke, uuid=uuid,
+            start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -111,6 +121,7 @@ class SchBus:
             pts.append(['xy', x, y])
 
         result = ['bus', pts, self.stroke.to_sexp()]
+        append_line_endings(result, self.start_shape, self.end_shape)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         append_unclaimed(result, self._unknown_sexp)

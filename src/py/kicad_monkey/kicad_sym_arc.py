@@ -74,6 +74,8 @@ class SymArc:
     stroke: Stroke = field(default_factory=Stroke)
     fill: SymFill = field(default_factory=SymFill)
     uuid: Optional[str] = None
+    start_shape: Optional[Any] = field(default=None, kw_only=True)
+    end_shape: Optional[Any] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -81,6 +83,8 @@ class SymArc:
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SymArc':
         """Parse from (arc (start X Y) (mid X Y) (end X Y) ...)."""
+        from .kicad_line_ending import take_line_endings
+
         reader = SexpReader(sexp, start_index=1)
         start_elem = reader.take_last('start')
         mid_elem = reader.take_last('mid')
@@ -105,6 +109,7 @@ class SymArc:
         stroke = Stroke.from_sexp(['arc', stroke_elem]) if stroke_elem is not None else Stroke()
         fill_elem = reader.take_last('fill')
         fill = SymFill.from_sexp(['arc', fill_elem]) if fill_elem is not None else SymFill()
+        start_shape, end_shape = take_line_endings(reader)
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
@@ -112,6 +117,7 @@ class SymArc:
             mid_x=mid_x, mid_y=mid_y,
             end_x=end_x, end_y=end_y,
             stroke=stroke, fill=fill, uuid=uuid or None,
+            start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
@@ -119,11 +125,14 @@ class SymArc:
 
     def to_sexp(self) -> list:
         """Serialize to S-expression list."""
+        from .kicad_line_ending import append_line_endings
+
         result: SexpList = ['arc']
         result.append(['start', self.start_x, self.start_y])
         result.append(['mid', self.mid_x, self.mid_y])
         result.append(['end', self.end_x, self.end_y])
         result.append(self.stroke.to_sexp())
+        append_line_endings(result, self.start_shape, self.end_shape)
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', self.uuid or ''])

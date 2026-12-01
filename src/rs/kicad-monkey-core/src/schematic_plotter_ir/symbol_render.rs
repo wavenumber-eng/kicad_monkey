@@ -520,15 +520,14 @@ fn body_operations(
     for subsymbol in subsymbols {
         for head in ["rectangle", "circle", "arc", "polyline", "bezier"] {
             for shape in children(subsymbol, head) {
-                let Some(operation) =
+                for operation in
                     convert_shape(shape, head, usize::MAX, &mut point_count, Position::START)?
-                else {
-                    continue;
-                };
-                let (fill, outline) = split_filled_outline(operation);
-                operations.push(transform_operation(fill, transform)?);
-                if let Some(outline) = outline {
-                    outlines.push(transform_operation(outline, transform)?);
+                {
+                    let (fill, outline) = split_filled_outline(operation);
+                    operations.push(transform_operation(fill, transform)?);
+                    if let Some(outline) = outline {
+                        outlines.push(transform_operation(outline, transform)?);
+                    }
                 }
             }
         }

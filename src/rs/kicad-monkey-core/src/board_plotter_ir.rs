@@ -10,6 +10,7 @@
 mod copper;
 mod dimension;
 mod footprint;
+mod footprint_scale;
 mod graphics;
 mod import_facts;
 mod layer_policy;
@@ -184,6 +185,8 @@ pub struct BoardFootprintPlacement {
     pub x_nm: i64,
     pub y_nm: i64,
     pub angle_deg: f64,
+    pub scale_x: Option<f64>,
+    pub scale_y: Option<f64>,
 }
 
 /// One PCB-embedded footprint record in canonical child-family order.

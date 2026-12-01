@@ -358,10 +358,20 @@ fn footprint_record(
     let x = footprint.at_x.unwrap_or(0.0);
     let y = footprint.at_y.unwrap_or(0.0);
     let angle = finite(footprint.angle.unwrap_or(0.0), "footprint placement angle")?;
+    let (scale_x, scale_y) = if footprint.is_unit_scale() {
+        (None, None)
+    } else {
+        (
+            Some(footprint.effective_scale_x()),
+            Some(footprint.effective_scale_y()),
+        )
+    };
     let placement = BoardFootprintPlacement {
         x_nm: mm_to_nm(x)?,
         y_nm: mm_to_nm(y)?,
         angle_deg: angle,
+        scale_x,
+        scale_y,
     };
     charge_record_metadata(&footprint, budget)?;
     let variables = BoardTextVariables::from_entries(
@@ -450,14 +460,16 @@ fn append_properties(
                 .variables
                 .substitute_bounded(&text, budget.remaining_text_bytes()?)?;
         }
+        let scaled_effects =
+            super::footprint_scale::scale_text_effects(&property.effects, context.footprint);
         let plotter = operation_from_effects(
             text,
             TextOperationInput {
-                x: property.at.x,
-                y: property.at.y,
+                x: property.at.x * context.footprint.effective_scale_x(),
+                y: property.at.y * context.footprint.effective_scale_y(),
                 angle: property.angle,
                 layer: &property.layer,
-                effects: &property.effects,
+                effects: &scaled_effects,
                 default_h: PlotterTextHAlign::Left,
                 default_v: PlotterTextVAlign::Bottom,
                 multiline: false,
@@ -468,7 +480,7 @@ fn append_properties(
             context,
             CacheDescriptor {
                 cache_range: property.render_cache_range.as_ref(),
-                effects: &property.effects,
+                effects: &scaled_effects,
                 native_context: NativeCacheContext::Simple {
                     unlocked: property.unlocked,
                 },
@@ -533,14 +545,16 @@ fn append_texts(
         if resolved.is_empty() {
             continue;
         }
+        let scaled_effects =
+            super::footprint_scale::scale_text_effects(&text.effects, context.footprint);
         let plotter = operation_from_effects(
             resolved,
             TextOperationInput {
-                x: text.at.x,
-                y: text.at.y,
+                x: text.at.x * context.footprint.effective_scale_x(),
+                y: text.at.y * context.footprint.effective_scale_y(),
                 angle: text.angle,
                 layer: &text.layer,
-                effects: &text.effects,
+                effects: &scaled_effects,
                 default_h: PlotterTextHAlign::Left,
                 default_v: PlotterTextVAlign::Bottom,
                 multiline: false,
@@ -551,7 +565,7 @@ fn append_texts(
             context,
             CacheDescriptor {
                 cache_range: text.render_cache_range.as_ref(),
-                effects: &text.effects,
+                effects: &scaled_effects,
                 native_context: NativeCacheContext::Simple {
                     unlocked: text.unlocked,
                 },
@@ -648,16 +662,20 @@ fn text_box_operations(
     text_box: &PcbFootprintTextBox,
     budget: &BudgetTracker,
 ) -> Result<Vec<EitherOperation>, Error> {
+    let sx = context.footprint.effective_scale_x();
+    let sy = context.footprint.effective_scale_y();
+    let lin = context.footprint.linear_scale();
     let mut local = Vec::with_capacity(2);
     if text_box.border.unwrap_or(false) {
         local.push(EitherOperation::Geometry(PlotterOperation::Rect(
             PlotterRect {
-                x1: mm_to_nm(text_box.start.x)?,
-                y1: mm_to_nm(text_box.start.y)?,
-                x2: mm_to_nm(text_box.end.x)?,
-                y2: mm_to_nm(text_box.end.y)?,
+                x1: mm_to_nm(text_box.start.x * sx)?,
+                y1: mm_to_nm(text_box.start.y * sy)?,
+                x2: mm_to_nm(text_box.end.x * sx)?,
+                y2: mm_to_nm(text_box.end.y * sy)?,
                 fill: PlotterFill::NoFill,
-                width_nm: text_box_border_width(text_box.stroke_width)?,
+                width_nm: ((text_box_border_width(text_box.stroke_width)? as f64) * lin).round()
+                    as i64,
                 corner_radius_nm: 0,
                 layer: Some(text_box.layer.clone()),
                 stroke_color: None,
@@ -669,15 +687,23 @@ fn text_box_operations(
     if text_box.text.is_empty() {
         return Ok(local);
     }
-    let effects = text_box.effects.clone().unwrap_or_default();
+    let effects = super::footprint_scale::scale_text_effects(
+        &text_box.effects.clone().unwrap_or_default(),
+        context.footprint,
+    );
     let (authored_h, authored_v) = alignments(&effects);
     let h = authored_h.unwrap_or(PlotterTextHAlign::Left);
     let v = authored_v.unwrap_or(PlotterTextVAlign::Top);
-    let x1 = text_box.start.x.min(text_box.end.x);
-    let y1 = text_box.start.y.min(text_box.end.y);
-    let x2 = text_box.start.x.max(text_box.end.x);
-    let y2 = text_box.start.y.max(text_box.end.y);
-    let [left, top, right, bottom] = text_box.margins;
+    let x1 = (text_box.start.x * sx).min(text_box.end.x * sx);
+    let y1 = (text_box.start.y * sy).min(text_box.end.y * sy);
+    let x2 = (text_box.start.x * sx).max(text_box.end.x * sx);
+    let y2 = (text_box.start.y * sy).max(text_box.end.y * sy);
+    let [left, top, right, bottom] = [
+        text_box.margins[0] * sx.abs(),
+        text_box.margins[1] * sy.abs(),
+        text_box.margins[2] * sx.abs(),
+        text_box.margins[3] * sy.abs(),
+    ];
     let x = match h {
         PlotterTextHAlign::Right => x2 - right,
         PlotterTextHAlign::Center => (x1 + x2) / 2.0,
@@ -745,6 +771,7 @@ fn append_graphics(
         (PcbGraphicKind::Circle, "fp_circle", "circle"),
         (PcbGraphicKind::Rect, "fp_rect", "rect"),
         (PcbGraphicKind::Poly, "fp_poly", "poly"),
+        (PcbGraphicKind::Curve, "fp_curve", "curve"),
     ];
     for (kind, data_ref, graphic_kind) in families {
         for (index, graphic) in graphics
@@ -753,17 +780,43 @@ fn append_graphics(
             .enumerate()
         {
             let remaining_operations = budget.remaining_operations()?;
+            let prescaled = !context.footprint.is_unit_scale()
+                && matches!(
+                    kind,
+                    PcbGraphicKind::Line | PcbGraphicKind::Arc | PcbGraphicKind::Curve
+                )
+                && crate::line_ending::has_active_endings(
+                    graphic.graphic.start_shape.as_ref(),
+                    graphic.graphic.end_shape.as_ref(),
+                );
+            let fp_scale = if prescaled {
+                [
+                    context.footprint.effective_scale_x(),
+                    context.footprint.effective_scale_y(),
+                ]
+            } else {
+                [1.0, 1.0]
+            };
             let additions = footprint_graphic_operations_from_range(
                 context.source,
                 graphic.graphic.source_range.clone(),
                 data_ref,
+                fp_scale,
                 remaining_operations,
                 budget.remaining_points()?,
                 context.limits.max_depth,
                 context.limits.max_parse_nodes,
             )?;
             let layer = graphic.graphic.layer.as_deref().unwrap_or("F.SilkS");
-            for (sub_index, operation) in additions.into_iter().enumerate() {
+            for (sub_index, raw_operation) in additions.into_iter().enumerate() {
+                let operation = if prescaled {
+                    raw_operation
+                } else {
+                    super::footprint_scale::scale_graphic_operation(
+                        raw_operation,
+                        context.footprint,
+                    )
+                };
                 let metadata_sub_index =
                     matches!(kind, PcbGraphicKind::Line | PcbGraphicKind::Arc).then_some(sub_index);
                 append_child_geometry(
@@ -814,11 +867,26 @@ fn append_pads(
                 max_nodes: context.limits.max_parse_nodes,
             },
         )?;
+        let rel_orient = pad.angle - context.footprint.angle.unwrap_or(0.0);
         if !parsed.flash.is_empty() {
-            append_pad_block(context, pad, index, false, parsed.flash, operations, budget)?;
+            let scaled_flash = parsed
+                .flash
+                .into_iter()
+                .map(|op| {
+                    super::footprint_scale::scale_pad_operation(op, context.footprint, rel_orient)
+                })
+                .collect();
+            append_pad_block(context, pad, index, false, scaled_flash, operations, budget)?;
         }
         if !parsed.drill.is_empty() {
-            append_pad_block(context, pad, index, true, parsed.drill, operations, budget)?;
+            let scaled_drill = parsed
+                .drill
+                .into_iter()
+                .map(|op| {
+                    super::footprint_scale::scale_pad_operation(op, context.footprint, rel_orient)
+                })
+                .collect();
+            append_pad_block(context, pad, index, true, scaled_drill, operations, budget)?;
         }
     }
     Ok(())

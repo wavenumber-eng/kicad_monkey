@@ -55,6 +55,7 @@ from .kicad_fp_arc import FpArc
 from .kicad_fp_circle import FpCircle
 from .kicad_fp_rect import FpRect
 from .kicad_fp_poly import FpPoly
+from .kicad_fp_curve import FpCurve
 from .kicad_model import Model, EmbeddedFile
 from .kicad_footprint_transform import FootprintTransform
 
@@ -76,6 +77,7 @@ _PCB_FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "fp_circles",
     "fp_rects",
     "fp_polys",
+    "fp_curves",
     "images",
     "tables",
     "barcodes",
@@ -101,6 +103,7 @@ _PCB_FOOTPRINT_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "FpCircle": "fp_circles",
     "FpRect": "fp_rects",
     "FpPoly": "fp_polys",
+    "FpCurve": "fp_curves",
     "Image": "images",
     "Table": "tables",
     "Barcode": "barcodes",
@@ -126,6 +129,7 @@ _FOOTPRINT_TO_SEXP_COLLECTIONS: tuple[str, ...] = (
     "fp_circles",
     "fp_rects",
     "fp_polys",
+    "fp_curves",
     "zones",
     "groups",
     "variants",
@@ -238,6 +242,7 @@ class Footprint:
     fp_circles: List[FpCircle] = field(default_factory=list)
     fp_rects: List[FpRect] = field(default_factory=list)
     fp_polys: List[FpPoly] = field(default_factory=list)
+    fp_curves: List[FpCurve] = field(default_factory=list)
     fp_texts: List[FpText] = field(default_factory=list)
     fp_text_boxes: List[FpTextBox] = field(default_factory=list)
     images: List[Image] = field(default_factory=list)
@@ -303,6 +308,7 @@ class Footprint:
         fp_circles = [FpCircle.from_sexp(c) for c in find_all_elements(sexp, 'fp_circle')]
         fp_rects = [FpRect.from_sexp(r) for r in find_all_elements(sexp, 'fp_rect')]
         fp_polys = [FpPoly.from_sexp(p) for p in find_all_elements(sexp, 'fp_poly')]
+        fp_curves = [FpCurve.from_sexp(c) for c in find_all_elements(sexp, 'fp_curve')]
         fp_texts = [FpText.from_sexp(t) for t in find_all_elements(sexp, 'fp_text')]
         fp_text_boxes = [FpTextBox.from_sexp(t) for t in find_all_elements(sexp, 'fp_text_box')]
         images = [Image.from_sexp(i) for i in find_all_elements(sexp, 'image')]
@@ -364,7 +370,7 @@ class Footprint:
         known_elements = {
             "footprint", "layer", "at", "transform", "locked", "uuid", "descr", "tags", "attr",
             "path", "sheetname", "sheetfile", "component_classes",
-            "property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly",
+            "property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
             "fp_text", "fp_text_box", "image", "table", "barcode", "dimension", "zone", "group",
             "variant", "model", "embedded_fonts", "embedded_files", "net_tie_pad_groups",
             "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups", "solder_mask_margin",
@@ -396,6 +402,7 @@ class Footprint:
             fp_circles=fp_circles,
             fp_rects=fp_rects,
             fp_polys=fp_polys,
+            fp_curves=fp_curves,
             fp_texts=fp_texts,
             fp_text_boxes=fp_text_boxes,
             images=images,

@@ -938,6 +938,8 @@ export interface BoardFootprintPlacement {
   x_nm: JavaScriptSafeInteger;
   y_nm: JavaScriptSafeInteger;
   angle_deg: number;
+  scale_x?: number;
+  scale_y?: number;
 }
 /**
  * Coordinate convention for the footprint plotter slice.

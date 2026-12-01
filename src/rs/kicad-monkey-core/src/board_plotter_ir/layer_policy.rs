@@ -60,6 +60,38 @@ struct ConnectedItem {
     conditional_pad: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FootprintPlacement {
+    x: f64,
+    y: f64,
+    angle: f64,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+impl FootprintPlacement {
+    fn map_point(self, lx: f64, ly: f64) -> (f64, f64) {
+        let sx = lx * self.scale_x;
+        let sy = ly * self.scale_y;
+        let angle = self.angle.to_radians();
+        (
+            sx * angle.cos() + sy * angle.sin() + self.x,
+            -sx * angle.sin() + sy * angle.cos() + self.y,
+        )
+    }
+
+    fn conjugate_scale(self, rel_orient_deg: f64) -> (f64, f64) {
+        let sx = self.scale_x.abs();
+        let sy = self.scale_y.abs();
+        let (s, c) = rel_orient_deg.to_radians().sin_cos();
+        (sx * c * c + sy * s * s, sx * s * s + sy * c * c)
+    }
+
+    fn linear_scale(self) -> f64 {
+        0.5 * (self.scale_x.abs() + self.scale_y.abs())
+    }
+}
+
 impl ConnectedItem {
     fn from_via(via: &PcbVia, copper_stack: &[String]) -> Self {
         let layers = copper_span_layers(&via.layers, copper_stack);
@@ -76,8 +108,7 @@ impl ConnectedItem {
         }
     }
 
-    fn from_pad(pad: &PcbPad, placement: (f64, f64, f64), copper_stack: &[String]) -> Self {
-        let (fp_x, fp_y, fp_angle) = placement;
+    fn from_pad(pad: &PcbPad, placement: FootprintPlacement, copper_stack: &[String]) -> Self {
         let layers = pad_copper_layers(&pad.layers, copper_stack);
         let span_layers = if pad_policy_applies(pad) {
             copper_stack.to_vec()
@@ -86,8 +117,8 @@ impl ConnectedItem {
         };
         Self {
             source_start: pad.source_range.start,
-            full_shapes: pad_shapes(pad, fp_x, fp_y, fp_angle),
-            hole_shapes: pad_hole_shapes(pad, fp_x, fp_y, fp_angle),
+            full_shapes: pad_shapes(pad, placement),
+            hole_shapes: pad_hole_shapes(pad, placement),
             conditional_layers: pad_conditional_layers(pad, &layers),
             span_layers,
             layers,
@@ -111,7 +142,7 @@ pub(super) struct BoardLayerFlashResolver {
     copper_stack: Vec<String>,
     routing_shapes: HashMap<RoutingKey, Vec<CopperShape>>,
     items_by_net: HashMap<NetKey, Vec<ConnectedItem>>,
-    footprint_placements: Vec<(f64, f64, f64)>,
+    footprint_placements: Vec<FootprintPlacement>,
 }
 
 impl BoardLayerFlashResolver {
@@ -126,12 +157,12 @@ impl BoardLayerFlashResolver {
         let footprint_placements = view
             .footprints()
             .map(|footprint| {
-                footprint.map(|footprint| {
-                    (
-                        footprint.at_x.unwrap_or_default(),
-                        footprint.at_y.unwrap_or_default(),
-                        footprint.angle.unwrap_or_default(),
-                    )
+                footprint.map(|footprint| FootprintPlacement {
+                    x: footprint.at_x.unwrap_or_default(),
+                    y: footprint.at_y.unwrap_or_default(),
+                    angle: footprint.angle.unwrap_or_default(),
+                    scale_x: footprint.effective_scale_x(),
+                    scale_y: footprint.effective_scale_y(),
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -491,12 +522,8 @@ fn net_key(net: &PcbNetRef) -> Option<NetKey> {
     })
 }
 
-fn transformed_pad_position(pad: &PcbPad, fp_x: f64, fp_y: f64, fp_angle: f64) -> (f64, f64) {
-    let angle = fp_angle.to_radians();
-    (
-        pad.at_x * angle.cos() + pad.at_y * angle.sin() + fp_x,
-        -pad.at_x * angle.sin() + pad.at_y * angle.cos() + fp_y,
-    )
+fn transformed_pad_position(pad: &PcbPad, placement: FootprintPlacement) -> (f64, f64) {
+    placement.map_point(pad.at_x, pad.at_y)
 }
 
 fn segment_shape(segment: &PcbSegment) -> CopperShape {
@@ -561,12 +588,14 @@ fn pad_conditional_layers(pad: &PcbPad, layers: &[String]) -> HashSet<String> {
         .collect()
 }
 
-fn pad_shapes(pad: &PcbPad, fp_x: f64, fp_y: f64, fp_angle: f64) -> Vec<CopperShape> {
-    let anchor = transformed_pad_position(pad, fp_x, fp_y, fp_angle);
+fn pad_shapes(pad: &PcbPad, placement: FootprintPlacement) -> Vec<CopperShape> {
+    let anchor = transformed_pad_position(pad, placement);
     let angle = -pad.angle.to_radians();
-    let center = place_local((pad.offset.x, pad.offset.y), anchor, angle);
-    let size_x = pad.size_x.abs();
-    let size_y = pad.size_y.abs();
+    let (lsx, lsy) = placement.conjugate_scale(pad.angle - placement.angle);
+    let lin = placement.linear_scale();
+    let center = place_local((pad.offset.x * lsx, pad.offset.y * lsy), anchor, angle);
+    let size_x = pad.size_x.abs() * if pad.shape == "circle" { lin } else { lsx };
+    let size_y = pad.size_y.abs() * if pad.shape == "circle" { lin } else { lsy };
     match pad.shape.as_str() {
         "circle" => vec![CopperShape::Circle {
             center,
@@ -601,13 +630,18 @@ fn pad_shapes(pad: &PcbPad, fp_x: f64, fp_y: f64, fp_angle: f64) -> Vec<CopperSh
     }
 }
 
-fn pad_hole_shapes(pad: &PcbPad, fp_x: f64, fp_y: f64, fp_angle: f64) -> Vec<CopperShape> {
-    let center = transformed_pad_position(pad, fp_x, fp_y, fp_angle);
+fn pad_hole_shapes(pad: &PcbPad, placement: FootprintPlacement) -> Vec<CopperShape> {
+    let center = transformed_pad_position(pad, placement);
     let Some(drill) = &pad.drill else {
         return Vec::new();
     };
-    let height = drill.height.unwrap_or(drill.width).abs();
-    let width = drill.width.abs();
+    let (lsx, lsy) = placement.conjugate_scale(pad.angle - placement.angle);
+    let lin = placement.linear_scale();
+    let raw_w = drill.width.abs();
+    let raw_h = drill.height.unwrap_or(drill.width).abs();
+    let is_round = (raw_w - raw_h).abs() <= GEOMETRY_TOLERANCE_MM;
+    let width = raw_w * if is_round { lin } else { lsx };
+    let height = raw_h * if is_round { lin } else { lsy };
     if width <= 0.0 || height <= 0.0 {
         return Vec::new();
     }

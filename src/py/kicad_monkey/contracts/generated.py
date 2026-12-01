@@ -542,6 +542,8 @@ class BoardFootprintPlacement(Struct, forbid_unknown_fields=True, frozen=True):
     x_nm: JavaScriptSafeInteger
     y_nm: JavaScriptSafeInteger
     angle_deg: float
+    scale_x: float | UnsetType = field(default=UNSET)
+    scale_y: float | UnsetType = field(default=UNSET)
 
 
 class BoardFootprintThickSegmentOperation(Struct, forbid_unknown_fields=True, frozen=True, tag="ThickSegment", tag_field="kind"):

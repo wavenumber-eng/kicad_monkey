@@ -19,9 +19,17 @@ Calibration and oracle verification target **KiCad 10.0.8** baseline S-expressio
 
 ---
 
-## KiCad 11 Compatibility — Three Clear Tiers
+## KiCad 11 Compatibility — Supported Features & Three Tiers
 
-KiCad 11 introduces new S-expression tokens and primitives on top of the KiCad 10 baseline. Rather than making vague "best-effort" claims, compatibility falls into three clear tiers:
+KiCad 11 introduces new S-expression tokens and primitives on top of the KiCad 10 baseline.
+
+### Supported KiCad 11 Features (Calibrated Against `kicad-cli 10.99.0`)
+
+- **Footprint affine `(transform ...)` (`20260616`)**: Full Python & Rust support for `(transform (translate X Y) (rotate A) (scale SX SY))` across `KiCadPcb`, Rust `PcbView`, Python & Rust Plotter IR (`BoardFootprintPlacement.scale_x`/`scale_y`), Python & Rust `FabView`, `k3`, and `vdoc` baking — including non-uniform circle/arc ellipse tessellation, pad scale conjugation, oval/round drill scaling, text size/thickness scaling, and post-scale arrowhead sizing. (3D STEP models stay unscaled, matching KiCad C++.)
+- **Stroke line endings / arrowheads (`start_shape` / `end_shape`, `20260710` sym / `20260818` sch & pcb)**: Full Python & Rust parsing, lossless round-trip, Plotter IR lowering, and `FabView` lowering for all five styles (`none`, `arrow`, `arrow_open`, `circle`, `square`) with auto `5 × line_width` sizing, custom `length`/`width`/`stroke`, body shortening on segments, arcs, open schematic/symbol polylines, and cubic Beziers (16-point Gauss-Legendre subdivision).
+- **Footprint Bezier curves (`fp_curve`)**: Supported across Python `FpCurve`, Rust `PcbView`, standalone & board Plotter IR, and Python & Rust `FabView`.
+
+For remaining KiCad 11 additions, compatibility falls into three clear tiers:
 
 ### Tier 1 — Preserved via Lossless Passthrough
 
@@ -46,17 +54,15 @@ The following KiCad 10/11 features are partially supported or not yet lowered ac
 
 | # | Feature Area | Current Status & Practical Impact |
 | --- | --- | --- |
-| **1** | **KiCad 11 footprint affine `(transform ...)` (`20260616`)** | Python `KiCadPcb` reads and writes native `(transform (translate X Y) (rotate A) (scale SX SY))` via `FootprintTransform` and supports unit-scale footprint-owned `vdoc` baking. Non-unit-scale footprint baking, version-gated child scaling/rotation in Plotter IR / `FabView`, and Rust `PcbView` `(transform ...)` decoding are still in progress. |
-| **2** | **KiCad 11 stroke line endings / arrowheads (`start_shape` / `end_shape`)** | Untyped/ignored in rendering and fabrication; strokes lower without arrowhead or cap shapes. |
-| **3** | **KiCad 11 native extruded 3D bodies** | Embedded and external STEP/STP models project via Geometer; native extruded 3D body primitives are not yet parsed. |
-| **4** | **Custom DRC rules (`.kicad_dru`) & schematic/PCB constraints** | `.kicad_dru` files are not parsed or evaluated; clearance/constraint checks remain KiCad's domain. |
-| **5** | **Schematic `rule_area` non-rect/poly shapes & constraint tokens** | Basic rectangular/polygonal `rule_area` outlines render in Plotter IR; extended shapes and constraint tokens are not modeled. |
-| **6** | **Footprint Bezier curves (`fp_curve`) & standalone `.kicad_mod` extended items** | Standard `fp_line`/`fp_arc`/`fp_circle`/`fp_rect`/`fp_poly` are supported; `fp_curve` Beziers and newer extended standalone items are not fully lowered across all paths. |
-| **7** | **Custom pad non-polygon / arc primitives in Python** | Rust `PcbPadCustomPrimitive` records typed `PcbPadPrimitiveGeometry`, while Python's custom pad model focuses on polygon primitives and does not lower all non-polygon/arc custom pad primitives. |
-| **8** | **Pad/via backdrill, tertiary drill, post-machining & teardrop copper in `FabView`** | Rust `PcbView` parses these metadata fields on pads/vias, but `FabView` / `FabViewData` does not yet emit separate backdrill/tertiary drill files, post-machining passes, or teardrop copper geometry. |
-| **9** | **PCB barcodes, images, dimensions, tables & `text_box`es in `FabView`; barcodes & board images in Plotter IR** | `FabView` / `FabViewData` lowers copper, mask, paste, silkscreen, tracks, pads, vias, zones, and stroke/font text — not PCB barcodes, raster images, dimensions, tables, or `text_box`es. Board Plotter IR lowers dimensions, tables, and `text_box`es, but does **not** yet lower PCB barcodes or board raster images (images are lowered in schematic Plotter IR only). |
-| **10** | **Zone fill smoothing & new fill modes (no zone re-fill engine)** | KiCad's cached `(filled_polygon ...)` geometry is lowered verbatim into Gerbers, IPC-2581B, SVG, and STEP. `kicad-monkey` does **not** run a copper-zone re-fill or smoothing engine. |
-| **11** | **Extended text `effects` / `font` / `justify` tokens** | Core KiCad 7–10 text sizing, bold/italic, mirror, thickness, line spacing, and justification are supported; newly added KiCad 11 `effects`/`font`/`justify` tokens are not yet modeled. |
+| **1** | **KiCad 11 native extruded 3D bodies** | Embedded and external STEP/STP models project via Geometer; native extruded 3D body primitives are not yet parsed. |
+| **2** | **Custom DRC rules (`.kicad_dru`) & schematic/PCB constraints** | `.kicad_dru` files are not parsed or evaluated; clearance/constraint checks remain KiCad's domain. |
+| **3** | **Schematic `rule_area` non-rect/poly shapes & constraint tokens** | Basic rectangular/polygonal `rule_area` outlines render in Plotter IR; extended shapes and constraint tokens are not modeled. |
+| **4** | **Standalone `.kicad_mod` extended items** | Standard `fp_line`/`fp_arc`/`fp_circle`/`fp_rect`/`fp_poly`/`fp_curve` are supported across Python and Rust; newer extended standalone `.kicad_mod` items (such as embedded zones or tables) are not lowered in standalone footprint IR. |
+| **5** | **Custom pad non-polygon / arc primitives in Python** | Rust `PcbPadCustomPrimitive` records typed `PcbPadPrimitiveGeometry`, while Python's custom pad model focuses on polygon primitives and does not lower all non-polygon/arc custom pad primitives. |
+| **6** | **Pad/via backdrill, tertiary drill, post-machining & teardrop copper in `FabView`** | Rust `PcbView` parses these metadata fields on pads/vias, but `FabView` / `FabViewData` does not yet emit separate backdrill/tertiary drill files, post-machining passes, or teardrop copper geometry. |
+| **7** | **PCB barcodes, images, dimensions, tables & `text_box`es in `FabView`; barcodes & board images in Plotter IR** | `FabView` / `FabViewData` lowers copper, mask, paste, silkscreen, tracks, pads, vias, zones, and stroke/font text — not PCB barcodes, raster images, dimensions, tables, or `text_box`es. Board Plotter IR lowers dimensions, tables, and `text_box`es, but does **not** yet lower PCB barcodes or board raster images (images are lowered in schematic Plotter IR only). |
+| **8** | **Zone fill smoothing & new fill modes (no zone re-fill engine)** | KiCad's cached `(filled_polygon ...)` geometry is lowered verbatim into Gerbers, IPC-2581B, SVG, and STEP. `kicad-monkey` does **not** run a copper-zone re-fill or smoothing engine. |
+| **9** | **Extended text `effects` / `font` / `justify` tokens** | Core KiCad 7–10 text sizing, bold/italic, mirror, thickness, line spacing, and justification are supported; newly added KiCad 11 `effects`/`font`/`justify` tokens are not yet modeled. |
 
 ---
 

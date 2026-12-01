@@ -750,6 +750,8 @@ fn contract_footprint_record(
         operations,
         placement: ContractBoardFootprintPlacement {
             angle_deg: record.placement.angle_deg,
+            scale_x: record.placement.scale_x,
+            scale_y: record.placement.scale_y,
             x_nm: safe_integer(record.placement.x_nm)?,
             y_nm: safe_integer(record.placement.y_nm)?,
         },

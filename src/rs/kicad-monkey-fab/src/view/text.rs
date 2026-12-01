@@ -2,7 +2,7 @@
 
 use crate::geom::{
     AreaKind, AreaShape, CoordNm, FabArea, FabLayerItems, FabStroke, Placement2D, Ring2D,
-    StrokeKind, StrokePath, fp_local_to_board_mm, mm_to_nm, pt_up,
+    StrokeKind, StrokePath, mm_to_nm, pt_up,
 };
 use crate::layer_map::LayerMap;
 use cad_text_realization::{
@@ -70,13 +70,15 @@ pub fn emit_footprint_text(
     if ft.hidden || ft.effects.hidden || ft.text.trim().is_empty() {
         return;
     }
-    let (bx, by) = fp_local_to_board_mm(
-        fp.at_x.unwrap_or(0.0),
-        fp.at_y.unwrap_or(0.0),
-        fp.angle.unwrap_or(0.0),
-        ft.at.x,
-        ft.at.y,
-    );
+    let (bx, by) = fp.map_local_mm(ft.at.x, ft.at.y);
+    let mut scaled_effects = ft.effects.clone();
+    if !fp.is_unit_scale() {
+        scaled_effects.font.size_x *= fp.effective_scale_x().abs();
+        scaled_effects.font.size_y *= fp.effective_scale_y().abs();
+        if let Some(t) = scaled_effects.font.thickness {
+            scaled_effects.font.thickness = Some(t * fp.linear_scale());
+        }
+    }
     let draw_angle = if ft.unlocked {
         ft.angle
     } else {
@@ -104,7 +106,7 @@ pub fn emit_footprint_text(
             x_mm: bx,
             y_mm: by,
             angle_deg: draw_angle,
-            effects: &ft.effects,
+            effects: &scaled_effects,
             render_cache_range: ft.render_cache_range.as_ref(),
             component: Some(comp_id),
             uuid,
@@ -127,13 +129,15 @@ pub fn emit_footprint_property(
     if !prop.graphical || prop.hidden || prop.effects.hidden || prop.value.trim().is_empty() {
         return;
     }
-    let (bx, by) = fp_local_to_board_mm(
-        fp.at_x.unwrap_or(0.0),
-        fp.at_y.unwrap_or(0.0),
-        fp.angle.unwrap_or(0.0),
-        prop.at.x,
-        prop.at.y,
-    );
+    let (bx, by) = fp.map_local_mm(prop.at.x, prop.at.y);
+    let mut scaled_effects = prop.effects.clone();
+    if !fp.is_unit_scale() {
+        scaled_effects.font.size_x *= fp.effective_scale_x().abs();
+        scaled_effects.font.size_y *= fp.effective_scale_y().abs();
+        if let Some(t) = scaled_effects.font.thickness {
+            scaled_effects.font.thickness = Some(t * fp.linear_scale());
+        }
+    }
     let draw_angle = if prop.unlocked {
         prop.angle
     } else {
@@ -161,7 +165,7 @@ pub fn emit_footprint_property(
             x_mm: bx,
             y_mm: by,
             angle_deg: draw_angle,
-            effects: &prop.effects,
+            effects: &scaled_effects,
             render_cache_range: prop.render_cache_range.as_ref(),
             component: Some(comp_id),
             uuid,

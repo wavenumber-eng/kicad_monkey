@@ -364,6 +364,9 @@ pub struct PcbNetRef {
     pub name: Option<String>,
 }
 
+/// First KiCad PCB file format version using footprint `(transform ...)` affine nodes.
+pub const FIRST_FOOTPRINT_TRANSFORM_VERSION: i64 = 20260616;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbFootprint {
     pub library_link: String,
@@ -373,6 +376,8 @@ pub struct PcbFootprint {
     pub at_x: Option<f64>,
     pub at_y: Option<f64>,
     pub angle: Option<f64>,
+    pub scale_x: Option<f64>,
+    pub scale_y: Option<f64>,
     pub locked: bool,
     pub placement_path: Option<String>,
     pub placement_sheet_name: Option<String>,
@@ -402,6 +407,72 @@ pub struct PcbFootprint {
     pub model_count: usize,
     pub embedded_file_count: usize,
     pub source_range: Range<usize>,
+}
+
+impl PcbFootprint {
+    #[must_use]
+    pub fn effective_scale_x(&self) -> f64 {
+        self.scale_x
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    #[must_use]
+    pub fn effective_scale_y(&self) -> f64 {
+        self.scale_y
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    #[must_use]
+    pub fn is_unit_scale(&self) -> bool {
+        (self.effective_scale_x() - 1.0).abs() <= 1e-9
+            && (self.effective_scale_y() - 1.0).abs() <= 1e-9
+    }
+
+    #[must_use]
+    pub fn is_uniform_scale(&self) -> bool {
+        let sx = self.effective_scale_x();
+        let sy = self.effective_scale_y();
+        (sx - sy).abs() <= 1e-9 * sx.abs().max(sy.abs()).max(1.0)
+    }
+
+    #[must_use]
+    pub fn linear_scale(&self) -> f64 {
+        let sx = self.effective_scale_x();
+        let sy = self.effective_scale_y();
+        if self.is_uniform_scale() {
+            sx
+        } else {
+            0.5 * (sx + sy)
+        }
+    }
+
+    /// Conjugate footprint `(sx, sy)` into a pad's local frame (`pad.cpp:scaleInChildFrame`).
+    #[must_use]
+    pub fn conjugate_pad_scale(&self, rel_orient_deg: f64) -> (f64, f64) {
+        let sx = self.effective_scale_x().abs();
+        let sy = self.effective_scale_y().abs();
+        if self.is_uniform_scale() {
+            return (sx, sy);
+        }
+        let (s, c) = rel_orient_deg.to_radians().sin_cos();
+        let c2 = c * c;
+        let s2 = s * s;
+        (sx * c2 + sy * s2, sx * s2 + sy * c2)
+    }
+
+    /// Map footprint-local `(lx, ly)` mm (`+Y` down) to board-space mm (`+Y` down).
+    #[must_use]
+    pub fn map_local_mm(&self, lx: f64, ly: f64) -> (f64, f64) {
+        let sx = lx * self.effective_scale_x();
+        let sy = ly * self.effective_scale_y();
+        let (sin, cos) = self.angle.unwrap_or(0.0).to_radians().sin_cos();
+        (
+            self.at_x.unwrap_or(0.0) + sx * cos + sy * sin,
+            self.at_y.unwrap_or(0.0) - sx * sin + sy * cos,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -519,6 +590,9 @@ pub struct PcbGraphic {
     pub solder_mask_margin: Option<f64>,
     pub stroke_width: Option<f64>,
     pub stroke_kind: Option<String>,
+    /// KiCad v11 (`20260818`) optional start/end stroke cap/arrowhead shapes.
+    pub start_shape: Option<crate::line_ending::LineEnding>,
+    pub end_shape: Option<crate::line_ending::LineEnding>,
     /// Actual richer/unknown declarations outside the ordinary shape projection.
     /// Includes unknown stroke leaves; source order and multiplicity are retained.
     pub extra_declarations: Vec<String>,

@@ -235,6 +235,152 @@ def circle_to_op(
     )
 
 
+def arc_to_ops(
+    arc: "SymArc",
+    *,
+    default_stroke_width_nm: int = DEFAULT_SYMBOL_BODY_STROKE_WIDTH_NM,
+) -> list[KiCadPlotterOp]:
+    """Convert a :class:`SymArc` into body + v11 line-ending IR ops."""
+    from .kicad_line_ending import (
+        arc_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
+
+    start_shape = getattr(arc, "start_shape", None)
+    end_shape = getattr(arc, "end_shape", None)
+    if not has_active_endings(start_shape, end_shape):
+        return [arc_to_op(arc, default_stroke_width_nm=default_stroke_width_nm)]
+    width_nm = stroke_width_nm(arc.stroke, default_width_nm=default_stroke_width_nm)
+    lw_mm = width_nm / 1_000_000.0
+    stroke_color = _stroke_color(arc.stroke)
+    fill_color = _fill_color(arc.fill, arc.stroke)
+    line_style = _stroke_line_style(arc.stroke)
+    orig_s = (float(arc.start_x), -float(arc.start_y))
+    orig_m = (float(arc.mid_x), -float(arc.mid_y))
+    orig_e = (float(arc.end_x), -float(arc.end_y))
+    short, st, et = arc_tangents_and_shortened(
+        orig_s, orig_m, orig_e, start_shape, end_shape, lw_mm
+    )
+    ops: list[KiCadPlotterOp] = []
+    if short is not None:
+        s_pt, m_pt, e_pt = short
+        ops.append(
+            styled_plotter_op(
+                KiCadPlotterOp.arc_three_point(
+                    start_x=mm_to_nm(s_pt[0]),
+                    start_y=mm_to_nm(s_pt[1]),
+                    mid_x=mm_to_nm(m_pt[0]),
+                    mid_y=mm_to_nm(m_pt[1]),
+                    end_x=mm_to_nm(e_pt[0]),
+                    end_y=mm_to_nm(e_pt[1]),
+                    fill=sym_fill_to_kicad_fill(arc.fill.type),
+                    width_nm=width_nm,
+                ),
+                stroke_color=stroke_color,
+                fill_color=fill_color,
+                line_style=line_style,
+            )
+        )
+    ops.extend(line_ending_plot_poly_ops(orig_s, st, start_shape, lw_mm, stroke_color=stroke_color))
+    ops.extend(line_ending_plot_poly_ops(orig_e, et, end_shape, lw_mm, stroke_color=stroke_color))
+    return ops
+
+
+def polyline_to_ops(
+    poly: "SymPolyline",
+    *,
+    default_stroke_width_nm: int = DEFAULT_SYMBOL_BODY_STROKE_WIDTH_NM,
+) -> list[KiCadPlotterOp]:
+    """Convert a :class:`SymPolyline` into body + v11 line-ending IR ops."""
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        polyline_tangents,
+        shorten_polyline_mm,
+    )
+
+    start_shape = getattr(poly, "start_shape", None)
+    end_shape = getattr(poly, "end_shape", None)
+    if not has_active_endings(start_shape, end_shape) or len(poly.points) < 2:
+        return [polyline_to_op(poly, default_stroke_width_nm=default_stroke_width_nm)]
+    pts_ir = [(float(x), -float(y)) for x, y in poly.points]
+    tangents = polyline_tangents(pts_ir)
+    if tangents is None:
+        return [polyline_to_op(poly, default_stroke_width_nm=default_stroke_width_nm)]
+    width_nm = stroke_width_nm(poly.stroke, default_width_nm=default_stroke_width_nm)
+    lw_mm = width_nm / 1_000_000.0
+    stroke_color = _stroke_color(poly.stroke)
+    fill_color = _fill_color(poly.fill, poly.stroke)
+    line_style = _stroke_line_style(poly.stroke)
+    short = shorten_polyline_mm(pts_ir, start_shape, end_shape, lw_mm)
+    ops: list[KiCadPlotterOp] = []
+    if short is not None and len(short) >= 2:
+        ops.append(
+            styled_plotter_op(
+                KiCadPlotterOp.plot_poly(
+                    points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
+                    fill=sym_fill_to_kicad_fill(poly.fill.type),
+                    width_nm=width_nm,
+                ),
+                stroke_color=stroke_color,
+                fill_color=fill_color,
+                line_style=line_style,
+            )
+        )
+    st, et = tangents
+    ops.extend(line_ending_plot_poly_ops(pts_ir[0], st, start_shape, lw_mm, stroke_color=stroke_color))
+    ops.extend(line_ending_plot_poly_ops(pts_ir[-1], et, end_shape, lw_mm, stroke_color=stroke_color))
+    return ops
+
+
+def bezier_to_ops(
+    bez: "SymBezier",
+    *,
+    default_stroke_width_nm: int = DEFAULT_SYMBOL_BODY_STROKE_WIDTH_NM,
+) -> list[KiCadPlotterOp]:
+    """Convert a :class:`SymBezier` into body + v11 line-ending IR ops."""
+    from .kicad_line_ending import (
+        bezier_tangents_and_shortened,
+        has_active_endings,
+        line_ending_plot_poly_ops,
+    )
+
+    start_shape = getattr(bez, "start_shape", None)
+    end_shape = getattr(bez, "end_shape", None)
+    if not has_active_endings(start_shape, end_shape) or len(bez.points) != 4:
+        op = bezier_to_op(bez, default_stroke_width_nm=default_stroke_width_nm)
+        return [op] if op is not None else []
+    width_nm = stroke_width_nm(bez.stroke, default_width_nm=default_stroke_width_nm)
+    lw_mm = width_nm / 1_000_000.0
+    stroke_color = _stroke_color(bez.stroke)
+    line_style = _stroke_line_style(bez.stroke)
+    pts_ir = [(float(x), -float(y)) for x, y in bez.points]
+    short, st, et = bezier_tangents_and_shortened(pts_ir, start_shape, end_shape, lw_mm)
+    ops: list[KiCadPlotterOp] = []
+    if short is not None:
+        ops.append(
+            styled_plotter_op(
+                KiCadPlotterOp.bezier_curve(
+                    start_x=mm_to_nm(short[0][0]),
+                    start_y=mm_to_nm(short[0][1]),
+                    ctrl1_x=mm_to_nm(short[1][0]),
+                    ctrl1_y=mm_to_nm(short[1][1]),
+                    ctrl2_x=mm_to_nm(short[2][0]),
+                    ctrl2_y=mm_to_nm(short[2][1]),
+                    end_x=mm_to_nm(short[3][0]),
+                    end_y=mm_to_nm(short[3][1]),
+                    width_nm=width_nm,
+                ),
+                stroke_color=stroke_color,
+                line_style=line_style,
+            )
+        )
+    ops.extend(line_ending_plot_poly_ops(pts_ir[0], st, start_shape, lw_mm, stroke_color=stroke_color))
+    ops.extend(line_ending_plot_poly_ops(pts_ir[3], et, end_shape, lw_mm, stroke_color=stroke_color))
+    return ops
+
+
 def arc_to_op(
     arc: "SymArc",
     *,
@@ -1029,19 +1175,16 @@ def subsymbol_to_record(
             circle_to_op(c, default_stroke_width_nm=default_stroke_width_nm)
         )
     for a in subsym.arcs:
-        append_body_op(
-            arc_to_op(a, default_stroke_width_nm=default_stroke_width_nm)
-        )
+        for op in arc_to_ops(a, default_stroke_width_nm=default_stroke_width_nm):
+            append_body_op(op)
     for p in subsym.polylines:
-        append_body_op(
-            polyline_to_op(
-                p,
-                default_stroke_width_nm=default_polyline_stroke_width_nm,
-            )
-        )
+        for op in polyline_to_ops(
+            p,
+            default_stroke_width_nm=default_polyline_stroke_width_nm,
+        ):
+            append_body_op(op)
     for b in subsym.beziers:
-        op = bezier_to_op(b, default_stroke_width_nm=default_stroke_width_nm)
-        if op is not None:
+        for op in bezier_to_ops(b, default_stroke_width_nm=default_stroke_width_nm):
             append_body_op(op)
     for t in subsym.texts:
         op = text_to_op(t, project_vars=project_vars)
