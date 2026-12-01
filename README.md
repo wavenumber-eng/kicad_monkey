@@ -5,14 +5,22 @@
 ## Install
 
 ```sh
-# Python library (Python 3.11–3.14)
+# Python library (Python 3.11–3.14) — pin ==YYYY.MM.DD for CI/production
 uv add kicad-monkey
 # or: pip install kicad-monkey
 
-# Companion CLI (kicad-cruncher / kcr)
+# Companion CLI (kicad-cruncher / kcr) from PyPI
 uv tool install kicad-cruncher
 kcr --version
+
+# Bleeding-edge kcr directly from GitHub main (matching kicad-monkey commit)
+uv tool install --force \
+  --from "git+https://github.com/wavenumber-eng/kicad_monkey.git@main#subdirectory=packages/kicad_cruncher" \
+  --with "git+https://github.com/wavenumber-eng/kicad_monkey.git@main" \
+  kicad-cruncher
 ```
+
+See the [Installation Guide](https://wavenumber-eng.github.io/kicad_monkey/guides/install.html) for pinning releases vs commit SHAs, `uvx` one-off trials, and Rust git dependencies.
 
 ### Two Clean Geometry Pipelines
 

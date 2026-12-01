@@ -75,6 +75,7 @@ def kicad_design_to_json(
     design: "KiCadDesign",
     *,
     include_indexes: bool = True,
+    include_pcb: bool = True,
 ) -> dict:
     """Build a KiCad-native design payload."""
     compiled_graph_payload = build_compiled_schematic_graph(design).to_json()
@@ -104,9 +105,10 @@ def kicad_design_to_json(
         "compiled_schematic_graph": compiled_graph_payload,
     }
 
-    pnp = _pnp_json(design, netlist)
-    if pnp is not None:
-        result["pnp"] = pnp
+    if include_pcb:
+        pnp = _pnp_json(design, netlist)
+        if pnp is not None:
+            result["pnp"] = pnp
 
     net_classes = _net_classes_json(netlist)
     if net_classes:

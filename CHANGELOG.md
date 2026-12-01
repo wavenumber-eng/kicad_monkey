@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Schematic-only design JSON (`include_pcb=False`)** (ported from `wavenumber-eng/kicad_monkey#32` by `@krishna-swaroop`):
+  `KiCadDesign.to_json(..., include_pcb=False)`, `to_json_text()`, and `save_json()` omit board-backed sections such as `pnp` without materializing a lazily attached `.kicad_pcb`. Default `include_pcb=True` preserves full-design JSON output.
+
 ## 2026.11.30
 
 - **Analytic `KiCadFabView` (`kicad_monkey.fab`) & Pure-Rust `kicad-monkey-fab`**:
