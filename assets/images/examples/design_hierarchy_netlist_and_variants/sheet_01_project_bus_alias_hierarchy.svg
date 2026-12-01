@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="297.0022mm" height="210.0072mm" viewBox="0 0 297.0022 210.0072">
+  <rect x="0" y="0" width="297.0022" height="210.0072" fill="#FFFFFF" />
+<g id="3c88a746-fc48-5646-886a-ca6fd56938e8:background" data-uuid="3c88a746-fc48-5646-886a-ca6fd56938e8:background" data-ref="sheet_header_background" data-primitive="drawing-sheet-background" data-source-kind="schematic" data-element-key="3c88a746-fc48-5646-886a-ca6fd56938e8:background">
+<g style="fill:#F5F4EFFF; stroke:#F5F4EFFF; stroke-width:0.0001; stroke-linecap:round; stroke-linejoin:round"><rect x="0" y="0" width="297.0022" height="210.0072" fill="#F5F4EFFF" stroke="#F5F4EFFF" stroke-width="0.0001" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<g id="397d2fe3-a1fa-5754-8c5a-03b55959cbc7" data-uuid="397d2fe3-a1fa-5754-8c5a-03b55959cbc7" data-ref="wire" data-primitive="wire" data-source-kind="schematic" data-element-key="397d2fe3-a1fa-5754-8c5a-03b55959cbc7">
+<g style="fill:none; stroke:#009600FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="79.38,58.42 99.38,58.42" fill="none" stroke="#009600FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<g id="791ff337-ec21-5db1-9964-af40bdcc311f" data-uuid="791ff337-ec21-5db1-9964-af40bdcc311f" data-ref="wire" data-primitive="wire" data-source-kind="schematic" data-element-key="791ff337-ec21-5db1-9964-af40bdcc311f">
+<g style="fill:none; stroke:#009600FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="79.38,63.5 99.38,63.5" fill="none" stroke="#009600FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<g id="5ef990b5-0db4-5998-845f-b157fc04c350" data-uuid="5ef990b5-0db4-5998-845f-b157fc04c350" data-ref="bus" data-primitive="bus" data-source-kind="schematic" data-element-key="5ef990b5-0db4-5998-845f-b157fc04c350">
+<g style="fill:none; stroke:#000084FF; stroke-width:0.3048; stroke-linecap:round; stroke-linejoin:round"><polyline points="101.92,60.96 119.38,60.96" fill="none" stroke="#000084FF" stroke-width="0.3048" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<g id="50725049-56b5-5d14-8090-262f68e56c3d" data-uuid="50725049-56b5-5d14-8090-262f68e56c3d" data-ref="bus_entry" data-primitive="bus-entry" data-source-kind="schematic" data-element-key="50725049-56b5-5d14-8090-262f68e56c3d">
+<g style="fill:none; stroke:#009600FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="99.38,63.5 101.92,60.96" fill="none" stroke="#009600FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<g id="8091c2d6-fa7c-56cc-9683-d73f39c39d95" data-uuid="8091c2d6-fa7c-56cc-9683-d73f39c39d95" data-ref="bus_entry" data-primitive="bus-entry" data-source-kind="schematic" data-element-key="8091c2d6-fa7c-56cc-9683-d73f39c39d95">
+<g style="fill:none; stroke:#009600FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="99.38,58.42 101.92,60.96" fill="none" stroke="#009600FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<g id="269082d6-bb6b-555c-93a6-024c83440115" data-uuid="269082d6-bb6b-555c-93a6-024c83440115" data-ref="label" data-primitive="label" data-source-kind="schematic" data-element-key="269082d6-bb6b-555c-93a6-024c83440115" data-text="CTRL_B">
+<text x="84.38" y="63.15075" font-size="1.6933" fill="#0F0F0FFF" textLength="6.8117" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">CTRL_B</text>
+</g>
+<g id="7bcac9d3-5c37-5828-a02e-c28798d403e8" data-uuid="7bcac9d3-5c37-5828-a02e-c28798d403e8" data-ref="label" data-primitive="label" data-source-kind="schematic" data-element-key="7bcac9d3-5c37-5828-a02e-c28798d403e8" data-text="{CTRL}">
+<text x="109.38" y="60.61075" font-size="1.6933" fill="#000084FF" textLength="5.8253" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">{CTRL}</text>
+</g>
+<g id="f6b4599b-8be7-5ec2-9cd4-902c4a4b8ae3" data-uuid="f6b4599b-8be7-5ec2-9cd4-902c4a4b8ae3" data-ref="label" data-primitive="label" data-source-kind="schematic" data-element-key="f6b4599b-8be7-5ec2-9cd4-902c4a4b8ae3" data-text="CTRL_A">
+<text x="84.38" y="58.07075" font-size="1.6933" fill="#0F0F0FFF" textLength="6.8117" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">CTRL_A</text>
+</g>
+<g id="87da791d-9b94-5c7e-b44c-f030136ab2b5" data-uuid="87da791d-9b94-5c7e-b44c-f030136ab2b5" data-ref="symbol_instance" data-primitive="symbol" data-source-kind="schematic" data-element-key="87da791d-9b94-5c7e-b44c-f030136ab2b5" data-component="TP1" data-designator="TP1" data-component-uid="87da791d-9b94-5c7e-b44c-f030136ab2b5" data-component-uuid="87da791d-9b94-5c7e-b44c-f030136ab2b5" data-symbol-library-ref="SYNTH_TERMINAL" data-symbol-unit="1" data-symbol-convert="1" data-symbol-role="component" data-in-bom="true" data-on-board="true" data-dnp="false" data-exclude-from-sim="false" data-in-pos-files="true">
+<g id="4309841b-e755-56a6-9071-cbad92612b5d" data-uuid="4309841b-e755-56a6-9071-cbad92612b5d" data-ref="symbol_pin" data-object-id="4309841b-e755-56a6-9071-cbad92612b5d" data-primitive="pin" data-object-type="pin" data-pin="1" data-symbol-uuid="87da791d-9b94-5c7e-b44c-f030136ab2b5" data-designator="TP1">
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="76.84,58.42 79.38,58.42" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="78.11" y="58.0644" font-size="1.6933" fill="#A90000FF" textLength="0.9876" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">1</text>
+</g>
+<text x="77.216" y="53.467" font-size="1.6933" fill="#006464FF" textLength="3.2582" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">TP1</text>
+<text x="84.074" y="55.499" font-size="1.6933" fill="#006464FF" textLength="15.992" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">SYNTH_TERMINAL</text>
+</g>
+<g id="bee00c42-7288-5bfe-8503-0e735347746c" data-uuid="bee00c42-7288-5bfe-8503-0e735347746c" data-ref="symbol_instance" data-primitive="symbol" data-source-kind="schematic" data-element-key="bee00c42-7288-5bfe-8503-0e735347746c" data-component="TP2" data-designator="TP2" data-component-uid="bee00c42-7288-5bfe-8503-0e735347746c" data-component-uuid="bee00c42-7288-5bfe-8503-0e735347746c" data-symbol-library-ref="SYNTH_TERMINAL" data-symbol-unit="1" data-symbol-convert="1" data-symbol-role="component" data-in-bom="true" data-on-board="true" data-dnp="false" data-exclude-from-sim="false" data-in-pos-files="true">
+<g id="941c7699-b393-57fa-a869-c44588932d6c" data-uuid="941c7699-b393-57fa-a869-c44588932d6c" data-ref="symbol_pin" data-object-id="941c7699-b393-57fa-a869-c44588932d6c" data-primitive="pin" data-object-type="pin" data-pin="1" data-symbol-uuid="bee00c42-7288-5bfe-8503-0e735347746c" data-designator="TP2">
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="76.84,63.5 79.38,63.5" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="78.11" y="63.1444" font-size="1.6933" fill="#A90000FF" textLength="0.9876" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">1</text>
+</g>
+<text x="78.74" y="65.405" font-size="1.6933" fill="#006464FF" textLength="3.2582" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">TP2</text>
+<text x="85.344" y="67.437" font-size="1.6933" fill="#006464FF" textLength="15.992" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">SYNTH_TERMINAL</text>
+</g>
+<g id="200c9cfe-1b08-56b8-850b-f77c1e9e7f43" data-uuid="200c9cfe-1b08-56b8-850b-f77c1e9e7f43" data-ref="sheet" data-primitive="sheet-symbol" data-source-kind="schematic" data-element-key="200c9cfe-1b08-56b8-850b-f77c1e9e7f43" data-sheet-name="MEMBER_SHEET" data-sheet-file="member_sheet.kicad_sch" data-at-x-nm="119380000" data-at-y-nm="53340000" data-size-x-nm="25400000" data-size-y-nm="15240000">
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><rect x="119.38" y="53.34" width="25.4" height="15.24" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><rect x="119.38" y="53.34" width="25.4" height="15.24" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g id="68fdae55-2802-56d4-b793-30233e9b4004" data-uuid="68fdae55-2802-56d4-b793-30233e9b4004" data-ref="sheet_pin" data-object-id="68fdae55-2802-56d4-b793-30233e9b4004" data-primitive="sheet-entry" data-object-type="sheet-pin" data-sheet-uuid="200c9cfe-1b08-56b8-850b-f77c1e9e7f43" data-sheet-name="MEMBER_SHEET" data-sheet-file="member_sheet.kicad_sch" data-pin="{CTRL}" data-pin-name="{CTRL}" data-shape="input">
+<text x="120.8405" y="61.595" font-size="1.6933" fill="#000084FF" textLength="5.8253" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">{CTRL}</text>
+<g style="fill:none; stroke:#006464FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="120.65,60.96 120.015,60.325 119.38,60.325 119.38,61.595 120.015,61.595 120.65,60.96" fill="none" stroke="#006464FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+<text x="126.746" y="52.959" font-size="1.6933" fill="#006464FF" textLength="14.7091" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">MEMBER_SHEET</text>
+<text x="131.064" y="70.739" font-size="1.6933" fill="#725600FF" textLength="24.0904" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">File: member_sheet.kicad_sch</text>
+</g>
+<g id="3c88a746-fc48-5646-886a-ca6fd56938e8" data-uuid="3c88a746-fc48-5646-886a-ca6fd56938e8" data-ref="sheet_header" data-primitive="drawing-sheet" data-source-kind="schematic" data-element-key="3c88a746-fc48-5646-886a-ca6fd56938e8">
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><rect x="177.0022" y="166.0072" width="108" height="32" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><rect x="10" y="10" width="277.0022" height="190.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><rect x="12" y="12" width="273.0022" height="186.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="60,12 60,10" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="110,12 110,10" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="160,12 160,10" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="210,12 210,10" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="260,12 260,10" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="35" y="11.65" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">1</text>
+<text x="85" y="11.65" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">2</text>
+<text x="135" y="11.65" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">3</text>
+<text x="185" y="11.65" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">4</text>
+<text x="235" y="11.65" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">5</text>
+<text x="285" y="11.65" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">6</text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="60,198.0072 60,200.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="110,198.0072 110,200.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="160,198.0072 160,200.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="210,198.0072 210,200.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="260,198.0072 260,200.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="35" y="199.6572" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">1</text>
+<text x="85" y="199.6572" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">2</text>
+<text x="135" y="199.6572" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">3</text>
+<text x="185" y="199.6572" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">4</text>
+<text x="235" y="199.6572" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">5</text>
+<text x="285" y="199.6572" font-size="1.7333" fill="#840000FF" textLength="1.0109" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">6</text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="10,60 12,60" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="10,110 12,110" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="10,160 12,160" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="11" y="35.65" font-size="1.7333" fill="#840000FF" textLength="1.2129" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">A</text>
+<text x="11" y="85.65" font-size="1.7333" fill="#840000FF" textLength="1.2129" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">B</text>
+<text x="11" y="135.65" font-size="1.7333" fill="#840000FF" textLength="1.3132" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">C</text>
+<text x="11" y="185.65" font-size="1.7333" fill="#840000FF" textLength="1.3132" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">D</text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="287.0022,60 285.0022,60" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="287.0022,110 285.0022,110" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="287.0022,160 285.0022,160" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="286.0022" y="35.65" font-size="1.7333" fill="#840000FF" textLength="1.2129" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">A</text>
+<text x="286.0022" y="85.65" font-size="1.7333" fill="#840000FF" textLength="1.2129" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">B</text>
+<text x="286.0022" y="135.65" font-size="1.7333" fill="#840000FF" textLength="1.3132" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">C</text>
+<text x="286.0022" y="185.65" font-size="1.7333" fill="#840000FF" textLength="1.3132" lengthAdjust="spacingAndGlyphs" text-anchor="middle" style="font-family: &quot;Arial&quot;">D</text>
+<text x="200.0022" y="193.8572" font-size="2" fill="#840000FF" textLength="5.598" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">Date: </text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="177.0022,194.5072 285.0022,194.5072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="178.0022" y="196.6572" font-size="2" fill="#840000FF" textLength="18.7769" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">KiCad E.D.A. 10.0.8</text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="177.0022,191.5072 285.0022,191.5072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="263.0022" y="193.8572" font-size="2" fill="#840000FF" textLength="5.1305" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-weight: bold; font-family: &quot;Arial&quot;">Rev: </text>
+<text x="178.0022" y="193.8572" font-size="2" fill="#840000FF" textLength="7.698" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">Size: A4</text>
+<text x="263.0022" y="196.6572" font-size="2" fill="#840000FF" textLength="5.8325" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">Id: 1/2</text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="177.0022,187.5072 285.0022,187.5072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="178.0022" y="190.3072" font-size="2.6666" fill="#840000FF" textLength="7.4113" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-style: italic; font-weight: bold; font-family: &quot;Arial&quot;">Title: </text>
+<text x="178.0022" y="186.4572" font-size="2" fill="#840000FF" textLength="40.426" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">File: project_bus_alias_hierarchy.kicad_sch</text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="177.0022,181.5072 285.0022,181.5072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<text x="178.0022" y="183.7572" font-size="2" fill="#840000FF" textLength="7.232" lengthAdjust="spacingAndGlyphs" text-anchor="start" style="font-family: &quot;Arial&quot;">Sheet: /</text>
+<text x="178.0022" y="180.7572" font-size="2" fill="#840000FF" text-anchor="start" style="font-weight: bold; font-family: &quot;Arial&quot;"></text>
+<text x="178.0022" y="177.7572" font-size="2" fill="#840000FF" text-anchor="start" style="font-family: &quot;Arial&quot;"></text>
+<text x="178.0022" y="174.7572" font-size="2" fill="#840000FF" text-anchor="start" style="font-family: &quot;Arial&quot;"></text>
+<text x="178.0022" y="171.7572" font-size="2" fill="#840000FF" text-anchor="start" style="font-family: &quot;Arial&quot;"></text>
+<text x="178.0022" y="168.7572" font-size="2" fill="#840000FF" text-anchor="start" style="font-family: &quot;Arial&quot;"></text>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="197.0022,191.5072 197.0022,194.5072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#840000FF; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="261.0022,191.5072 261.0022,198.0072" fill="none" stroke="#840000FF" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+</g>
+</svg>

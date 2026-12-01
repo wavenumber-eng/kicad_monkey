@@ -1,0 +1,97 @@
+(kicad_sch
+  (version 20260306
+  )
+  (generator "eeschema"
+  )
+  (generator_version "10.0"
+  )
+  (uuid "3e97fb91-4a1d-5f6d-808d-db38c0aeda3d"
+  )
+  (paper "A4"
+  )
+  (title_block
+    (title "4-Layer Controlled-Impedance Reference Design")
+    (date "2026-12-01")
+    (rev "1.0")
+    (company "kicad-monkey showcase")
+  )
+  (lib_symbols
+  )
+  (junction
+    (at 88.9 101.6)
+    (diameter 0)
+    (color 0 0 0 0)
+    (uuid "7e335e03-1d8c-5ca5-9941-e0d98898148f")
+  )
+  (wire
+    (pts (xy 50.8 55.88) (xy 114.3 55.88) )
+    (stroke (width 0) (type default) )
+    (uuid "ec233d30-02a9-504d-b441-adb25d05695f")
+  )
+  (wire
+    (pts (xy 50.8 66.04) (xy 114.3 66.04) )
+    (stroke (width 0) (type default) )
+    (uuid "421e610f-64f6-5ed1-8a8f-06681e4bd0a5")
+  )
+  (wire
+    (pts (xy 50.8 71.12) (xy 114.3 71.12) )
+    (stroke (width 0) (type default) )
+    (uuid "7558c3bf-8ff6-574e-bcdc-ea9cc0bf4dbe")
+  )
+  (wire
+    (pts (xy 50.8 81.28) (xy 114.3 81.28) )
+    (stroke (width 0) (type default) )
+    (uuid "e5144d93-b2ce-5f33-a8b5-7cab4e7e14ee")
+  )
+  (wire
+    (pts (xy 50.8 86.36) (xy 114.3 86.36) )
+    (stroke (width 0) (type default) )
+    (uuid "ed957bcc-91f0-5681-9a35-cb8c25114c79")
+  )
+  (wire
+    (pts (xy 50.8 96.52) (xy 114.3 96.52) )
+    (stroke (width 0) (type default) )
+    (uuid "68760cb1-bcc4-503e-bd73-57ce1455d17c")
+  )
+  (wire
+    (pts (xy 50.8 101.6) (xy 114.3 101.6) )
+    (stroke (width 0) (type default) )
+    (uuid "c2ac8c94-2462-5a88-a053-742513db6f79")
+  )
+  (label "RF_IN"
+    (at 63.5 55.88 0)
+    (uuid "9ef19820-8296-5637-aae2-0d77c8311b02")
+  )
+  (label "USB_D+"
+    (at 63.5 66.04 0)
+    (uuid "ee45b4c2-fc5e-54ff-8383-fca24e1302da")
+  )
+  (label "USB_D-"
+    (at 63.5 71.12 0)
+    (uuid "6f64a456-6844-5699-b87d-d8475df195cc")
+  )
+  (label "MDI0_P"
+    (at 63.5 81.28 0)
+    (uuid "49c4c95a-bf2b-53c6-b080-245737869018")
+  )
+  (label "MDI0_N"
+    (at 63.5 86.36 0)
+    (uuid "0e003691-1415-52df-9390-c5395094ff83")
+  )
+  (label "+3V3"
+    (at 63.5 96.52 0)
+    (uuid "e0d53d6f-5a5c-5723-acf7-607de4fd68db")
+  )
+  (label "GND"
+    (at 63.5 101.6 0)
+    (uuid "afc36f99-6907-5837-a44f-83e8078fafdd")
+  )
+  (text "4-Layer Controlled-Impedance Reference: RF 50R, USB 90R Diff, ETH 100R Diff, 3V3 Power"
+    (exclude_from_sim no)
+    (at 40.64 35.56 0)
+    (effects (font (size 2 2) ) )
+    (uuid "f4d427ca-ebfc-538a-926a-d2b270bddbba")
+  )
+  (embedded_fonts no
+  )
+)

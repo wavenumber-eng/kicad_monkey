@@ -1237,7 +1237,7 @@
   },
   "schema": "kicad_monkey.pcb.svg.enrichment.a0",
   "source": {
-    "kicad_pcb_file": "C:\\eli\\agent-worktrees\\kicad-cli-cleanup-20261130\\cad\\kicad_monkey\\public_release\\examples\\fab_virtual_layers\\virtual_fab_layers.kicad_pcb"
+    "kicad_pcb_file": "virtual_fab_layers.kicad_pcb"
   },
   "view": {
     "included_layers": [

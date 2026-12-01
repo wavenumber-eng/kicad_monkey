@@ -1,0 +1,81 @@
+> [!WARNING] **Opposite Write Defaults: `clean` vs `embed-models`**
+> - **`kcr pcb clean` is DRY-RUN / PLAN BY DEFAULT**: it prints a JSON cleanup plan to stdout and touches nothing on disk until you pass **`--apply`**.
+> - **`kcr pcb embed-models` WRITES IN PLACE BY DEFAULT**: it modifies the target `.kicad_pcb` or `.kicad_mod` immediately unless you pass **`--dry-run`** or redirect output with **`-o <path>`**.
+
+Running `kcr pcb` without a subcommand prints help to stderr and exits with code `2`.
+
+<!-- after-options -->
+
+## Configuring `pcb clean`
+
+`kcr pcb clean` runs the shared safe documentation-layer cleanup engine (the exact same engine used by [`kcr vdoc`](vdoc.md)) against a `.kicad_pcb`, `.kicad_pro`, `.kicad_mod`, or `.pretty` footprint library, emitting a structured JSON plan (`kicad_cruncher.pcb.clean.plan.a0`) or mutation report to stdout.
+
+### Config Discovery & `pcb.clean.config`
+- **Explicit `--config <path>` only**: `kcr pcb clean` **never** auto-discovers or auto-creates a config file; omitting `--config` uses built-in defaults.
+- `--write-config <path>` writes the commented starter `pcb.clean.config` template and exits `0`.
+
+Schema contract: `kicad_cruncher.pcb.clean.config.a0`.
+
+```jsonc
+{
+  "schema": "kicad_cruncher.pcb.clean.config.a0",
+  "targets": {
+    "user_layers": true,             // Reset custom KiCad User.N display names on matched layers
+    "generated_graphics": true,      // Remove generated cleanup metadata graphics
+    "footprint_graphics": true,      // Remove matching footprint-local doc graphics
+    "board_graphics": false,         // Disabled by default (enabled in kcr vdoc)
+    "reference_fields": true,        // Hide visible Reference fields on matched layers
+    "value_fields": true             // Hide visible Value fields on matched layers
+  },
+  "safety": {
+    "protect_pads": true,            // Never remove pads
+    "protect_models": true,          // Never remove 3D models
+    "protect_mandatory_fields": true,// Never delete Reference/Value fields (hide only)
+    "require_explicit_apply": true
+  },
+  "layers": {
+    "include": ["*.User", "User.*", "*.Fab"],
+    "exclude": ["F.Cu", "B.Cu", "In*.Cu", "Edge.Cuts"]
+  },
+  "metadata": {
+    "field_name": "ALX_HLR_META",    // Legacy compatibility field name used to tag cleanup metadata
+    "schema": "kicad_cruncher.pcb_clean.metadata.a0"
+  }
+}
+```
+
+### `pcb clean` Conflict & Safety Rules
+1. **`layers.exclude` ALWAYS beats `layers.include`**: any layer matching an `exclude` glob is unconditionally protected even if it also matches an `include` glob.
+2. **Mandatory fields are hidden, never deleted**: `Reference` and `Value` properties on cleaned layers are marked `(hide yes)` rather than removed, preserving schematic/PCB identity.
+3. **`--dry-run` vs `--apply`**: mutually exclusive; omitting both behaves as plan/dry-run and never writes files.
+
+---
+
+## How `pcb embed-models` Resolves & Locks Boards
+
+Resolves external STEP/STP 3D models — including `.wrl` references that have a sibling `.step` or `.stp` file beside them — and embeds them directly into a `.kicad_pcb` (deduplicated by SHA-256 at board scope) or standalone `.kicad_mod` (at footprint scope) using **KiCad 10.0.8 native encoding** (one-shot zstd level 15 with frame content size + KiCad legacy-tail MMH3-128 checksum).
+
+### 3D Model Discovery
+By default, `kcr pcb embed-models` searches:
+1. `${KIPRJMOD}` and paths relative to the board/project.
+2. Installed KiCad 3D libraries, `kicad_common.json` environment variables, and `system.extra_3d_search_dirs` (disable with `--no-installed-kicad` for hermetic CI runs).
+3. Process environment variables (`KICAD10_3DMODEL_DIR`, `KICAD9_3DMODEL_DIR`, etc.).
+4. Any explicit repeatable `--model-search-dir <DIR>` roots.
+
+Inspect your workstation's resolved 3D paths with [`kcr kicad prefs`](kicad.md).
+
+### `pcb embed-models` Safety Guards & Conflict Rules
+1. **KiCad `.lck` lock-file guard**:
+   - Before any **in-place** write, `kcr pcb embed-models` checks for KiCad lock files (`~<file>.lck`, `.<file>.lck`, `<file>.lck`, `~<stem>.kicad_pro.lck`, `<stem>.kicad_pro.lck`) beside the target board — **and**, when `--update-project-library` is set, pre-validates lock files on every touched local `.kicad_mod` *before* mutating the board on disk so partial writes never occur.
+   - Refuses with exit code `1` if any lock file exists. Bypass safely by closing KiCad, using `--dry-run`, or writing to a separate file with `-o <path>`.
+2. **`--update-project-library` + `-o` conflict**:
+   - Combining `--update-project-library` with `-o <path>` is **rejected** unless `--dry-run` is also passed, preventing a detached output board from mutating live project-local `.pretty` library files.
+3. **`--backup` is in-place only**:
+   - `--backup` writes `<input>.bak` only when editing in place; when `-o <path>` targets a separate file, the original input is untouched so no `.bak` is created.
+4. **Never converts VRML (`.wrl`) meshes**:
+   - If a `.wrl` reference has a sibling `.step`/`.stp`, it is upgraded and embedded cleanly. Truly WRL-only references are left untouched and reported as `wrl_only` warnings (never lossily mesh-converted).
+5. **`--re-embed`, `--prune-unused`, and `--refs` semantics**:
+   - `--re-embed` re-encodes legacy embedded STEP payloads into KiCad 10.0.8 native zstd-15 + MMH3-128 format, consolidates footprint-level embedded STEP copies up to deduplicated board scope, and prunes orphaned `type=model` entries.
+   - `--prune-unused` removes unreferenced `type=model` `embedded_files` entries while **always preserving** embedded fonts, worksheets, other non-model assets, WRL entries, and payloads referenced by footprints outside `--refs`.
+   - `--refs U4 U5` limits embedding to the listed designators (unselected footprints remain untouched).
+   - `--json` emits the structured `kicad_cruncher.pcb_embed_models.a0` summary to stdout.

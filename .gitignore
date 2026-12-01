@@ -14,10 +14,6 @@ node_modules/
 rack_results/
 tests/**/output/
 tests/.cache/
-tests/corpus/kicad.zip
-tests/corpus/kicad/
-tests/corpus/.unpacked/
-tests/corpus/*.tmp.zip
 docs/plans/
 docs/research/
 temp/

@@ -45,8 +45,8 @@ All **17 canonical virtual layer keys** — plus convenience aliases
 | `ASSEMBLY_OUTLINES_BOTTOM` | Bottom Component Outlines | `assembly_drawing` | `bottom` | `.GAB` | `B.Fab` *(`User.7` in `user_only`)* | `#1F2937` |
 | `ASSEMBLY_DESIGNATORS_TOP` | Top Component Designators | `assembly_drawing` | `top` | `.GADT` | `F.Fab` *(`User.6`/`User.8` in `fab_outlines`/`user_only`)* | `#111827` |
 | `ASSEMBLY_DESIGNATORS_BOTTOM` | Bottom Component Designators | `assembly_drawing` | `bottom` | `.GADB` | `B.Fab` *(`User.7`/`User.9` in `fab_outlines`/`user_only`)* | `#111827` |
-| `PAD_LABELS_TOP` | Top Pad Labels | `pad_labels` | `top` | `.GPLT` | `User.Eco1` | `#C2410C` |
-| `PAD_LABELS_BOTTOM` | Bottom Pad Labels | `pad_labels` | `bottom` | `.GPLB` | `User.Eco2` | `#C2410C` |
+| `PAD_LABELS_TOP` | Top Pad Labels | `pad_labels` | `top` | `.GPLT` | `Eco1.User` | `#C2410C` |
+| `PAD_LABELS_BOTTOM` | Bottom Pad Labels | `pad_labels` | `bottom` | `.GPLB` | `Eco2.User` | `#C2410C` |
 
 ### Cross-Format Lowering Behavior
 
@@ -827,7 +827,7 @@ from kicad_monkey.fab import (
 pcb = KiCadPcb.from_file("virtual_fab_layers.kicad_pcb")
 opts = BakeVirtualLayersOptions(
     layers=("CUTOUTS", "PIN1_TOP", "DIODES_TOP", "ASSEMBLY_OUTLINES_TOP", "PAD_LABELS_TOP"),
-    layer_map={"PAD_LABELS_TOP": "User.Eco1"},
+    layer_map={"PAD_LABELS_TOP": "Eco1.User"},
     virtual_options=VirtualLayerOptions(dnp_mode="crossout"),
 )
 

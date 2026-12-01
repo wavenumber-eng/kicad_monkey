@@ -14,6 +14,7 @@ Public entry points:
 
 from __future__ import annotations
 
+from kicad_monkey.fab._fab_micro_step import FabMicroStepOptions, MicroStepStats
 from kicad_monkey.fab.fab import (
     BomOptions,
     ContextOptions,
@@ -133,6 +134,7 @@ __all__ = (
     "DiodeType",
     "Fab",
     "FabFile",
+    "FabMicroStepOptions",
     "FabOmitted",
     "FabOutput",
     "FabView",
@@ -145,6 +147,7 @@ __all__ = (
     "Ipc2581Options",
     "JsonFabView",
     "KiCadFabView",
+    "MicroStepStats",
     "NcDrillOptions",
     "PadLabelLayerOptions",
     "PadLabelOrientation",

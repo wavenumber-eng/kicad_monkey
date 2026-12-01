@@ -1,134 +1,99 @@
-# Format Contracts, JSON Schemas & TypeSpec
+# Why TypeSpec & Contract Architecture
 
-`kicad-monkey` and `kicad-cruncher` publish versioned, machine-verifiable wire
-contracts for analytic fabrication views, Plotter IR display lists, compiled
-schematic graphs, design-review manifests, and CLI JSONC configuration files.
+Hardware CAD toolkits rarely stay single-language for long. `kicad-monkey` parses KiCad S-expressions in **Python** and **Rust**, compiles hierarchical schematic graphs and Plotter IR display lists for **TypeScript** web viewers, emits whole-nanometre fabrication views for **Gerber / Excellon / IPC-2581B / Micro-STEP**, and hands structured manifests to **CI pipelines and AI design-review agents**.
 
-The `schema` string in each payload is the **contract version**; the Python and
-Rust package versions are release metadata and are intentionally separate from
-these schema IDs. Any incompatible payload-shape change requires a new schema
-ID unless the existing contract already allows it without changing field
-meaning.
+Whenever a polyglot toolkit passes ad-hoc JSON dictionaries across those boundaries, silent wire drift sets in almost immediately:
+
+- A Python serializer starts emitting `null` where Rust expected an omitted key.
+- An integer nanometre coordinate crosses `2^53 - 1` and silently loses precision inside a JavaScript viewer.
+- A union discriminator is renamed in one language while a downstream consumer still matches the old string.
+- Documentation falls three releases behind the actual payload because nobody wants to audit ten thousand lines of hand-maintained JSON Schema.
+
+Formal wire contracts solve this by putting the **shape of the bytes on the wire** in one auditable place and treating every language binding as a mechanically verified projection of that shape.
+
+---
 
 ## Why TypeSpec?
 
-Wire contracts in `kicad-monkey` are authored in **TypeSpec** (`.tsp`) and
-compiled to standard **JSON Schema Draft 2020-12** (`.schema.json`), rather
-than hand-writing thousands of lines of raw JSON Schema.
-
-When a toolkit emits structured JSON for downstream tools — viewers, BOM/ERP
-pipelines, DRC checkers, diff tools, web apps, or AI design-review agents —
-hand-maintaining raw JSON Schema alongside Python serializers, Rust structs,
-and documentation inevitably drifts: fields flip between optional and nullable,
-integer bounds or tagged-union discriminators diverge, and nested `$defs` /
-`anyOf` / `unevaluatedProperties` boilerplate becomes difficult to audit.
-Authoring each wire contract once in TypeSpec eliminates that drift.
+New and revised wire contracts in `kicad-monkey` are authored in **TypeSpec** (`.tsp`) and compiled to standard **JSON Schema Draft 2020-12** (`.json`), which then drives code generation for Rust, Python, and TypeScript. TypeSpec reads like concise, reviewable type definitions rather than verbose `$defs` / `anyOf` / `unevaluatedProperties` boilerplate, while still emitting standard JSON Schema that any Draft 2020-12 validator can consume with zero TypeSpec toolchain installed.
 
 ### Wire Shape vs. Adapter Boundary
 
-`kicad-monkey` cleanly separates **wire shape** from **runtime behavior**:
+`kicad-monkey` draws a sharp line between **what crosses the wire** and **what lives in runtime code**:
 
 ```text
 TypeSpec (.tsp): single source of truth for wire shape
-  ├── compiled JSON Schema (.schema.json, Draft 2020-12)
-  ├── generated Python transport structs (msgspec, strict decode/encode)
-  └── generated Rust contract structs (serde / schemars via typify)
+  │
+  ▼  @typespec/json-schema (Draft 2020-12, sealed objects, warn-as-error)
+Compiled JSON Schema (.json)
+  ├── Rust      : kicad-monkey-contracts  (strict serde structs, zero schemars)
+  ├── Python    : kicad_monkey.contracts.generated  (frozen msgspec.Struct)
+  └── TypeScript: src/ts/kicad_monkey/contracts/generated/  (zero-any strict TS)
           │
           ▼
-Handwritten Python & Rust adapters
-  ├── UTF-8 framing & resource ceilings (byte, count, and recursion limits)
-  ├── cross-field semantic invariants & schema migration checks
-  └── public APIs (KiCadFabView, KiCadPcb, KiCadSchematic, kcr CLI)
+Handwritten Python, Rust & TypeScript adapters
+  ├── UTF-8 / surrogate framing, duplicate-key rejection, finite-float preflight
+  ├── cross-field semantic invariants & resource budgets
+  ├── out-of-band binary slot transport (source bundles, font payloads)
+  └── public APIs (KiCadPcb, PcbView, KiCadFabView, kcr / k3 CLIs)
 ```
 
-- **What TypeSpec owns**: exact JSON structure, required vs. optional vs.
-  nullable fields, literal `schema` version tokens (`kicad_monkey.fab_view.a0`,
-  etc.), discriminated unions, whole-nanometre integer ranges, and closed vs.
-  open object policies.
-- **What handwritten adapters own**: raw byte/UTF-8 decoding, pre-materialization
-  resource limits, duplicate-key rejection, cross-field semantic validation,
-  and high-level query methods.
-- **What TypeSpec does not model**: raw KiCad S-expression AST nodes, mutable
-  `KiCadPcb` / `KiCadSchematic` / `KiCadSymbolLib` editing trees, or live
-  rendering state. Those remain native Python and Rust domain models built for
-  interactive authoring and fast queries.
+- **What TypeSpec owns**: exact JSON property names, required vs. optional vs. nullable presence, literal contract identity tokens (`schema`, `type`, `version`, `$id`), closed object sealing (`unevaluatedProperties: {not: {}}`), discriminated unions, safe-integer and finite-float ranges, and canonical wire enums.
+- **What handwritten adapters own**: raw byte/UTF-8 framing, duplicate-key rejection (`preflight_strict_json`), cross-field semantic checks (such as sequential operation indices, operation-count totals, and valid UUIDv7 references), schema version dispatch, and ergonomic query or mutation methods.
+- **What TypeSpec deliberately does NOT model**:
+  - **Out-of-band binary buffers**: large KiCad source files and OpenType/TrueType font binaries travel alongside manifests by slot index (`SourceBundleManifest`, `FontBundleManifest`) rather than being base64-inlined into JSON envelopes.
+  - **Geometry tolerances and numerical kernels**: arc-flattening tolerances, boolean offset rules, and stroke-width clamping live in `cad-text-realization`, `kicad-monkey-fab`, and `kicad-monkey-core`, not in wire schemas.
+  - **Config merge precedence and defaults**: how CLI flags override project configs or sibling `fab.jsonc` files is runtime adapter logic, even when the config file shape itself is schema-driven (`Field<T>` tri-state presence).
+  - **Mutable DOMs and stateful caches**: `KiCadPcb`, `KiCadSchematic`, `PcbView`, and `.kcr/cache` indexes remain handwritten domain objects designed for lossless editing and fast queries.
 
-### Benefits for Downstream Consumers
+---
 
-1. **Readable source specs**: TypeSpec `.tsp` definitions read like concise
-   typed interfaces instead of verbose JSON Schema boilerplate.
-2. **Standard JSON Schema for every language**: Every compiled `.schema.json`
-   works with standard Draft 2020-12 validators and code generators in Python,
-   Rust, TypeScript, Go, Java, or C# — with zero TypeSpec toolchain required at
-   runtime.
-3. **Immutable published contracts**: Once a schema ID (such as
-   `kicad_monkey.fab_view.a0`) is published, its shape stays frozen. Breaking
-   semantic changes advance the major revision letter (`a0` → `b0` → `c0`).
-4. **Python & Rust parity**: Both Python (`msgspec`) and Rust (`serde` via
-   `kicad-monkey-contracts`) validate against the exact same contract shapes.
+## The Four Contract Tiers in KiCad Monkey
 
-## Revision Scheme
+Not every JSON payload in `kicad-monkey` and `kicad-cruncher` comes from the same pipeline. Being explicit about which tier owns a contract avoids confusion when extending or auditing a schema:
 
-Every schema ID ends with a `<letter><number>` revision suffix (for example
-`a0`, `a1`, `b0`):
+| Tier | Source of Truth | Compiled Artifacts | Generated Language Bindings | Scope & Notes |
+| --- | --- | --- | --- | --- |
+| **Tier A — `kicad-monkey` TypeSpec Core** | 8 `.tsp` modules in `src/tsp/kicad_monkey/` (rooted at `main.tsp`) | **30 Draft 2020-12 JSON Schemas** in `contracts/generated/schema/*.json` | **Rust** (`kicad-monkey-contracts`), **Python** (`kicad_monkey.contracts.generated` via `msgspec`), **TypeScript** (`src/ts/kicad_monkey/contracts/generated/`) | S-expression scan/build, footprint & symbol library read/edit, Plotter IR (`MOD`/`PCB`/`SYM`/`SCH`), `CompiledSchematicGraph`, `SourceBundleManifest`, `FontBundleManifest`, `ShapingRecord`, `OutlineVector`. |
+| **Tier B — `kicad-cruncher` Standalone TypeSpec** | `packages/kicad_cruncher/src/tsp/kicad_cruncher/main.tsp` | `pcb_svg_config.a0.schema.json` | **TypeScript** (`pcb-svg-config.ts`) + **Rust** (`kicad-cruncher-cli`, projected with `Field<T>` tri-state presence) | Cruncher-owned `pcb.svg.config` schema. Intentionally separate from the core Monkey catalog; the Python loader is handwritten. |
+| **Tier C — Vendored Generated Python `msgspec` Contracts** | Shared Wavenumber Data Models / Altium Monkey contract lineage *(no local `.tsp` in `cad/kicad_monkey`)* | **11 embedded Draft 2020-12 schemas** in `kicad_monkey.fab_view_contracts.generated` + `urn:dm:schema:geom.a0` in `kicad_monkey.geom.generated` | **Python** (`msgspec` structs & strict codecs) | `FabView` (`kicad_monkey.fab_view.a0`), `fab_diagnostics.a0`, `fab_*_options.a0`, and analytic 2D geometry (`geom.a0`). Note: Rust `kicad-monkey-fab` uses its own handwritten `serde` model (`FabViewData`), not these generated Python DTOs. |
+| **Tier D — Handwritten JSON Schemas & Code-Only Payloads** | Handwritten `.schema.json` files in `docs/contracts/` and `packages/kicad_cruncher/docs/contracts/`, plus code-only JSONC loaders | Standalone JSON Schemas | Handwritten validators / loaders in Python and Rust | `kicad_plotter_ir_a0.schema.json`, `pcb_svg_enrichment_a0.schema.json`, `schematic_svg_enrichment_a0.schema.json`, Cruncher configs (`bom_pnp_config.a0.schema.json`, `pcb_layer_step_config.a0.schema.json`, `pcb_clean_config.a0.schema.json`), `design_review_manifest.d0.schema.json` (plus `a0`/`b0` predecessors), `toon_manifest.a0.schema.json`, `toon_timings.a0.schema.json`, `library_extraction_bundle.a0.schema.json`, `source_relink.a0.schema.json`, plus code-only `fab.jsonc` and `vdoc.jsonc`. |
 
-- **Leading letter (`a`, `b`, `c`, …)** — major revision. Increments on any
-  breaking change (removing/renaming fields, narrowing types, changing units or
-  coordinate conventions).
-- **Trailing number (`0`, `1`, `2`, …)** — additive minor revision within that
-  major family. Existing fields preserve their exact meaning and required shape.
+Keeping those four tiers distinct matters in practice: Tier A is the full tri-language TypeSpec pipeline; Tier B proves a downstream package can own its own TypeSpec root without modifying `kicad-monkey`; Tier C gives Python `KiCadFabView` exact wire parity with sibling Wavenumber CAD libraries without pretending the `.tsp` source lives in this repo; and Tier D covers legacy or CLI-local payloads that have not needed multi-language codegen.
 
-Consumers should match supported schema IDs explicitly rather than guessing
-across major revisions.
+---
 
-## Contract Catalog
+## Benefits for Downstream Consumers
 
-### Fabrication & `KiCadFabView` Contracts
+1. **Python callers**: Strict `msgspec.Struct` models (`forbid_unknown_fields=True`, `frozen=True`) decode megabyte-scale Plotter IR and `FabView` payloads at C speed while catching unknown keys, wrong numeric bounds, and missing discriminators at the boundary.
+2. **Rust integrators**: `kicad-monkey-contracts` exposes idiomatic, `#![forbid(unsafe_code)]`, `serde`-only structs and validated newtypes (`JavaScriptSafeInteger`, `NonNegativeFiniteFloat`, `PositiveU32`, `StableTextId`) with **zero `schemars` runtime dependency** — suitable for tight CLI binaries and WASM targets.
+3. **TypeScript & web viewers**: Generated `.ts` modules forbid `any`, respect `exactOptionalPropertyTypes`, and guarantee every numeric field fits cleanly inside JavaScript's IEEE-754 safe-integer range (or is explicitly encoded as a canonical decimal string for `uint64`).
+4. **AI agents & CI automation**: Every published contract ships as standard JSON Schema Draft 2020-12 with explicit `schema` / `type` / `version` discriminators, letting automated tools validate review manifests, schematic graphs, and enriched SVGs without importing `kicad-monkey`.
 
-| Schema ID | Producer / Consumer | Scope |
-| --- | --- | --- |
-| `kicad_monkey.fab_view.a0` | `KiCadFabView.to_json()` / `JsonFabView.from_json()` | Whole-nanometre (`+Y` up) normalized board view: board metadata, stackup, profile + cutouts, per-layer lands/strokes/areas/clears/routs, holes + routed slots, components, padstacks, nets, and BOM rows. |
-| `kicad_monkey.fab_gerber_options.a0` | `Fab.to_gerbers(...)` | Gerber X2/X1 writer options, datum/offset, layer toggles, dual-key extension overrides, virtual layers, and `profile_cutouts`. |
-| `kicad_monkey.fab_nc_drill_options.a0` | `Fab.to_nc_drill(...)` | Excellon NC Drill options (precision, datum, offset, `G85` slots, board-edge rout). |
-| `kicad_monkey.fab_ipc2581_options.a0` | `Fab.to_ipc2581(...)` | IPC-2581 Rev B `.cvg` options, document layers, and virtual `ASSEMBLY`/`DOCUMENT` layers. |
-| `kicad_monkey.fab_svg_options.a0` | `Fab.to_svg(...)`, `Fab.to_layer_svgs(...)` | Composite and per-layer SVG options, layer colours, clipping, mirroring, and metadata annotations. |
+---
 
-### CLI Configuration Contracts (JSONC)
+## Revision Scheme & Immutability
 
-| Schema ID | File | Scope |
-| --- | --- | --- |
-| `kicad_cruncher.fab_config.a0` | `fab.jsonc` | Turnkey `kcr fab` settings (Gerber, NC Drill, IPC-2581, PnP, BOM, Micro-STEP) plus the shared `"virtual_layers"` policy inherited read-only by `vdoc`, `pcb-svg`, and `toon`. |
-| `kicad_cruncher.vdoc_config.a0` | `vdoc.jsonc` | `kcr vdoc` mapping from canonical virtual layers to native KiCad `User.*` layers, collision policy, and local `virtual_layers` overrides. |
-| `kicad_cruncher.pcb_svg.config.a0` | `pcb.svg.config` | Configured multi-view PCB SVG & Toon presets (physical copper, drills, silkscreen, 3D HLR, and virtual layers). |
-| `kicad_cruncher.pcb_layer_step.config.a0` | `pcb-layer-step.jsonc` | 3D planar/Micro-STEP alignment layer export configuration. |
-| `kicad_cruncher.bom.config.a0` | `bom.jsonc` | BOM, PnP, and JLCPCB workbook normalization rules. |
+Every versioned wire contract uses a `<letter><digit>` revision token (`a0`, `a1`, `b0`, `d0`) decoupled from the `kicad-monkey` / `kicad-cruncher` package release version:
 
-### Plotter IR & Design Review Contracts (Rust + Python)
+- **Leading letter (`a`, `b`, `c`, `d`, …)** — **major revision**. Advances on any breaking change: removing or renaming a field, narrowing a type, changing coordinate units or sign conventions, or restructuring the root layout.
+- **Trailing digit (`0`, `1`, `2`, …)** — **minor additive revision** within that major family. Existing fields retain their exact type, units, and meaning; new optional fields may be added without breaking existing consumers.
 
-| Contract Family | Producer | Scope |
-| --- | --- | --- |
-| **Board Plotter IR (`a0`)** | `kicad-monkey-core` / `kicad-monkey-contracts` | Source-faithful KiCad PCB display list calibrated against `kicad-cli`, consumed directly by `kicad-monkey-svg`. |
-| **Schematic & Symbol Plotter IR (`a0`)** | `kicad-monkey-core` / `kicad-monkey-contracts` | Source-faithful schematic sheet, worksheet, and symbol display lists with deterministic text/stroke geometry. |
-| **Compiled Schematic Graph (`a0`)** | `kicad-monkey-core` / `kcr design` | Occurrence-scoped hierarchical connectivity graph (sheets, component occurrences, local/global nets, terminals, bus/alias bindings, and SVG artifact links). |
-| **Design Review Bundle (`kcr design`)** | `kicad-cruncher-cli` / `kcr design` | Enriched schematic SVGs, PCB copper SVGs, structured design JSON, KiCad netlist JSON + S-expression netlist, and machine-readable review manifest. |
+### Concrete Example: `design_review_manifest` (`a0` → `b0` → `d0`)
 
-## Manufacturing File Format Conventions
+`kcr design` / `k3 design` illustrates how the revision scheme works in real life:
 
-- **Gerber X2/X1**: Conforms to Ucamco Gerber Layer Format Specification 2026.05
-  (`%FSLAX46Y46*%` 6-decimal millimetre 1 nm grid, `%TF.FileFunction` /
-  `%TF.FilePolarity` / `%TF.SameCoordinates`, positive flashed pads, closed
-  positive regions, stroked `Edge.Cuts` outer profile and interior cutouts).
-- **Excellon NC Drill**: Unambiguous explicit-decimal metric coordinates
-  (`FMAT,2`, `METRIC`, `X{mm:.4f}Y{mm:.4f}`), plated/non-plated split, and
-  two-point `G85` routed slots (`X..Y..G85X..Y..`).
-- **IPC-2581 Rev B**: Strict schema-valid `.cvg` XML with `<StackupGroup>`
-  limited to physical layers and virtual layers emitted as standalone `<Layer>`
-  / `<LayerFeature>` records.
-- **Micro-STEP**: ISO 10303-21 AP242/AP214 with `MAPPED_ITEM` solid instancing.
+1. `kicad_cruncher.design_review_manifest.a0` (`design_review_manifest.a0.schema.json`) shipped the original flat review bundle manifest.
+2. `kicad_cruncher.design_review_manifest.b0` (`design_review_manifest.b0.schema.json`) restructured the bundle around compiled schematic graphs and per-page drawing companions — a breaking root change, so the major letter moved from `a` to `b`.
+3. `kicad_cruncher.design_review_manifest.d0` (`design_review_manifest.d0.schema.json`) introduced the current D0 bundle layout (`review_summary.json`, `compilation.json`, `bom.csv`, `notes.json`, schematic SVGs + `.layout.json`, and `pcb/` artifacts). *(The intermediate `c0` revision was an internal staging schema never published externally; the manifest version `d0` indexes the governed core Design B0 data model and its companion artifacts.)*
 
-## See Also
+**Immutability rule:** Once a revision ID ships, its wire contract is frozen. A breaking change always mints a new major letter rather than silently mutating an existing `a0` or `d0` schema in place. Consumers should match the contract's `schema` (or `type` + `version`) string explicitly instead of assuming forward compatibility across major letters.
 
-- [Fab & `KiCadFabView`](../fab.md)
-- [Virtual Fab Layers (All 17 Layers)](../virtual_layers.md)
-- [Rust Workspace & `kicad-monkey-contracts`](../rust_api.md)
-- [Plotter IR & Oracle SVG](../plotter_ir.md)
+---
+
+## Explore the Contracts Section
+
+- [Multi-Language Codegen Pipeline](codegen.md) — exact TypeSpec, Python (`msgspec`), TypeScript, and Rust (`kicad-monkey-codegen` / `typify`) commands, AST transforms, and strict JSON preflight rules.
+- [Complete Contract & Schema Catalog](schemas.md) — all 30 TypeSpec core schemas, all 11 FabView schemas + `geom.a0`, and every KiCad Cruncher CLI config and output schema, including explicit negative assertions.
+- [Fabrication & Enriched SVG Wire Formats](fab_and_svg.md) — Gerber RS-274X/X2, Excellon NC Drill, IPC-2581B, Micro-STEP, and enriched PCB/Schematic SVG `data-*` attribute conventions.
+- [Rust Workspace & `kicad-monkey-contracts`](../rust/index.md) — how the Rust workspace consumes and validates generated contracts with zero `unsafe` code.

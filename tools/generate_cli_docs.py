@@ -1,5 +1,9 @@
 """Generate per-command CLI Markdown reference pages from live kicad-cruncher argparse.
 
+Hand-authored narrative, configuration references, and conflict/precedence guides live in
+``docs/cli/command_notes/<cmd>.md`` and are spliced deterministically into each generated
+page so prose stays rich while argparse flags stay 100% drift-free.
+
 Run from the workspace root or ``cad/kicad_monkey``:
 
     uv run --package kicad-cruncher python cad/kicad_monkey/public_release/tools/generate_cli_docs.py
@@ -14,10 +18,14 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+# Experimental local KiCad IPC commands omitted from the public core command reference.
+EXCLUDED_COMMANDS: frozenset[str] = frozenset({"daemon", "plugin"})
+
 
 @dataclass(frozen=True)
 class CommandMeta:
     category: str
+    summary: str | None = None
     guide_link: tuple[str, str] | None = None
     config_file: str | None = None
     examples: tuple[str, ...] = ()
@@ -45,8 +53,8 @@ CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ),
     (
         "KiCad Environment & Utilities",
-        "Local KiCad installation inspection, experimental local IPC daemon/plugin workflows, and version reporting.",
-        ("kicad", "daemon", "plugin", "version"),
+        "Local KiCad installation inspection, process management, preference discovery, and version reporting.",
+        ("kicad", "version"),
     ),
 )
 
@@ -54,9 +62,9 @@ COMMAND_META: dict[str, CommandMeta] = {
     "fab": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
         guide_link=("Fabrication & Outputs: kcr fab", "../fab.md"),
-        config_file="`fab.jsonc` (`kicad_cruncher.fab_config.a0`)",
+        config_file="`fab.jsonc` (`kicad_cruncher.fab_config.a0`, auto-created beside the board unless `--dry-run`)",
         rust_cli_usage="k3 fab [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [-o OUTPUT] [--stem STEM] [--variant VARIANT] [--all] [--gerbers | --no-gerbers] [--drill | --no-drill] [--ipc2581] [--svg] [--layer-svgs] [--pnp] [--bom] [--micro-step] [--virtual-layers LIST | --no-virtual-layers] [--bake] [--force-bake] [--dry-run] [--aux-origin] [--no-silk] [--x1] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary (`kicad-cruncher-cli`) on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr fab` and native Rust `k3 fab` overwrite existing outputs cleanly (pruning stale Gerbers on re-run) and default Altium-only flags (`pad_masters`, `keepout`, `drill_guide`, `drill_drawing`) to `false`.",
+        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary (`kicad-cruncher-cli`) on top of `kicad-monkey-fab` (`FabViewData`). See the [Native Rust CLI (`k3`) Parity Guide](../k3.md) for flag-level differences (such as `k3`'s separate `--drill`/`--no-drill` toggles).",
         examples=(
             "# Generate a starter commented fab.jsonc template\nkcr fab --init-config --config fab.jsonc",
             "# Write Gerber X2 + Excellon NC drill + enabled virtual fab layers\nkcr fab board.kicad_pcb -o output/fab",
@@ -66,17 +74,17 @@ COMMAND_META: dict[str, CommandMeta] = {
         related=(
             ("FabView & Writers Guide", "../../fab.md"),
             ("Virtual Fab Layers", "../../virtual_layers.md"),
-            ("Embedding 3D STEP Models", "../../pcb.md#embedding-3d-step-models"),
+            ("Native Rust CLI (k3) Parity", "../k3.md"),
             ("kcr vdoc", "vdoc.md"),
-            ("Rust Workspace", "../../rust_api.md"),
+            ("Rust Workspace", "../../rust/index.md"),
         ),
     ),
     "vdoc": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
         guide_link=("Fabrication & Outputs: kcr vdoc", "../fab.md"),
-        config_file="`<stem>.vdoc.jsonc` or `vdoc.jsonc` (`kicad_cruncher.vdoc_config.a0`; shares cleanup engine with `kcr pcb clean` and inherits sibling `fab.jsonc`)",
+        config_file="`<stem>.vdoc.jsonc` or `vdoc.jsonc` (`kicad_cruncher.vdoc_config.a0`; inherits sibling `fab.jsonc`)",
         rust_cli_usage="k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--preset {fab,fab-outlines,user-only}] [--layers LAYERS] [--fab-only | --outlines-only] [--map MAP] [--variant VARIANT] [--clean | --no-clean] [--clean-only] [--no-rename-layers] [--no-clear] [--clear-only] [--force] [--no-backup] [--dry-run] [-o OUTPUT] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary (`kicad-cruncher-cli`) on top of `kicad-monkey-fab` (`FabViewData`) with full parity across boards (`.kicad_pcb`), standalone footprints (`.kicad_mod`), and footprint libraries (`.pretty`): built-in presets (`fab`, `fab-outlines`, `user-only`), `--fab-only` / `--outlines-only`, shared documentation-layer cleanup (removes legacy Fab/User graphics and hides visible Reference/Value fields while protecting courtyards, copper, pads, and 3D models), KiCad `User.N` display naming, and collision guards.",
+        rust_cli_notes="Implemented natively in `k3` on top of `kicad-monkey-fab` with full parity across boards (`.kicad_pcb`), standalone footprints (`.kicad_mod`), and footprint libraries (`.pretty`). See the [Native Rust CLI (`k3`) Parity Guide](../k3.md).",
         examples=(
             "# Create a starter vdoc.jsonc (default 'fab' preset + shared clean enabled)\nkcr vdoc --init-config --config vdoc.jsonc",
             "# Preview cleanup and virtual-layer baking without modifying the board\nkcr vdoc board.kicad_pcb --dry-run",
@@ -85,71 +93,74 @@ COMMAND_META: dict[str, CommandMeta] = {
             "# Keep all virtual layers on User.1..User.9 (without touching F.Fab/B.Fab)\nkcr vdoc board.kicad_pcb --preset user-only --no-clean -o baked.kicad_pcb",
             "# Bake assembly outlines + diode/passive/pin1 symbols into a .pretty library (or --fab-only for outlines only)\nkcr vdoc MyParts.pretty -o MyParts_vdoc.pretty\nkcr vdoc MyParts.pretty --fab-only -o MyParts_fab.pretty",
             "# Run only the shared documentation-layer cleanup without baking\nkcr vdoc board.kicad_pcb --clean-only",
-            "# Clear previously baked Virtual_* groups\nkcr vdoc board.kicad_pcb --clear-only",
+            "# Clear previously baked Virtual_* groups (boards only)\nkcr vdoc board.kicad_pcb --clear-only",
         ),
         related=(
             ("Virtual Fab Layers Guide", "../../virtual_layers.md"),
             ("kcr fab", "fab.md"),
             ("kcr pcb", "pcb.md"),
-            ("Rust Workspace", "../../rust_api.md"),
+            ("Native Rust CLI (k3) Parity", "../k3.md"),
+            ("Rust Workspace", "../../rust/index.md"),
         ),
     ),
     "bom": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
         guide_link=("Fabrication & Outputs", "../fab.md"),
-        config_file="`bom.jsonc` (`kicad_cruncher.bom.config.a0`)",
+        config_file="`./bom.config` in the current working directory (`kicad_cruncher.bom.config.a0`, auto-created in config mode when `--format` is omitted)",
         rust_cli_usage="k3 bom [-o OUTPUT] [--format {csv,grouped-csv,jlc-csv,json,raw-json,grouped-json,generic-json}] [--config PATH] [--write-config [PATH]] [--variant NAME | --all-variants] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary for CSV, grouped CSV, JLC CSV, and JSON formats; Python `kcr bom` additionally writes formatted `.xlsx` spreadsheets.",
+        rust_cli_notes="Implemented natively in `k3` for CSV, grouped CSV, JLC CSV, and JSON formats; Python `kcr bom` additionally writes formatted `.xlsx` spreadsheets.",
         examples=(
-            "# Export normalized BOM CSV and XLSX from a KiCad project or schematic\nkcr bom project.kicad_pro -o output/bom",
-            "# Export BOM for a specific assembly variant\nkcr bom project.kicad_pro --variant Proto -o output/bom",
+            "# Config mode (uses or creates ./bom.config; writes raw-json + grouped-xlsx by default)\nkcr bom project.kicad_pro -o output",
+            "# Single-format legacy mode (does not auto-create bom.config)\nkcr bom project.kicad_pro --format grouped-csv -o output/bom",
+            "# Export BOM for a specific assembly variant\nkcr bom project.kicad_pro --variant Proto -o output",
         ),
-        related=(("kcr pnp", "pnp.md"), ("kcr jlc", "jlc.md"), ("kcr fab", "fab.md")),
+        related=(("kcr pnp", "pnp.md"), ("kcr jlc", "jlc.md"), ("kcr fab", "fab.md"), ("Native Rust CLI (k3) Parity", "../k3.md")),
     ),
     "pnp": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
         guide_link=("Fabrication & Outputs", "../fab.md"),
-        config_file="`bom.jsonc` (`kicad_cruncher.bom.config.a0`)",
+        config_file="Optional `./bom.config` in the current working directory (`kicad_cruncher.bom.config.a0`, never auto-created)",
         rust_cli_usage="k3 pnp [-o OUTPUT] [--format {csv,json,jlc-cpl}] [--units {mm,mils}] [--position-mode {component-center}] [--exclude-no-bom] [--config PATH] [--write-config [PATH]] [--variant NAME | --all-variants] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary for CSV, JSON, and JLC CPL centroid exports (`mm`/`mils` and variants).",
+        rust_cli_notes="Implemented natively in `k3` for CSV, JSON, and JLC CPL centroid exports (`mm`/`mils` and variants).",
         examples=(
             "# Export Pick-and-Place CSV from a board or project\nkcr pnp board.kicad_pcb -o output/pnp",
-            "# Export PnP in mils for a named variant\nkcr pnp project.kicad_pro --variant Proto -o output/pnp",
+            "# Export PnP in mils for a named variant, excluding No-BOM parts\nkcr pnp project.kicad_pro --units mils --exclude-no-bom --variant Proto -o output/pnp",
         ),
-        related=(("kcr bom", "bom.md"), ("kcr jlc", "jlc.md"), ("kcr fab", "fab.md")),
+        related=(("kcr bom", "bom.md"), ("kcr jlc", "jlc.md"), ("kcr fab", "fab.md"), ("Native Rust CLI (k3) Parity", "../k3.md")),
     ),
     "jlc": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
         guide_link=("Fabrication & Outputs", "../fab.md"),
-        config_file="`bom.jsonc` (`kicad_cruncher.bom.config.a0`)",
+        config_file="Optional `./bom.config` in the current working directory (`kicad_cruncher.bom.config.a0`, never auto-created)",
         rust_cli_usage="k3 jlc [-o OUTPUT] [--units {mm}] [--position-mode {component-center}] [--exclude-no-bom] [--gerbers] [--config PATH] [--write-config [PATH]] [--variant NAME | --all-variants] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary for JLCPCB BOM CSV, CPL CSV, and optional Gerbers + NC Drill; Python `kcr jlc` additionally writes `.xlsx` workbooks.",
+        rust_cli_notes="Implemented natively in `k3` for JLCPCB BOM CSV, CPL CSV, and optional Gerbers + NC Drill; Python `kcr jlc` writes `.xlsx` workbooks (`jlc-xlsx` + `jlc-cpl-xlsx`).",
         examples=(
-            "# Export JLCPCB-formatted BOM and CPL (Pick-and-Place) files\nkcr jlc project.kicad_pro -o output/jlc",
+            "# Export JLCPCB-formatted BOM and CPL workbooks (units must be mm)\nkcr jlc project.kicad_pro -o output",
+            "# Export JLCPCB workbooks for every assembly variant\nkcr jlc project.kicad_pro --all-variants -o output",
         ),
-        related=(("kcr bom", "bom.md"), ("kcr pnp", "pnp.md"), ("kcr fab", "fab.md")),
+        related=(("kcr bom", "bom.md"), ("kcr pnp", "pnp.md"), ("kcr fab", "fab.md"), ("Native Rust CLI (k3) Parity", "../k3.md")),
     ),
     "pcb-layer-step": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
         guide_link=("Fabrication & Outputs: kcr pcb-layer-step", "../fab.md"),
-        config_file="`pcb-layer-step.jsonc` (`kicad_cruncher.pcb_layer_step.config.a0`)",
+        config_file="`<input_dir>/pcb-layer-step.jsonc` (`kicad_cruncher.pcb_layer_step.config.a0`, auto-created if missing)",
         rust_cli_usage="k3 pcb-layer-step [-o OUTPUT] [--doc PCBDOC] [--layer LAYER] [--thickness-mm MM] [--z-mm MM] [--outline-only] [--no-board-outline] [--no-board-cutouts] [--no-hole-cuts] [--config PATH] [--init-config] [--force-config] [file]",
-        rust_cli_notes="Both Python `kcr pcb-layer-step` and the standalone native Rust `k3 pcb-layer-step` binary emit self-contained ISO 10303-21 Micro-STEP directly from `FabView` with zero Geometer or OpenCASCADE dependency.",
+        rust_cli_notes="Both Python `kcr pcb-layer-step` and native Rust `k3 pcb-layer-step` emit self-contained ISO 10303-21 Micro-STEP directly from `FabView` with zero Geometer or OpenCASCADE dependency.",
         examples=(
-            "# Export a top-copper Micro-STEP alignment model (zero external geometry kernel)\nkcr pcb-layer-step board.kicad_pcb --layer F.Cu -o output/step",
-            "# Export a bottom-copper alignment model\nkcr pcb-layer-step board.kicad_pcb --layer B.Cu -o output/step",
+            "# Export a top-copper Micro-STEP alignment model\nkcr pcb-layer-step board.kicad_pcb --layer F.Cu -o output/step",
+            "# Export a bottom-copper alignment model with custom thickness\nkcr pcb-layer-step board.kicad_pcb --layer B.Cu --thickness-mm 0.035 -o output/step",
         ),
-        related=(("kcr fab", "fab.md"), ("FabView & Writers", "../../fab.md")),
+        related=(("kcr fab", "fab.md"), ("FabView & Writers", "../../fab.md"), ("Native Rust CLI (k3) Parity", "../k3.md")),
     ),
     "pcb-svg": CommandMeta(
         category="PCB Visualization & Design Review",
         guide_link=("Rendering & Design Review: kcr pcb-svg", "../rendering.md"),
-        config_file="`pcb.svg.config` (`kicad_cruncher.pcb_svg.config.a0`; inherits sibling `fab.jsonc` in Python `kcr`)",
+        config_file="`<stem>.pcb.svg.config` or `pcb.svg.config` (`kicad_cruncher.pcb_svg.config.a0`, auto-created with generated `components`; inherits sibling `fab.jsonc` in Python `kcr`)",
         rust_cli_usage="k3 pcb-svg [-o OUTPUT] [--config PATH] [--doc BOARD] [--views NAMES] [--layers LAYERS] [--scale SCALE] [--size-unit UNIT] [--clean-output] [--embedded-only] [--workers N] [--cache-dir PATH | --no-cache] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr pcb-svg` and native Rust `k3 pcb-svg` resolve embedded `kicad-embed://` STEP models first and fall back to external STEP libraries via KiCad preferences/env vars (disable fallback with `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1`).",
+        rust_cli_notes="Implemented natively in `k3` on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr pcb-svg` and Rust `k3 pcb-svg` resolve embedded `kicad-embed://` STEP models first and fall back to external STEP libraries unless `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1` is set.",
         examples=(
             "# Render configured top/bottom assembly views\nkcr pcb-svg board.kicad_pcb -o output/pcb-svg",
-            "# Render selected layers including FabView virtual layers\nkcr pcb-svg board.kicad_pcb --layers F.Cu,DIODES_TOP,PAD_LABELS_TOP --views layers -o output/pcb-svg",
+            "# Render selected layers including FabView virtual layers (note: --views layers enables layer_outputs)\nkcr pcb-svg board.kicad_pcb --layers F.Cu,DIODES_TOP,PAD_LABELS_TOP --views layers -o output/pcb-svg",
             "# Enforce strict embedded-only 3D models (portable CI mode)\nkcr pcb-svg board.kicad_pcb --embedded-only -o output/pcb-svg",
             "# Native Rust binary invocation\nk3 pcb-svg board.kicad_pcb -o output/pcb-svg",
         ),
@@ -157,54 +168,63 @@ COMMAND_META: dict[str, CommandMeta] = {
             ("Virtual Fab Layers", "../../virtual_layers.md"),
             ("Embedding 3D STEP Models", "../../pcb.md#embedding-3d-step-models"),
             ("kcr toon", "toon.md"),
-            ("Rust Workspace", "../../rust_api.md"),
+            ("Native Rust CLI (k3) Parity", "../k3.md"),
+            ("Rust Workspace", "../../rust/index.md"),
         ),
     ),
     "toon": CommandMeta(
         category="PCB Visualization & Design Review",
         guide_link=("Rendering & Design Review: kcr toon", "../rendering.md"),
-        config_file="`pcb.svg.config` / `toon.config` (Toon shaded preset)",
+        config_file="`<board_dir>/toon.config` (`kicad_cruncher.pcb_svg.config.a0` Toon preset, auto-created if missing; inherits sibling `fab.jsonc`)",
         rust_cli_usage="k3 toon [-o OUTPUT] [--doc BOARD] [--side {top,bottom,both}] [--assembly] [--footprint REF] [--variant NAME | --all-variants] [--theme THEME | --soldermask-color #RRGGBB] [--embedded-only] [--config PATH] [--write-config PATH] [--workers N] [--cache-dir PATH | --no-cache] [--timings PATH] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary on top of `kicad-monkey-fab` (`FabViewData`) with solder-mask themes (`saved`, `white`, `black`, `blue`, `red`, `purple`, `yellow`, `green`), variant DNP filtering, and persistent caching. Both Python `kcr toon` and Rust `k3 toon` resolve embedded `kicad-embed://` STEP models first and automatically fall back to external STEP models (and `.wrl` -> `.step`/`.stp` siblings) via KiCad preferences/env vars unless `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1` is set.",
+        rust_cli_notes="Implemented natively in `k3` on top of `kicad-monkey-fab` with solder-mask themes (`saved`, `white`, `black`, `blue`, `red`, `purple`, `yellow`, `green`), variant DNP filtering, and persistent `.kcr/cache` caching.",
         examples=(
             "# Render shaded top and bottom illustrated PCB SVGs\nkcr toon board.kicad_pcb -o output/toon",
-            "# Render top view with a green solder-mask theme and assembly designators\nk3 toon board.kicad_pcb --side top --theme green --assembly -o output/toon",
+            "# Render top view with a green solder-mask theme and assembly designators\nkcr toon board.kicad_pcb --side top --theme green --assembly -o output/toon",
+            "# Render a single footprint with board layers dropped\nkcr toon board.kicad_pcb --footprint U1 -o output/toon",
             "# Strict embedded-only mode (for CI portability checks)\nkcr toon board.kicad_pcb --embedded-only -o output/toon",
         ),
         related=(
             ("Embedding 3D STEP Models", "../../pcb.md#embedding-3d-step-models"),
             ("kcr pcb-svg", "pcb-svg.md"),
             ("Virtual Fab Layers", "../../virtual_layers.md"),
-            ("Rust Workspace", "../../rust_api.md"),
+            ("Native Rust CLI (k3) Parity", "../k3.md"),
+            ("Rust Workspace", "../../rust/index.md"),
         ),
     ),
     "design": CommandMeta(
         category="PCB Visualization & Design Review",
         guide_link=("Rendering & Design Review: kcr design", "../rendering.md"),
         rust_cli_usage="k3 design [-o OUTPUT] [--variant NAME] [--doc BOARD] [--include-source-docs] [--no-indexes] [file]",
-        rust_cli_notes="Implemented natively in the standalone `k3` Rust binary (aliases `design-review`, `dr`). Produces deterministic schematic SVGs, compiled schematic graph, enriched PCB copper SVGs, netlists, manifest, and README.",
+        rust_cli_notes="Implemented natively in `k3` (aliases `design-review`, `dr`). Produces deterministic schematic SVGs, compiled schematic graph, enriched PCB copper SVGs, netlists, manifest (`kicad_cruncher.design_review_manifest.d0`), and README.",
         examples=(
             "# Generate a complete design review bundle from a KiCad project\nkcr design project.kicad_pro -o output/design",
+            "# Include KiCad source documents and index files\nkcr design project.kicad_pro --include-source-docs -o output/design",
             "# Native Rust binary shorthand\nk3 dr project.kicad_pro -o output/design",
         ),
         related=(
             ("Rendering & Design Review", "../rendering.md"),
             ("Format Contracts & TypeSpec", "../../format_contracts/index.md"),
-            ("Rust Workspace", "../../rust_api.md"),
+            ("Native Rust CLI (k3) Parity", "../k3.md"),
+            ("Rust Workspace", "../../rust/index.md"),
         ),
     ),
     "project": CommandMeta(
         category="Projects, Libraries & Assets",
         guide_link=("Projects, Variants & Design", "../../project.md"),
+        config_file="Explicit `--config <FILE.jsonc>` only (no auto-discovery; `--emit-config` writes `project-create.jsonc`)",
         examples=(
-            "# Scaffold a new KiCad project\nkcr project create my_board -o projects/my_board",
+            "# Emit a commented starter JSONC config and exit\nkcr project create --emit-config project-create.jsonc",
+            "# Scaffold a new KiCad project from CLI flags\nkcr project create --name my_board --dir projects/my_board",
+            "# Scaffold from a JSONC config (ignores CLI overrides)\nkcr project create --config project-create.jsonc",
         ),
-        related=(("kcr health", "health.md"), ("kcr project-lib", "project-lib.md")),
+        related=(("Projects, Variants & Design", "../../project.md"), ("kcr health", "health.md"), ("kcr project-lib", "project-lib.md")),
     ),
     "project-lib": CommandMeta(
         category="Projects, Libraries & Assets",
         guide_link=("Projects, Variants & Design", "../../project.md"),
         examples=(
+            "# Preview source relinking without modifying project files\nkcr project-lib project.kicad_pro --relink-dry-run",
             "# Extract project-local libraries with embedded STEP models and relink references\nkcr project-lib project.kicad_pro --relink-sources",
             "# Also embed resolved external STEP models directly into the project's .kicad_pcb\nkcr project-lib project.kicad_pro --relink-sources --embed-board-models",
         ),
@@ -254,41 +274,31 @@ COMMAND_META: dict[str, CommandMeta] = {
     "pcb": CommandMeta(
         category="Projects, Libraries & Assets",
         guide_link=("KiCadPcb & Board Model", "../../pcb.md"),
+        config_file="Explicit `--config <FILE>` (`pcb.clean.config`, `kicad_cruncher.pcb.clean.config.a0`) for `pcb clean`; installed KiCad prefs for `pcb embed-models`",
         examples=(
-            "# Preview PCB cleanup rules without modifying the board\nkcr pcb clean --dry-run board.kicad_pcb",
+            "# Preview PCB cleanup rules without modifying the board (dry-run is default for pcb clean)\nkcr pcb clean --dry-run board.kicad_pcb",
+            "# Write a starter pcb.clean.config JSONC template\nkcr pcb clean --write-config pcb.clean.config",
             "# Preview which external STEP 3D models would be embedded natively (KiCad 10.0.8 format)\nkcr pcb embed-models board.kicad_pcb --dry-run",
             "# Embed all resolved external STEP models at deduplicated board scope (and sync local .pretty footprints)\nkcr pcb embed-models board.kicad_pcb --apply --update-project-library --backup",
-            "# Embed only specific reference designators\nkcr pcb embed-models board.kicad_pcb --apply --refs U1 U2",
             "# Re-encode legacy embedded STEP payloads in KiCad 10.0.8 native format and prune orphans\nkcr pcb embed-models board.kicad_pcb --re-embed --prune-unused",
         ),
-        related=(("KiCadPcb Guide", "../../pcb.md"), ("kcr kicad", "kicad.md"), ("kcr fab", "fab.md")),
+        related=(("KiCadPcb Guide", "../../pcb.md"), ("kcr vdoc", "vdoc.md"), ("kcr kicad", "kicad.md"), ("kcr fab", "fab.md")),
     ),
     "kicad": CommandMeta(
         category="KiCad Environment & Utilities",
         examples=(
             "# List locally discovered KiCad installations and executables\nkcr kicad installs",
             "# Inspect resolved KiCad 3D model path variables from kicad_common.json and environment\nkcr kicad prefs",
+            "# Preview which running KiCad processes would be stopped (dry-run by default)\nkcr kicad stop",
         ),
         related=(("Embedding 3D STEP Models", "../../pcb.md#embedding-3d-step-models"), ("Installation Guide", "../../install.md"), ("kcr version", "version.md")),
-    ),
-    "daemon": CommandMeta(
-        category="KiCad Environment & Utilities",
-        extra_note="Experimental local KiCad IPC daemon workflow; core headless CLI commands do not require running the daemon.",
-        examples=("# Check local KiCad IPC daemon health\nkcr daemon --health",),
-        related=(("kcr plugin", "plugin.md"),),
-    ),
-    "plugin": CommandMeta(
-        category="KiCad Environment & Utilities",
-        extra_note="Experimental local KiCad IPC plugin installer paired with `kcr daemon`.",
-        examples=("# Inspect local KiCad IPC plugin installation status\nkcr plugin status",),
-        related=(("kcr daemon", "daemon.md"),),
     ),
     "version": CommandMeta(
         category="KiCad Environment & Utilities",
         rust_cli_usage="k3 version   # or k3 --version / -V",
         rust_cli_notes="Available identically in both the Python `kcr` CLI and the standalone native Rust `k3` binary.",
         examples=("# Print kicad-cruncher and kicad-monkey version info\nkcr version",),
-        related=(("Rust Workspace", "../../rust_api.md"), ("Installation Guide", "../../install.md")),
+        related=(("Native Rust CLI (k3) Parity", "../k3.md"), ("Rust Workspace", "../../rust/index.md"), ("Installation Guide", "../../install.md")),
     ),
 }
 
@@ -304,6 +314,8 @@ def _find_subparsers_action(
 
 def _canonical_commands(
     sub_action: argparse._SubParsersAction[argparse.ArgumentParser],
+    *,
+    exclude: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, argparse.ArgumentParser], dict[str, tuple[str, ...]]]:
     by_id: dict[int, tuple[str, argparse.ArgumentParser, list[str]]] = {}
     for name, sub in sub_action.choices.items():
@@ -315,6 +327,8 @@ def _canonical_commands(
     parsers: dict[str, argparse.ArgumentParser] = {}
     aliases: dict[str, tuple[str, ...]] = {}
     for canon, sub, alias_list in by_id.values():
+        if canon in exclude:
+            continue
         parsers[canon] = sub
         aliases[canon] = tuple(alias_list)
     return parsers, aliases
@@ -326,9 +340,53 @@ def _clean_help(text: str | None) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _format_usage_block(parser: argparse.ArgumentParser) -> str:
+    raw = parser.format_usage().replace("usage: ", "").strip()
+    raw = re.sub(r"\bkicad-cruncher\b", "kcr", raw)
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in raw.splitlines() if ln.strip()]
+    if len(lines) <= 1:
+        return lines[0] if lines else ""
+    return "\n".join([lines[0], *(f"    {ln}" for ln in lines[1:])])
+
+
+COMMAND_SUMMARIES: dict[str, str] = {
+    "fab": "Emit Gerber X2/X1, Excellon NC drill, IPC-2581B, PnP, BOM, Micro-STEP, and 17 virtual fab layers.",
+    "vdoc": "Clean documentation layers and bake virtual layers into boards, footprints, or .pretty libraries.",
+    "bom": "Generate normalized raw, grouped, and JLCPCB Bills of Materials (CSV, JSON, XLSX) with variant support.",
+    "pnp": "Export variant-aware Pick-and-Place centroid tables (CSV, JSON, JLC CPL) in mm or mils.",
+    "jlc": "Generate ready-to-upload JLCPCB BOM and CPL workbooks in millimetres.",
+    "pcb-layer-step": "Export pure-Python ISO 10303-21 Micro-STEP copper and outline alignment models.",
+    "pcb-svg": "Render configured multi-layer assembly, diode, and virtual-layer PCB SVGs.",
+    "toon": "Render shaded 3D-illustrated PCB Toon SVGs with soldermask themes and optional assembly labels.",
+    "design": "Generate deterministic design-review bundles (schematic/PCB SVGs, compiled graph, netlist, manifest).",
+    "project": "Scaffold a new KiCad 10 project from CLI flags, a JSONC config, or an interactive TUI.",
+    "project-lib": "Extract project-local symbol/footprint libraries and optionally relink schematic/board references.",
+    "health": "Run a read-only audit of project assets, missing footprints, and embedded vs. external 3D models.",
+    "megamaid": "Build a non-destructive project dissection bundle (libraries, models, embedded assets, design review).",
+    "lib-extract": "Extract non-power symbols and footprints from a project into clean reusable libraries.",
+    "pcb": "Board and footprint maintenance: plan/apply doc-layer cleanup (`clean`) and embed 3D STEP models (`embed-models`).",
+    "kicad": "Inspect local KiCad installs, preferences, and running processes; launch or stop KiCad apps.",
+    "version": "Print installed `kicad-cruncher` and `kicad-monkey` versions.",
+}
+
+
 def _format_actions_table(
     parser: argparse.ArgumentParser, *, heading_prefix: str = "##"
 ) -> list[str]:
+    # Build lookup of mutually exclusive sibling flags so conflicts are visible directly in the table.
+    mutex_peers: dict[int, list[str]] = {}
+    for group in getattr(parser, "_mutually_exclusive_groups", ()):
+        group_actions = [a for a in group._group_actions if a.help != argparse.SUPPRESS]
+        if len(group_actions) < 2:
+            continue
+        labels = [
+            (a.option_strings[-1] if a.option_strings else (a.metavar or a.dest))
+            for a in group_actions
+        ]
+        for idx, act in enumerate(group_actions):
+            others = [f"`{lbl}`" for j, lbl in enumerate(labels) if j != idx]
+            mutex_peers.setdefault(id(act), []).extend(others)
+
     pos_rows: list[tuple[str, str]] = []
     opt_rows: list[tuple[str, str]] = []
     for action in parser._actions:
@@ -337,6 +395,20 @@ def _format_actions_table(
         if action.help == argparse.SUPPRESS:
             continue
         help_text = _clean_help(action.help).replace("|", "\\|")
+        if help_text and help_text[0].islower() and not help_text.startswith((".", "`", "kcr", "k3")):
+            help_text = help_text[0].upper() + help_text[1:]
+        annotations: list[str] = []
+        if action.choices is not None:
+            choices_str = ", ".join(f"`{c}`" for c in action.choices)
+            if "choices:" not in help_text.lower():
+                annotations.append(f"Choices: {choices_str}.")
+        peers = mutex_peers.get(id(action))
+        if peers:
+            annotations.append(f"Mutually exclusive with {', '.join(peers)}.")
+        if annotations:
+            if help_text and help_text[-1] not in ".!?":
+                help_text = f"{help_text}."
+            help_text = f"{help_text} {' '.join(annotations)}".strip()
         if action.option_strings:
             flags = ", ".join(f"`{f}`" for f in action.option_strings)
             if action.nargs != 0 and action.metavar != "":
@@ -365,13 +437,28 @@ def _format_actions_table(
     return lines
 
 
+def _load_command_notes(cli_dir: Path, name: str) -> tuple[str, str]:
+    note_path = cli_dir / "command_notes" / f"{name}.md"
+    if not note_path.is_file():
+        return "", ""
+    raw = note_path.read_text(encoding="utf-8").strip()
+    marker = "<!-- after-options -->"
+    if marker in raw:
+        top, _, bottom = raw.partition(marker)
+        return top.strip(), bottom.strip()
+    return "", raw
+
+
 def _render_command_page(
     name: str,
     parser: argparse.ArgumentParser,
     aliases: tuple[str, ...],
+    *,
+    top_notes_md: str = "",
+    notes_md: str = "",
 ) -> str:
     meta = COMMAND_META.get(name, CommandMeta(category="General"))
-    desc = _clean_help(parser.description) or re.sub(
+    desc = _clean_help(parser.description) or COMMAND_SUMMARIES.get(name) or re.sub(
         r"\bkicad-cruncher\b", "kcr", _clean_help(parser.format_usage())
     )
     runtime_badge = (
@@ -379,26 +466,30 @@ def _render_command_page(
         if meta.rust_cli_usage
         else "Python `kcr`"
     )
+    alias_str = ", ".join(f"`kcr {a}`" for a in aliases) if aliases else "—"
+    cfg_str = meta.config_file or "None (CLI flags only)"
+    guide_str = (
+        f"[{meta.guide_link[0]}]({meta.guide_link[1]})"
+        if meta.guide_link
+        else "—"
+    )
+
     lines = [
         f"# `kcr {name}`",
         "",
         desc,
         "",
-        f"**Runtime:** {runtime_badge}",
+        "| Command | Aliases | Category | Runtime | Config | Guide |",
+        "| --- | --- | --- | --- | --- | --- |",
+        f"| `kcr {name}` | {alias_str} | {meta.category} | {runtime_badge} | {cfg_str} | {guide_str} |",
         "",
     ]
-    if aliases:
-        alias_str = ", ".join(f"`kcr {a}`" for a in aliases)
-        lines.extend([f"**Aliases:** {alias_str}", ""])
-    if meta.config_file:
-        lines.extend([f"**Configuration:** {meta.config_file}", ""])
-    if meta.guide_link:
-        lines.extend([f"**Guide:** [{meta.guide_link[0]}]({meta.guide_link[1]})", ""])
     if meta.extra_note:
         lines.extend([f"> [!NOTE] {meta.extra_note}", ""])
+    if top_notes_md:
+        lines.extend([top_notes_md, ""])
 
-    usage = parser.format_usage().replace("usage: ", "").strip()
-    usage = re.sub(r"\bkicad-cruncher\b", "kcr", usage)
+    usage = _format_usage_block(parser)
     lines.extend(["## Usage", "", "```sh", usage, "```", ""])
 
     if meta.rust_cli_usage:
@@ -430,16 +521,18 @@ def _render_command_page(
             lines.append("")
             for sname, sp in sorted(sub_parsers.items()):
                 sdesc = _clean_help(sp.description)
-                susage = sp.format_usage().replace("usage: ", "").strip()
-                susage = re.sub(r"\bkicad-cruncher\b", "kcr", susage)
+                susage = _format_usage_block(sp)
                 lines.extend([f"### `kcr {name} {sname}`", ""])
                 if sdesc:
                     lines.extend([sdesc, ""])
                 lines.extend(["```sh", susage, "```", ""])
                 lines.extend(_format_actions_table(sp, heading_prefix="####"))
 
+    if notes_md:
+        lines.extend([notes_md, ""])
+
     if meta.examples:
-        lines.extend(["## Examples", ""])
+        lines.extend(["## Quick Examples", ""])
         for ex in meta.examples:
             lines.extend(["```sh", ex, "```", ""])
 
@@ -459,8 +552,12 @@ def _render_index_page(
     lines = [
         "# `kcr` Full Command Reference",
         "",
-        "Complete one-page-per-command reference generated directly from `kicad_cruncher._cli.build_parser()`. "
-        "Both `kicad-cruncher` and `kcr` invoke the same Python CLI; commands marked **Python + Rust** also ship in the standalone native Rust `k3` binary.",
+        "One dedicated page per core `kcr` command, generated directly from live "
+        "`kicad_cruncher._cli.build_parser()` definitions and paired with hand-authored "
+        "configuration, precedence, and conflict-resolution guides. "
+        "Both `kicad-cruncher` and `kcr` invoke the same Python CLI; commands marked "
+        "**Python + Rust** also ship in the standalone native Rust `k3` binary "
+        "(see the [Native Rust CLI (`k3`) Parity Guide](k3.md)).",
         "",
     ]
     emitted: set[str] = set()
@@ -474,8 +571,8 @@ def _render_index_page(
                 "",
                 intro,
                 "",
-                "| Command | Aliases | Runtime | Summary |",
-                "| --- | --- | --- | --- |",
+                "| Command | Aliases | Runtime | Config | Summary |",
+                "| --- | --- | --- | --- | --- |",
             ]
         )
         for n in present:
@@ -483,11 +580,14 @@ def _render_index_page(
             al = ", ".join(f"`{a}`" for a in aliases.get(n, ())) or "—"
             meta = COMMAND_META.get(n)
             rt = "Python + Rust" if (meta and meta.rust_cli_usage) else "Python"
-            summary = _clean_help(parsers[n].description) or "—"
-            if len(summary) > 120:
-                summary = summary[:117].rstrip() + "..."
+            cfg = (
+                meta.config_file.split("(", 1)[0].strip()
+                if (meta and meta.config_file)
+                else "—"
+            )
+            summary = COMMAND_SUMMARIES.get(n) or _clean_help(parsers[n].description) or "—"
             lines.append(
-                f"| [`kcr {n}`](commands/{n}.md) | {al} | {rt} | {summary.replace('|', '\\\\|')} |"
+                f"| [`kcr {n}`](commands/{n}.md) | {al} | {rt} | {cfg} | {summary.replace('|', '\\\\|')} |"
             )
         lines.append("")
 
@@ -504,7 +604,9 @@ def _render_index_page(
         for n in remaining:
             al = ", ".join(f"`{a}`" for a in aliases.get(n, ())) or "—"
             summary = _clean_help(parsers[n].description) or "—"
-            lines.append(f"| [`kcr {n}`](commands/{n}.md) | {al} | Python | {summary.replace('|', '\\\\|')} |")
+            lines.append(
+                f"| [`kcr {n}`](commands/{n}.md) | {al} | Python | {summary.replace('|', '\\\\|')} |"
+            )
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -525,7 +627,7 @@ def generate(public_release_root: Path, *, check: bool = False) -> int:
     if sub_action is None:
         raise RuntimeError("No subparsers found on kicad_cruncher._cli.build_parser()")
 
-    parsers, aliases = _canonical_commands(sub_action)
+    parsers, aliases = _canonical_commands(sub_action, exclude=EXCLUDED_COMMANDS)
     cli_dir = public_release_root / "docs" / "cli"
     cmds_dir = cli_dir / "commands"
 
@@ -533,8 +635,9 @@ def generate(public_release_root: Path, *, check: bool = False) -> int:
         cli_dir / "commands.md": _render_index_page(parsers, aliases),
     }
     for name, sp in sorted(parsers.items()):
+        top_notes_md, notes_md = _load_command_notes(cli_dir, name)
         expected[cmds_dir / f"{name}.md"] = _render_command_page(
-            name, sp, aliases.get(name, ())
+            name, sp, aliases.get(name, ()), top_notes_md=top_notes_md, notes_md=notes_md
         )
 
     if check:
@@ -542,6 +645,10 @@ def generate(public_release_root: Path, *, check: bool = False) -> int:
         for path, content in expected.items():
             if not path.is_file() or path.read_text(encoding="utf-8") != content:
                 drift.append(str(path.relative_to(public_release_root)))
+        if cmds_dir.is_dir():
+            for existing in sorted(cmds_dir.glob("*.md")):
+                if existing not in expected:
+                    drift.append(f"stale:{existing.relative_to(public_release_root)}")
         if drift:
             print("CLI docs out of date:", ", ".join(drift), file=sys.stderr)
             return 1

@@ -1,0 +1,115 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {},
+      "diff_pair_dimensions": [],
+      "drc_exclusions": [],
+      "rules": {},
+      "track_widths": [],
+      "via_dimensions": []
+    }
+  },
+  "boards": [],
+  "libraries": {
+    "pinned_footprint_libs": [],
+    "pinned_symbol_libs": []
+  },
+  "meta": {
+    "filename": "impedance_4layer.kicad_pro",
+    "version": 1
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "track_width": 0.2,
+        "clearance": 0.2,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "bus_width": 12.0,
+        "wire_width": 6.0
+      },
+      {
+        "name": "RF_50OHM",
+        "track_width": 0.35,
+        "clearance": 0.3,
+        "via_diameter": 0.6,
+        "via_drill": 0.3,
+        "pcb_color": "rgba(220, 38, 38, 1.0)"
+      },
+      {
+        "name": "USB_90OHM_DIFF",
+        "track_width": 0.18,
+        "clearance": 0.18,
+        "diff_pair_width": 0.18,
+        "diff_pair_gap": 0.18,
+        "via_diameter": 0.5,
+        "via_drill": 0.25,
+        "pcb_color": "rgba(37, 99, 235, 1.0)"
+      },
+      {
+        "name": "ETH_100OHM_DIFF",
+        "track_width": 0.15,
+        "clearance": 0.18,
+        "diff_pair_width": 0.15,
+        "diff_pair_gap": 0.2,
+        "via_diameter": 0.5,
+        "via_drill": 0.25,
+        "pcb_color": "rgba(16, 185, 129, 1.0)"
+      },
+      {
+        "name": "PWR_3V3",
+        "track_width": 0.6,
+        "clearance": 0.25,
+        "via_diameter": 0.8,
+        "via_drill": 0.4,
+        "pcb_color": "rgba(217, 119, 6, 1.0)"
+      }
+    ],
+    "meta": {
+      "version": 4
+    },
+    "net_colors": null,
+    "netclass_assignments": {
+      "RF_IN": [
+        "RF_50OHM"
+      ],
+      "USB_D+": [
+        "USB_90OHM_DIFF"
+      ],
+      "USB_D-": [
+        "USB_90OHM_DIFF"
+      ],
+      "MDI0_P": [
+        "ETH_100OHM_DIFF"
+      ],
+      "MDI0_N": [
+        "ETH_100OHM_DIFF"
+      ],
+      "+3V3": [
+        "PWR_3V3"
+      ]
+    },
+    "netclass_patterns": []
+  },
+  "pcbnew": {
+    "page_layout_descr_file": ""
+  },
+  "sheets": [],
+  "text_variables": {
+    "BOARD_REV": "Rev 1.0",
+    "STACKUP_SPEC": "4L-FR4-1.6mm-50R/90R/100R"
+  },
+  "schematic": {
+    "variants": [
+      {
+        "name": "NoDebug",
+        "description": "Production build with J_DBG and status LED D1 DNP"
+      },
+      {
+        "name": "CostDown",
+        "description": "Cost-reduced build with TP1/TP2 DNP and 10k R1"
+      }
+    ]
+  }
+}

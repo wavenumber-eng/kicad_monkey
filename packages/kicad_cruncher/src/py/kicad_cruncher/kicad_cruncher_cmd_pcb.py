@@ -64,12 +64,17 @@ def register_parser(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> argparse.ArgumentParser:
     """Register the pcb command parser."""
-    parser = subparsers.add_parser("pcb", help="Run PCB utility commands")
+    parser = subparsers.add_parser(
+        "pcb",
+        help="Run PCB utility commands",
+        description="Board and footprint maintenance commands: clean documentation layers and embed external 3D STEP models.",
+    )
     pcb_subparsers = parser.add_subparsers(dest="pcb_action", metavar="<pcb-action>")
 
     clean_parser = pcb_subparsers.add_parser(
         "clean",
         help="Plan or apply PCB / footprint-library (.pretty / .kicad_mod) doc-layer cleanup",
+        description="Plan (default) or apply (--apply) documentation-layer cleanup on a .kicad_pcb, .kicad_pro, .kicad_mod, or .pretty library.",
     )
     clean_parser.add_argument(
         "file",

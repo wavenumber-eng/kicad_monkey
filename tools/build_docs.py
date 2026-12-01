@@ -3,6 +3,7 @@
 Run from the workspace root or ``cad/kicad_monkey``:
 
     uv run --package kicad-cruncher python cad/kicad_monkey/public_release/tools/build_docs.py
+    uv run --package kicad-cruncher python cad/kicad_monkey/public_release/tools/build_docs.py --rustdoc-dir cad/kicad_monkey/target/doc
     uv run --package kicad-cruncher python cad/kicad_monkey/public_release/tools/build_docs.py --serve
     uv run --package kicad-cruncher python cad/kicad_monkey/public_release/tools/build_docs.py --check
 """
@@ -35,6 +36,7 @@ from _docs_site._templates import (
     NavSection,
     render_page,
 )
+from generate_docs import ReleaseNoteEntry, load_release_notes
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT = REPO_ROOT / "docs"
@@ -46,6 +48,30 @@ _HREF_RE = re.compile(r'href="([^"]+)"')
 _CODE_CALL_RE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\([^()]*\)$"
 )
+_SVG_HEX_COLOR_RE = re.compile(r"#([0-9a-fA-F]{6})\b")
+
+# Flagship visual & engineering examples surfaced at the top of the Examples Gallery.
+_FEATURED_EXAMPLES: tuple[tuple[str, str], ...] = (
+    ("fab_virtual_layers", "34-Part / 24-STEP Virtual Fab Layers + HLR + vdoc"),
+    ("pcb_netclass_impedance_svg", "Controlled-Impedance & Diff-Pair Highlighting SVGs"),
+    ("fab_release_package", "Variant-Aware Gerber X2/X1 + Drill + IPC-2581 + PnP/BOM"),
+    ("fab_micro_step_3d", "Pure-Python AP242 Micro-STEP CAD Export"),
+    ("footprint_library_vdoc", "3D HLR & Polarity vdoc Baking into .pretty Libraries"),
+    ("pcb_3d_model_embedding", "KiCad 10 Embedded 3D STEP Extraction & Packing"),
+    ("design_hierarchy_netlist_and_variants", "Multi-Sheet Bus-Alias Netlist, Compiled Graph & Variants"),
+    ("hello_pcb", "Hello World: Programmatic KiCad 10 PCB + SVG"),
+)
+
+_RUST_CRATE_CARDS: tuple[tuple[str, str, str], ...] = (
+    ("kicad_monkey_core", "kicad-monkey-core", "Zero-unsafe S-expression parser, span-indexed PCB/footprint/schematic/symbol/project views, schematic compiler, and byte-range patching."),
+    ("kicad_monkey_fab", "kicad-monkey-fab", "Whole-nanometre FabViewData, all 17 virtual fab layers, Gerber X2/X1, Excellon NC drill, IPC-2581B, Micro-STEP, and board/footprint vdoc baking."),
+    ("kicad_monkey_svg", "kicad-monkey-svg", "Direct typed Rust SVG projection & rendering for boards, footprints, symbols, and schematics with zero JSON/Python round-trips."),
+    ("kicad_monkey_contracts", "kicad-monkey-contracts", "Generated strict serde wire contracts for all 30 TypeSpec schemas plus cross-field validators (zero schemars runtime dependency)."),
+    ("cad_text_realization", "cad-text-realization", "Shared Hershey/Newstroke vector stroke text engine and OpenType/TrueType outline realization."),
+    ("kicad_monkey_codegen", "kicad-monkey-codegen", "Draft 2020-12 JSON Schema -> Rust projection generator built on typify, schemars, syn, and rustfmt."),
+)
+
+_DARK_DEFAULT_AREAS: frozenset[str] = frozenset({"pcb", "footprint", "fab", "virtual-layers"})
 
 
 @dataclass(frozen=True)
@@ -57,6 +83,7 @@ class ExampleRecord:
     tags: tuple[str, ...]
     doc: str
     entrypoint: str
+    outputs: tuple[str, ...]
     preview_svgs: tuple[Path, ...]
 
 
@@ -80,6 +107,42 @@ def _read_version(repo_root: Path) -> str:
     return "dev"
 
 
+def _collect_example_preview_svgs(
+    repo_root: Path, ex_id: str, declared_outputs: tuple[str, ...]
+) -> tuple[Path, ...]:
+    """Return up to 10 base preview SVGs (excluding *_dark.svg pairs).
+
+    Prefers committed previews under ``assets/images/examples/<id>/``, falling
+    back to declared outputs and ``examples/<id>/output/``.
+    """
+    committed_dir = repo_root / "assets" / "images" / "examples" / ex_id
+    if committed_dir.is_dir():
+        svgs = tuple(
+            p
+            for p in sorted(committed_dir.rglob("*.svg"))
+            if not p.stem.endswith("_dark")
+        )[:10]
+        if svgs:
+            return svgs
+
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for raw in declared_outputs:
+        if raw.lower().endswith(".svg"):
+            cand = (repo_root / "examples" / raw).resolve()
+            if cand.is_file() and not cand.stem.endswith("_dark") and cand not in seen:
+                seen.add(cand)
+                found.append(cand)
+    out_dir = repo_root / "examples" / ex_id / "output"
+    if out_dir.is_dir():
+        for cand in sorted(out_dir.rglob("*.svg")):
+            rc = cand.resolve()
+            if not rc.stem.endswith("_dark") and rc not in seen:
+                seen.add(rc)
+                found.append(rc)
+    return tuple(found[:10])
+
+
 def _load_examples(repo_root: Path) -> list[ExampleRecord]:
     manifest = repo_root / "examples" / "manifest.toml"
     if not manifest.is_file():
@@ -92,16 +155,8 @@ def _load_examples(repo_root: Path) -> list[ExampleRecord]:
         ex_id = str(entry.get("id", "")).strip()
         if not ex_id:
             continue
-        out_dir = repo_root / "examples" / ex_id / "output"
-        svgs = (
-            tuple(
-                p
-                for p in sorted(out_dir.rglob("*.svg"))
-                if not p.stem.endswith("_dark")
-            )[:10]
-            if out_dir.is_dir()
-            else ()
-        )
+        outputs = tuple(str(x) for x in entry.get("outputs", []) if isinstance(x, str))
+        svgs = _collect_example_preview_svgs(repo_root, ex_id, outputs)
         out.append(
             ExampleRecord(
                 example_id=ex_id,
@@ -111,13 +166,35 @@ def _load_examples(repo_root: Path) -> list[ExampleRecord]:
                 tags=tuple(str(x) for x in entry.get("tags", []) if isinstance(x, str)),
                 doc=str(entry.get("doc", "")).strip(),
                 entrypoint=str(entry.get("entrypoint", "")).strip(),
+                outputs=outputs,
                 preview_svgs=svgs,
             )
         )
     return out
 
 
-def _build_route_map(repo_root: Path, examples: list[ExampleRecord]) -> dict[str, str]:
+def _svg_ink_mode(svg_path: Path) -> str:
+    """Classify an SVG as monochrome ('mono') vs full color ('color')."""
+    try:
+        head = svg_path.read_text(encoding="utf-8", errors="ignore")[:32768]
+    except OSError:
+        return "color"
+    colors: set[str] = set()
+    for hex_str in _SVG_HEX_COLOR_RE.findall(head):
+        r = int(hex_str[0:2], 16)
+        g = int(hex_str[2:4], 16)
+        b = int(hex_str[4:6], 16)
+        if max(r, g, b) - min(r, g, b) > 18:
+            return "color"
+        colors.add(hex_str.lower())
+    return "mono" if colors else "color"
+
+
+def _build_route_map(
+    repo_root: Path,
+    examples: list[ExampleRecord],
+    releases: list[ReleaseNoteEntry],
+) -> dict[str, str]:
     routes: dict[str, str] = {
         "README.md": "index.html",
         "RELEASE_NOTES.md": "releases/index.html",
@@ -127,6 +204,7 @@ def _build_route_map(repo_root: Path, examples: list[ExampleRecord]) -> dict[str
         "docs/cli/index.md": "cli/index.html",
         "docs/format_contracts/index.md": "contracts/index.html",
         "docs/releases/index.md": "releases/index.html",
+        "docs/examples/index.md": "examples/index.html",
     }
     docs_dir = repo_root / "docs"
     for p in sorted(docs_dir.glob("*.md")):
@@ -141,16 +219,84 @@ def _build_route_map(repo_root: Path, examples: list[ExampleRecord]) -> dict[str
         if cmds_dir.is_dir():
             for p in sorted(cmds_dir.glob("*.md")):
                 routes[f"docs/cli/commands/{p.name}"] = f"cli/commands/{p.stem}.html"
+    rust_dir = docs_dir / "rust"
+    if rust_dir.is_dir():
+        for p in sorted(rust_dir.glob("*.md")):
+            routes[f"docs/rust/{p.name}"] = f"rust/{p.stem}.html"
     fc_dir = docs_dir / "format_contracts"
     if fc_dir.is_dir():
         for p in sorted(fc_dir.glob("*.md")):
             rel = f"docs/format_contracts/{p.name}"
             if rel not in routes:
                 routes[rel] = f"contracts/{p.stem}.html"
+    for rel_entry in releases:
+        routes[f"docs/releases/{rel_entry.filename}"] = f"releases/{Path(rel_entry.filename).stem}.html"
     for ex in examples:
         if ex.doc:
             routes[f"examples/{ex.doc}"] = f"examples/{ex.example_id}.html"
     return routes
+
+
+def _copy_contract_files(repo_root: Path, out_dir: Path) -> dict[str, str]:
+    """Copy raw TypeSpec (.tsp) and JSON Schema (.json) files into ``site/contracts/files/``."""
+    dest_root = out_dir / "contracts" / "files"
+    copied_targets: dict[str, str] = {}
+
+    def _find_dir(rel: str) -> Path | None:
+        for base in (repo_root, repo_root.parent):
+            cand = base / rel
+            if cand.is_dir():
+                return cand
+        return None
+
+    # 1. Core TypeSpec sources
+    tsp_core = _find_dir("src/tsp/kicad_monkey")
+    if tsp_core is not None:
+        out_sub = dest_root / "tsp" / "kicad_monkey"
+        out_sub.mkdir(parents=True, exist_ok=True)
+        for f in sorted(tsp_core.glob("*.tsp")):
+            shutil.copy2(f, out_sub / f.name)
+            copied_targets[f.name] = f"contracts/files/tsp/kicad_monkey/{f.name}"
+
+    # 2. Cruncher TypeSpec source
+    tsp_cruncher = _find_dir("packages/kicad_cruncher/src/tsp/kicad_cruncher")
+    if tsp_cruncher is not None:
+        out_sub = dest_root / "tsp" / "kicad_cruncher"
+        out_sub.mkdir(parents=True, exist_ok=True)
+        for f in sorted(tsp_cruncher.glob("*.tsp")):
+            shutil.copy2(f, out_sub / f.name)
+            copied_targets[f"packages/kicad_cruncher/src/tsp/kicad_cruncher/{f.name}"] = (
+                f"contracts/files/tsp/kicad_cruncher/{f.name}"
+            )
+
+    # 3. Core compiled JSON Schemas (30 TypeSpec-generated schemas)
+    gen_schemas = _find_dir("contracts/generated/schema")
+    if gen_schemas is not None:
+        out_sub = dest_root / "schema"
+        out_sub.mkdir(parents=True, exist_ok=True)
+        for f in sorted(gen_schemas.glob("*.json")):
+            shutil.copy2(f, out_sub / f.name)
+            copied_targets[f.name] = f"contracts/files/schema/{f.name}"
+
+    # 4. Handwritten core schemas
+    core_docs_contracts = _find_dir("docs/contracts")
+    if core_docs_contracts is not None:
+        out_sub = dest_root / "core"
+        out_sub.mkdir(parents=True, exist_ok=True)
+        for f in sorted(core_docs_contracts.glob("*.schema.json")):
+            shutil.copy2(f, out_sub / f.name)
+            copied_targets[f.name] = f"contracts/files/core/{f.name}"
+
+    # 5. Cruncher schemas
+    cruncher_contracts = _find_dir("packages/kicad_cruncher/docs/contracts")
+    if cruncher_contracts is not None:
+        out_sub = dest_root / "cruncher"
+        out_sub.mkdir(parents=True, exist_ok=True)
+        for f in sorted(cruncher_contracts.glob("*.schema.json")):
+            shutil.copy2(f, out_sub / f.name)
+            copied_targets[f.name] = f"contracts/files/cruncher/{f.name}"
+
+    return copied_targets
 
 
 def _make_link_rewriter(source_rel: str, dest_rel: str, routes: dict[str, str]):
@@ -175,7 +321,10 @@ def _make_link_rewriter(source_rel: str, dest_rel: str, routes: dict[str, str]):
     return _rewrite
 
 
-def _build_symbol_targets(api_groups: tuple[ApiGroup, ...]) -> dict[str, str]:
+def _build_symbol_targets(
+    api_groups: tuple[ApiGroup, ...],
+    contract_files: dict[str, str] | None = None,
+) -> dict[str, str]:
     targets: dict[str, str] = {}
     for g in api_groups:
         for sym in g.symbols:
@@ -183,6 +332,9 @@ def _build_symbol_targets(api_groups: tuple[ApiGroup, ...]) -> dict[str, str]:
             targets[sym.name] = dest
             for m in sym.members:
                 targets[f"{sym.name}.{m.name}"] = dest
+    if contract_files:
+        for fname, rel_dest in contract_files.items():
+            targets.setdefault(fname, rel_dest)
     return targets
 
 
@@ -209,7 +361,13 @@ def _make_code_link_resolver(
     return _resolve
 
 
-def _build_sidebar(repo_root: Path, api_groups: tuple[ApiGroup, ...]) -> tuple[NavSection, ...]:
+def _build_sidebar(
+    repo_root: Path,
+    api_groups: tuple[ApiGroup, ...],
+    releases: list[ReleaseNoteEntry],
+    *,
+    has_rustdoc: bool = False,
+) -> tuple[NavSection, ...]:
     docs_dir = repo_root / "docs"
 
     getting_started = [NavLink("Overview", "guides/index.html")]
@@ -227,7 +385,6 @@ def _build_sidebar(repo_root: Path, api_groups: tuple[ApiGroup, ...]) -> tuple[N
             ("pcb.md", "KiCadPcb & Board Model"),
             ("fab.md", "Fab & KiCadFabView"),
             ("virtual_layers.md", "Virtual Fab Layers (17)"),
-            ("footprints.md", "Footprints & Pads"),
         )
         if (docs_dir / fname).is_file()
     ]
@@ -235,7 +392,6 @@ def _build_sidebar(repo_root: Path, api_groups: tuple[ApiGroup, ...]) -> tuple[N
         NavLink(label, f"guides/{Path(fname).stem}.html")
         for fname, label in (
             ("schematic.md", "Schematics & Hierarchy"),
-            ("symbols.md", "Symbol Libraries"),
             ("plotter_ir.md", "Plotter IR & Oracle SVG"),
         )
         if (docs_dir / fname).is_file()
@@ -262,6 +418,7 @@ def _build_sidebar(repo_root: Path, api_groups: tuple[ApiGroup, ...]) -> tuple[N
             ("index.md", "CLI Quick Start (kcr)"),
             ("fab.md", "Fabrication, vdoc & STEP"),
             ("rendering.md", "PCB SVG, Toon & Review"),
+            ("k3.md", "Native Rust CLI (k3) Parity"),
             ("commands.md", "Full Command Reference"),
         )
         if (docs_dir / "cli" / fname).is_file()
@@ -276,7 +433,7 @@ def _build_sidebar(repo_root: Path, api_groups: tuple[ApiGroup, ...]) -> tuple[N
         else ()
     )
     cli_groups = (
-        (NavGroup(f"All Commands ({len(cli_cmd_links)})", cli_cmd_links, default_open=True),)
+        (NavGroup(f"All Commands ({len(cli_cmd_links)})", cli_cmd_links, default_open=False),)
         if cli_cmd_links
         else ()
     )
@@ -284,30 +441,68 @@ def _build_sidebar(repo_root: Path, api_groups: tuple[ApiGroup, ...]) -> tuple[N
     api_links = [NavLink("All Python API Groups", "api/index.html")]
     api_links.extend(NavLink(g.title, f"api/{g.slug}.html") for g in api_groups)
 
-    rust_links = [
-        NavLink("Rust Workspace", "rust/index.html"),
-    ]
+    rust_dir = docs_dir / "rust"
+    if rust_dir.is_dir():
+        rust_order = (
+            ("index.md", "Rust Workspace Overview"),
+            ("crates.md", "Crate Reference"),
+            ("fab.md", "FabView & Virtual Layers"),
+            ("cookbook.md", "Rust Cookbook"),
+        )
+        rust_links = [
+            NavLink(label, f"rust/{Path(fname).stem}.html")
+            for fname, label in rust_order
+            if (rust_dir / fname).is_file()
+        ]
+        seen_rust = {fname for fname, _ in rust_order}
+        for p in sorted(rust_dir.glob("*.md")):
+            if p.name not in seen_rust:
+                rust_links.append(NavLink(p.stem.replace("_", " ").title(), f"rust/{p.stem}.html"))
+    else:
+        rust_links = [NavLink("Rust Workspace", "rust/index.html")]
+    if has_rustdoc:
+        rust_links.append(NavLink("Crate API (rustdoc)", "rust/api/index.html"))
 
-    contract_links = [NavLink("Contracts & TypeSpec", "contracts/index.html")]
+    fc_order = (
+        ("index.md", "Why TypeSpec & Architecture"),
+        ("codegen.md", "Multi-Language Codegen"),
+        ("schemas.md", "Contract & Schema Catalog"),
+        ("fab_and_svg.md", "Fab & Enriched SVG Formats"),
+    )
     fc_dir = docs_dir / "format_contracts"
+    contract_links: list[NavLink] = []
     if fc_dir.is_dir():
+        seen_fc: set[str] = set()
+        for fname, label in fc_order:
+            if (fc_dir / fname).is_file():
+                contract_links.append(NavLink(label, f"contracts/{Path(fname).stem}.html"))
+                seen_fc.add(fname)
         for p in sorted(fc_dir.glob("*.md")):
-            if p.name != "index.md":
+            if p.name not in seen_fc:
                 contract_links.append(
                     NavLink(p.stem.replace("_", " ").title(), f"contracts/{p.stem}.html")
                 )
+    if not contract_links:
+        contract_links = [NavLink("Contracts & TypeSpec", "contracts/index.html")]
+
+    release_links = [NavLink("All Releases", "releases/index.html")]
+    release_links.extend(
+        NavLink(entry.version, f"releases/{Path(entry.filename).stem}.html")
+        for entry in releases[:8]
+    )
 
     return (
         NavSection("Getting Started", tuple(getting_started)),
         NavSection("Domains", (), domain_groups),
         NavSection("CLI (kicad-cruncher)", tuple(cli_links), cli_groups),
+        NavSection("Examples & Fonts", (
+            NavLink("Examples Gallery", "examples/index.html"),
+            NavLink("KiCad Stroke Webfont", "fonts/index.html"),
+        )),
         NavSection("Python API", tuple(api_links)),
         NavSection("Rust", tuple(rust_links)),
-        NavSection("Contracts & Releases", tuple(contract_links + [
-            NavLink("Examples", "examples/index.html"),
-            NavLink("Releases", "releases/index.html"),
-            NavLink("KiCad Stroke Font", "fonts/index.html"),
-        ])),
+        NavSection("Contracts & TypeSpec", tuple(contract_links)),
+        NavSection("Releases", tuple(release_links)),
     )
 
 
@@ -315,8 +510,15 @@ def _render_home_page(
     version: str,
     examples: list[ExampleRecord],
     api_groups: tuple[ApiGroup, ...],
+    releases: list[ReleaseNoteEntry],
 ) -> str:
     total_symbols = sum(len(g.symbols) for g in api_groups)
+    latest_rel_href = (
+        f"releases/{Path(releases[0].filename).stem}.html"
+        if releases
+        else "releases/index.html"
+    )
+    latest_ver = releases[0].version if releases else version
     hero = (
         '<header class="monkey-mark">'
         f'<pre class="monkey-art" role="img" aria-label="kicad monkey logo">{html.escape(MONKEY_ASCII_ART)}</pre>'
@@ -360,12 +562,12 @@ def _render_home_page(
         '<a class="mk-card" href="cli/index.html">'
         '<span class="mk-badge" data-kind="new">CLI · kcr</span>'
         "<h3>KiCad Cruncher CLI</h3>"
-        "<p>Turnkey command-line workflows (<code>kcr fab</code>, <code>vdoc</code>, <code>pcb-svg</code>, <code>toon</code>, <code>pcb-layer-step</code>, <code>bom</code>, <code>pnp</code>, <code>design</code>).</p>"
+        "<p>One page per command with complete JSONC config, precedence, and conflict guides for <code>kcr</code> and native Rust <code>k3</code>.</p>"
         "</a>"
         '<a class="mk-card" href="examples/index.html">'
         f'<span class="mk-badge" data-kind="info">{len(examples)} Samples</span>'
         "<h3>Examples Showcase</h3>"
-        "<p>Interactive gallery of runnable recipes with syntax-highlighted source and pan/zoom SVG previews.</p>"
+        "<p>Filterable gallery from 40-line Hello World scripts to controlled-impedance highlighting, Micro-STEP, and virtual fab layers.</p>"
         "</a>"
         '<a class="mk-card" href="api/index.html">'
         f'<span class="mk-badge" data-kind="fixed">{total_symbols} Symbols</span>'
@@ -373,14 +575,14 @@ def _render_home_page(
         "<p>Auto-generated signatures, docstrings, enums, and class members straight from <code>kicad_monkey</code>.</p>"
         "</a>"
         '<a class="mk-card" href="rust/index.html">'
-        '<span class="mk-badge" data-kind="recorded">Rust</span>'
+        '<span class="mk-badge" data-kind="recorded">6 Crates</span>'
         "<h3>Rust Workspace</h3>"
-        "<p>Standalone zero-unsafe Rust crates for S-expression parsing, compilation, text realization, and direct SVG rendering.</p>"
+        "<p>Zero-unsafe pure-Rust crates for S-expression parsing, FabView, direct SVG rendering, TypeSpec contracts, and cookbook recipes.</p>"
         "</a>"
         '<a class="mk-card" href="contracts/index.html">'
-        '<span class="mk-badge" data-kind="info">Contracts</span>'
-        "<h3>Output &amp; Format Contracts</h3>"
-        "<p>JSON schemas and contracts for <code>KiCadFabView</code>, virtual layers, Plotter IR, and compiled schematic graphs.</p>"
+        '<span class="mk-badge" data-kind="info">TypeSpec</span>'
+        "<h3>Contracts &amp; TypeSpec</h3>"
+        "<p>Wire-shape vs adapter boundary, 30 TypeSpec schemas compiled to Rust, Python &amp; TypeScript, FabView, and enriched SVG contracts.</p>"
         "</a>"
         "</div>"
     )
@@ -394,15 +596,146 @@ def _render_home_page(
         '<a class="mk-card" href="guides/schematic.html"><h3>Schematic Domain</h3><p>Hierarchical sheets, bus/alias expansion, symbol libraries, netlists, and compiled connectivity graphs.</p></a>'
         '<a class="mk-card" href="guides/plotter_ir.html"><h3>Plotter IR &amp; Oracle SVG</h3><p>Deterministic schematic, symbol, and footprint plotting calibrated against <code>kicad-cli</code>.</p></a>'
         '<a class="mk-card" href="guides/project.html"><h3>Projects &amp; Variants</h3><p><code>.kicad_pro</code> settings, net classes, text variables, assembly variants, and DNP rules.</p></a>'
-        '<a class="mk-card" href="cli/index.html"><h3>CLI (kicad-cruncher)</h3><p>Config-driven fabrication (<code>fab.jsonc</code>), virtual-layer baking (<code>vdoc.jsonc</code>), Toon rendering, and design review bundles.</p></a>'
+        '<a class="mk-card" href="cli/k3.html"><h3>Native Rust CLI (k3)</h3><p>Single-page parity matrix comparing Python <code>kcr</code> and the standalone native Rust <code>k3</code> binary.</p></a>'
         '<a class="mk-card" href="fonts/index.html"><h3>KiCad Stroke Webfont</h3><p>Authentic KiCad Hershey stroke geometry packaged in Light, Regular, and Bold upright and italic webfonts.</p></a>'
-        f'<a class="mk-card" href="releases/index.html"><h3>Release Notes (v{html.escape(version)})</h3><p>Changelog and release highlights for <code>kicad-monkey</code> and <code>kicad-cruncher</code>.</p></a>'
+        f'<a class="mk-card" href="{latest_rel_href}"><h3>Release Notes ({html.escape(latest_ver)})</h3><p>Per-version changelog archive across {len(releases) or 1} releases with breaking-API migration tables.</p></a>'
         "</div>"
     )
 
     return "\n".join(
         [hero, '<h2 id="quick-start">Quick Start</h2>', quick_install, quick_py, pillars, domains]
     )
+
+
+def _render_releases_index_page(releases: list[ReleaseNoteEntry]) -> str:
+    rows: list[str] = []
+    for entry in releases:
+        slug = Path(entry.filename).stem
+        badge = (
+            '<span class="mk-badge" data-kind="breaking">Breaking</span>'
+            if entry.has_breaking
+            else '<span class="mk-badge" data-kind="recorded">Release</span>'
+        )
+        rows.append(
+            "<tr>"
+            f'<td><a href="{html.escape(slug, quote=True)}.html"><code>{html.escape(entry.version)}</code></a></td>'
+            f"<td>{badge}</td>"
+            f"<td>{html.escape(entry.summary or entry.title)}</td>"
+            "</tr>"
+        )
+    return (
+        "<h1>Release Notes</h1>"
+        f'<p class="mk-lead">Per-version release archive across <strong>{len(releases)}</strong> '
+        "releases of <code>kicad-monkey</code> and <code>kicad-cruncher</code>. "
+        'Releases marked <span class="mk-badge" data-kind="breaking">Breaking</span> include '
+        "explicit migration tables and before/after upgrade notes.</p>"
+        '<div class="mk-table-wrap"><table>'
+        "<thead><tr><th>Version</th><th>Type</th><th>Summary</th></tr></thead>"
+        f'<tbody>{"".join(rows)}</tbody>'
+        "</table></div>"
+    )
+
+
+def _render_rustdoc_index_page(available_crates: set[str]) -> str:
+    cards: list[str] = []
+    for rust_mod, crate_name, desc in _RUST_CRATE_CARDS:
+        if rust_mod not in available_crates:
+            continue
+        cards.append(
+            f'<a class="mk-card" href="{rust_mod}/index.html">'
+            f'<span class="mk-badge" data-kind="recorded">rustdoc</span>'
+            f"<h3><code>{html.escape(crate_name)}</code></h3>"
+            f"<p>{html.escape(desc)}</p>"
+            "</a>"
+        )
+    return (
+        "<h1>Rust Crate API Reference (rustdoc)</h1>"
+        '<p class="mk-lead">Auto-generated <code>cargo doc --workspace --no-deps</code> API '
+        "documentation for every pure-Rust crate in the <code>kicad-monkey</code> workspace. "
+        'Prefer guided walkthroughs first? Start at <a href="../index.html">Rust Workspace Overview</a>.</p>'
+        f'<div class="mk-card-grid">{"".join(cards)}</div>'
+    )
+
+
+def _render_examples_gallery(examples: list[ExampleRecord]) -> str:
+    by_id = {ex.example_id: ex for ex in examples}
+    all_areas = sorted({area for ex in examples for area in ex.areas})
+    area_opts = ['<option value="">All areas</option>'] + [
+        f'<option value="{html.escape(a, quote=True)}">{html.escape(a)}</option>'
+        for a in all_areas
+    ]
+
+    parts: list[str] = [
+        "<h1>Examples Showcase</h1>",
+        f'<p class="mk-lead"><strong>{len(examples)}</strong> runnable, self-contained Python examples '
+        "progressing from 40-line Hello World scripts to controlled-impedance highlighting, "
+        "variant-aware fabrication bundles, Micro-STEP CAD, and 3D HLR virtual layers. "
+        "Every example runs headlessly with zero private corpus dependency.</p>",
+    ]
+
+    featured_cards: list[str] = []
+    for ex_id, subtitle in _FEATURED_EXAMPLES:
+        ex = by_id.get(ex_id)
+        if ex is None:
+            continue
+        badges = "".join(
+            f'<span class="mk-badge" data-kind="info">{html.escape(a)}</span>'
+            for a in ex.areas[:3]
+        )
+        svg_badge = (
+            '<span class="mk-badge" data-kind="new">SVG</span>'
+            if ex.preview_svgs
+            else ""
+        )
+        featured_cards.append(
+            f'<a class="mk-card" href="{html.escape(ex.example_id, quote=True)}.html">'
+            f'<div class="mk-card-meta">{badges}{svg_badge}</div>'
+            f"<h3>{html.escape(ex.title)}</h3>"
+            f"<p>{html.escape(subtitle)}</p>"
+            "</a>"
+        )
+    if featured_cards:
+        parts.append('<h2 id="featured-showcase">Featured Showcase</h2>')
+        parts.append(f'<div class="mk-card-grid">{"".join(featured_cards)}</div>')
+
+    parts.append('<h2 id="all-examples">All Examples</h2>')
+    parts.append(
+        '<div class="mk-filter-bar" data-filter-scope="examples">'
+        '<input type="search" id="ex-search" placeholder="Filter examples by keyword, API, or tag..." aria-label="Filter examples">'
+        f'<select id="ex-area" aria-label="Filter by area">{"".join(area_opts)}</select>'
+        '<label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.85rem;">'
+        '<input type="checkbox" id="ex-preview-only"> With SVG preview</label>'
+        f'<span class="muted" id="ex-count">{len(examples)} / {len(examples)} shown</span>'
+        "</div>"
+    )
+    parts.append('<div class="mk-card-grid">')
+    for ex in examples:
+        has_preview = "true" if ex.preview_svgs else "false"
+        search_blob = " ".join(
+            [ex.example_id, ex.title, ex.summary, *ex.areas, *ex.tags]
+        ).lower()
+        badges = "".join(
+            f'<span class="mk-badge" data-kind="info">{html.escape(a)}</span>'
+            for a in ex.areas[:3]
+        )
+        svg_badge = (
+            '<span class="mk-badge" data-kind="new">SVG</span>'
+            if ex.preview_svgs
+            else ""
+        )
+        parts.append(
+            f'<a class="mk-card mk-example-card" '
+            f'href="{html.escape(ex.example_id, quote=True)}.html" '
+            f'data-areas="{html.escape(",".join(ex.areas), quote=True)}" '
+            f'data-has-preview="{has_preview}" '
+            f'data-search="{html.escape(search_blob, quote=True)}">'
+            f'<div class="mk-card-meta">{badges}{svg_badge}</div>'
+            f"<h3>{html.escape(ex.title)}</h3>"
+            f"<p>{html.escape(ex.summary)}</p>"
+            "</a>"
+        )
+    parts.append("</div>")
+    return "\n".join(parts)
 
 
 def _render_fonts_page() -> str:
@@ -443,11 +776,20 @@ _ID_RE = re.compile(r'\bid="([^"]+)"')
 def _verify_internal_links(out_dir: Path) -> list[str]:
     broken: list[str] = []
     ids_by_file: dict[Path, set[str]] = {}
-    html_files = [
-        p
-        for p in sorted(out_dir.rglob("*.html"))
-        if "assets" not in p.relative_to(out_dir).parts
-    ]
+    html_files: list[Path] = []
+    for p in sorted(out_dir.rglob("*.html")):
+        parts = p.relative_to(out_dir).parts
+        if "assets" in parts:
+            continue
+        # rustdoc validates its own internal links via cargo doc / RUSTDOCFLAGS
+        if (
+            len(parts) >= 2
+            and parts[0] == "rust"
+            and parts[1] == "api"
+            and parts != ("rust", "api", "index.html")
+        ):
+            continue
+        html_files.append(p)
     for html_path in html_files:
         text = html_path.read_text(encoding="utf-8", errors="replace")
         ids_by_file[html_path.resolve()] = set(_ID_RE.findall(text))
@@ -478,12 +820,7 @@ def _upgrade_svg_frames(
     dest_rel: str = "",
     out_dir: Path | None = None,
 ) -> str:
-    """Wrap standalone SVG ``<p><img ...></p>`` blocks in interactive ``.mk-svg-frame`` cards.
-
-    When a sibling ``<stem>_dark.svg`` asset exists beside the Paper SVG, wire
-    ``data-paper-src`` / ``data-dark-src`` so the card's Paper/Dark toggle and
-    the site-wide Blue/Light theme switcher automatically swap between them.
-    """
+    """Wrap standalone SVG ``<p><img ...></p>`` blocks in interactive ``.mk-svg-frame`` cards."""
 
     def _replace(match: re.Match[str]) -> str:
         src = match.group(1)
@@ -519,20 +856,41 @@ def _upgrade_svg_frames(
     return _STANDALONE_SVG_IMG_RE.sub(_replace, rendered_html)
 
 
-def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
+def _ignore_example_previews(src_dir: str, names: list[str]) -> set[str]:
+    p = Path(src_dir)
+    if p.name == "images" and p.parent.name == "assets" and "examples" in names:
+        return {"examples"}
+    return set()
+
+
+def build_site(
+    repo_root: Path,
+    out_dir: Path,
+    *,
+    rustdoc_dir: Path | None = None,
+) -> tuple[int, list[str]]:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     version = _read_version(repo_root)
     examples = _load_examples(repo_root)
+    releases = load_release_notes(repo_root / "docs" / "releases")
     api_groups = collect_api_groups(repo_root)
-    routes = _build_route_map(repo_root, examples)
-    symbol_targets = _build_symbol_targets(api_groups)
-    sidebar = _build_sidebar(repo_root, api_groups)
+    routes = _build_route_map(repo_root, examples, releases)
+    contract_files = _copy_contract_files(repo_root, out_dir)
+    symbol_targets = _build_symbol_targets(api_groups, contract_files)
 
-    # Copy static assets
-    shutil.copytree(repo_root / "assets", out_dir / "assets", dirs_exist_ok=True)
+    has_rustdoc = bool(rustdoc_dir is not None and rustdoc_dir.is_dir())
+    sidebar = _build_sidebar(repo_root, api_groups, releases, has_rustdoc=has_rustdoc)
+
+    # Copy static assets (excluding assets/images/examples which are copied per-example into examples/previews/)
+    shutil.copytree(
+        repo_root / "assets",
+        out_dir / "assets",
+        dirs_exist_ok=True,
+        ignore=_ignore_example_previews,
+    )
     (out_dir / "assets" / "docs-site.js").write_text(SITE_JS, encoding="utf-8", newline="\n")
 
     search_entries: list[SearchRecord] = []
@@ -546,6 +904,7 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
         body_html: str,
         toc: tuple[TocEntry, ...] = (),
         keywords: str = "",
+        index_h2: bool = False,
     ) -> None:
         nonlocal written_pages
         full = out_dir / rel_path
@@ -561,7 +920,20 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
         )
         full.write_text(page_html, encoding="utf-8", newline="\n")
         written_pages += 1
-        search_entries.append(SearchRecord(title=title, section=section, href=rel_path, keywords=keywords))
+        search_entries.append(
+            SearchRecord(title=title, section=section, href=rel_path, keywords=keywords)
+        )
+        if index_h2:
+            for item in toc:
+                if item.level == 2:
+                    search_entries.append(
+                        SearchRecord(
+                            title=f"{title}: {item.title}",
+                            section=section,
+                            href=f"{rel_path}#{item.slug}",
+                            keywords=f"{title} {item.title} {keywords}".lower(),
+                        )
+                    )
 
     def render_md_page(
         src_rel: str,
@@ -570,6 +942,9 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
         section: str,
         fallback_title: str,
         prepend_html: str = "",
+        append_html: str = "",
+        extra_keywords: str = "",
+        index_h2: bool = True,
     ) -> None:
         src_path = repo_root / src_rel
         if not src_path.is_file():
@@ -582,33 +957,40 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
         )
         m_title = re.search(r"^#\s+(.+)$", md_text, flags=re.MULTILINE)
         title = re.sub(r"[`*_]", "", m_title.group(1)).strip() if m_title else fallback_title
+        h2_words = " ".join(t.title for t in rendered.toc if t.level == 2)
+        kw = f"{src_path.stem.replace('_', ' ')} {h2_words} {extra_keywords}".strip()
         write_html(
             dest_rel,
             title=title,
             section=section,
             body_html=prepend_html
-            + _upgrade_svg_frames(rendered.html, dest_rel=dest_rel, out_dir=out_dir),
+            + _upgrade_svg_frames(rendered.html, dest_rel=dest_rel, out_dir=out_dir)
+            + append_html,
             toc=rendered.toc,
-            keywords=src_path.stem.replace("_", " "),
+            keywords=kw,
+            index_h2=index_h2,
         )
 
-    # 1. Home page (centered Blue Phosphor monkey-mark hero + Quick Start + Architecture/Domain cards)
+    # 1. Home page
     write_html(
         "index.html",
         title="Home",
         section="home",
-        body_html=_render_home_page(version, examples, api_groups),
+        body_html=_render_home_page(version, examples, api_groups, releases),
         toc=(
             TocEntry(2, "quick-start", "Quick Start"),
             TocEntry(2, "documentation-architecture", "Documentation Architecture"),
             TocEntry(2, "domains", "Domains"),
         ),
-        keywords="kicad monkey cruncher kcr home quick start fab virtual layers",
+        keywords="kicad monkey cruncher kcr k3 home quick start fab virtual layers rust typespec",
     )
 
-    # 2. Guides, CLI, Rust, Contracts, Releases Markdown pages (example detail pages handled in section 4)
+    # 2. Guides, CLI, Rust, Contracts Markdown pages (releases & examples handled below)
     for src_rel, dest_rel in sorted(routes.items()):
-        if src_rel == "README.md" or dest_rel.startswith("examples/"):
+        if (
+            src_rel in ("README.md", "RELEASE_NOTES.md", "docs/releases/index.md", "docs/examples/index.md")
+            or dest_rel.startswith(("examples/", "releases/"))
+        ):
             continue
         if dest_rel.startswith("cli/"):
             sec = "cli"
@@ -616,11 +998,48 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
             sec = "rust"
         elif dest_rel.startswith("contracts/"):
             sec = "contracts"
-        elif dest_rel.startswith("releases/"):
-            sec = "releases"
         else:
             sec = "guides"
-        render_md_page(src_rel, dest_rel, section=sec, fallback_title=Path(src_rel).stem.title())
+        extra_kw = (
+            "rust cargo kicad-monkey-core kicad-monkey-fab kicad-monkey-svg kicad-monkey-contracts cad-text-realization kicad-monkey-codegen"
+            if sec == "rust"
+            else ""
+        )
+        render_md_page(
+            src_rel,
+            dest_rel,
+            section=sec,
+            fallback_title=Path(src_rel).stem.title(),
+            extra_keywords=extra_kw,
+            index_h2=(sec in ("guides", "cli", "rust", "contracts")),
+        )
+
+    # 2b. Optional rustdoc mount at rust/api/
+    if has_rustdoc and rustdoc_dir is not None:
+        rustdoc_dest = out_dir / "rust" / "api"
+        shutil.copytree(rustdoc_dir, rustdoc_dest, dirs_exist_ok=True)
+        available_crates = {
+            p.name
+            for p in rustdoc_dest.iterdir()
+            if p.is_dir() and (p / "index.html").is_file()
+        }
+        write_html(
+            "rust/api/index.html",
+            title="Rust Crate API (rustdoc)",
+            section="rust",
+            body_html=_render_rustdoc_index_page(available_crates),
+            keywords="rustdoc rust api kicad_monkey_core kicad_monkey_fab kicad_monkey_svg kicad_monkey_contracts cad_text_realization kicad_monkey_codegen",
+        )
+        for rust_mod, crate_name, desc in _RUST_CRATE_CARDS:
+            if rust_mod in available_crates:
+                search_entries.append(
+                    SearchRecord(
+                        title=f"Rust crate: {crate_name}",
+                        section="rust",
+                        href=f"rust/api/{rust_mod}/index.html",
+                        keywords=f"{crate_name} {rust_mod} rustdoc {desc}",
+                    )
+                )
 
     # 3. Auto-generated Python API Reference
     api_index_cards = [
@@ -654,17 +1073,11 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
         keywords="api python reference kicad_monkey fab",
     )
 
-    # 4. Examples Gallery + Rich Detail Pages (with .mk-svg-frame + <wn-media-viewer> pan/zoom)
-    ex_cards = [
-        "<h1>Examples Gallery</h1>",
-        '<p class="mk-lead">Runnable examples exercising <code>KiCadFabView</code>, all 17 virtual layers, writers, and <code>kcr</code> workflows. Click any SVG preview to open the interactive pan/zoom/copy viewer.</p>',
-        '<div class="mk-card-grid">',
-    ]
+    # 4. Examples Gallery + Rich Detail Pages
     for ex in examples:
         preview_dir = out_dir / "examples" / "previews" / ex.example_id
-        preview_html = ""
         detail_parts: list[str] = [
-            f'<p class="eyebrow"><a href="index.html">Examples Gallery</a> / {html.escape(ex.example_id)}</p>',
+            f'<p class="eyebrow"><a href="index.html">Examples Showcase</a> / {html.escape(ex.example_id)}</p>',
             f"<h1>{html.escape(ex.title)}</h1>",
             f'<p class="mk-lead">{html.escape(ex.summary)}</p>',
         ]
@@ -682,15 +1095,23 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
             )
         detail_toc: list[TocEntry] = []
 
+        default_canvas = (
+            "dark"
+            if any(a in _DARK_DEFAULT_AREAS for a in ex.areas)
+            else "paper"
+        )
         if ex.preview_svgs:
             preview_dir.mkdir(parents=True, exist_ok=True)
             detail_toc.append(TocEntry(2, "output-previews", "Output Previews"))
             detail_parts.append('<h2 id="output-previews">Output Previews</h2>')
-            for idx, svg_path in enumerate(ex.preview_svgs):
+            for svg_path in ex.preview_svgs:
                 shutil.copy2(svg_path, preview_dir / svg_path.name)
                 svg_url = f"previews/{ex.example_id}/{svg_path.name}"
                 dark_path = svg_path.with_name(f"{svg_path.stem}_dark.svg")
                 pair_attrs = ""
+                initial_src = svg_url
+                initial_label = svg_path.name
+                initial_canvas = default_canvas
                 if dark_path.is_file():
                     shutil.copy2(dark_path, preview_dir / dark_path.name)
                     dark_url = f"previews/{ex.example_id}/{dark_path.name}"
@@ -700,21 +1121,30 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
                         f' data-dark-src="{html.escape(dark_url, quote=True)}"'
                         f' data-dark-name="{html.escape(dark_path.name, quote=True)}"'
                     )
+                    if default_canvas == "dark":
+                        initial_src = dark_url
+                        initial_label = dark_path.name
+                else:
+                    ink = _svg_ink_mode(svg_path)
+                    pair_attrs = f' data-svg-ink="{ink}"'
+                    if ink == "color" and default_canvas == "dark":
+                        # Keep color SVGs without dark pairs legible on their native paper canvas unless toggled.
+                        initial_canvas = "paper"
+                paper_active = ' data-active="true"' if initial_canvas == "paper" else ""
+                dark_active = ' data-active="true"' if initial_canvas == "dark" else ""
                 frame_html = (
-                    f'<div class="mk-svg-frame" data-canvas="paper"{pair_attrs}>'
+                    f'<div class="mk-svg-frame" data-canvas="{initial_canvas}"{pair_attrs}>'
                     '<div class="mk-svg-bar">'
-                    f"<span>{html.escape(svg_path.name)}</span>"
+                    f"<span>{html.escape(initial_label)}</span>"
                     "<div>"
-                    '<button type="button" data-svg-canvas="paper" data-active="true">Paper</button> '
-                    '<button type="button" data-svg-canvas="dark">Dark</button> '
-                    f'<a href="{html.escape(svg_url, quote=True)}" target="_blank">Open SVG</a>'
+                    f'<button type="button" data-svg-canvas="paper"{paper_active}>Paper</button> '
+                    f'<button type="button" data-svg-canvas="dark"{dark_active}>Dark</button> '
+                    f'<a href="{html.escape(initial_src, quote=True)}" target="_blank">Open SVG</a>'
                     "</div></div>"
-                    f'<div class="mk-svg-canvas"><img src="{html.escape(svg_url, quote=True)}" alt="{html.escape(ex.title, quote=True)}"></div>'
+                    f'<div class="mk-svg-canvas"><img src="{html.escape(initial_src, quote=True)}" alt="{html.escape(ex.title, quote=True)}"></div>'
                     "</div>"
                 )
                 detail_parts.append(frame_html)
-                if idx == 0:
-                    preview_html = frame_html
 
         if ex.doc:
             doc_path = repo_root / "examples" / ex.doc
@@ -727,6 +1157,7 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
                     resolve_code_link=_make_code_link_resolver(
                         f"examples/{ex.example_id}.html", symbol_targets
                     ),
+                    strip_first_h1=True,
                 )
                 detail_parts.append(rendered.html)
                 detail_toc.extend(rendered.toc)
@@ -753,23 +1184,63 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
             keywords=f"{ex.example_id} {' '.join(ex.areas)} {' '.join(ex.tags)}",
         )
 
-        ex_cards.append(
-            f'<div class="mk-card mk-example-card">'
-            f'<h3><a href="{html.escape(ex.example_id, quote=True)}.html">{html.escape(ex.title)}</a></h3>'
-            f"<p>{html.escape(ex.summary)}</p>"
-            f"{preview_html}"
-            "</div>"
-        )
-    ex_cards.append("</div>")
     write_html(
         "examples/index.html",
-        title="Examples",
+        title="Examples Showcase",
         section="examples",
-        body_html="\n".join(ex_cards),
-        keywords="examples svg virtual layers fab gerber",
+        body_html=_render_examples_gallery(examples),
+        toc=(
+            TocEntry(2, "featured-showcase", "Featured Showcase"),
+            TocEntry(2, "all-examples", "All Examples"),
+        ),
+        keywords="examples showcase svg virtual layers fab gerber impedance hello world micro-step",
     )
 
-    # 5. Stroke Fonts Showcase
+    # 5. Release Notes Index + Per-Release Pages with Pager
+    if releases:
+        write_html(
+            "releases/index.html",
+            title="Release Notes",
+            section="releases",
+            body_html=_render_releases_index_page(releases),
+            keywords="releases changelog breaking migration history " + " ".join(r.version for r in releases[:12]),
+        )
+        for idx, entry in enumerate(releases):
+            slug = Path(entry.filename).stem
+            dest_rel = f"releases/{slug}.html"
+            pager_links: list[str] = []
+            if idx > 0:
+                newer = releases[idx - 1]
+                newer_slug = Path(newer.filename).stem
+                pager_links.append(
+                    f'<a href="{html.escape(newer_slug, quote=True)}.html">&larr; Newer: {html.escape(newer.version)}</a>'
+                )
+            pager_links.append('<a href="index.html">All Releases</a>')
+            if idx + 1 < len(releases):
+                older = releases[idx + 1]
+                older_slug = Path(older.filename).stem
+                pager_links.append(
+                    f'<a href="{html.escape(older_slug, quote=True)}.html">Older: {html.escape(older.version)} &rarr;</a>'
+                )
+            pager_html = f'<nav class="mk-pager" aria-label="Release navigation">{"".join(pager_links)}</nav>'
+            render_md_page(
+                f"docs/releases/{entry.filename}",
+                dest_rel,
+                section="releases",
+                fallback_title=f"Release {entry.version}",
+                append_html=pager_html,
+                extra_keywords=f"release {entry.version} {'breaking' if entry.has_breaking else ''} {entry.summary[:160]}",
+                index_h2=False,
+            )
+    else:
+        render_md_page(
+            "docs/releases/index.md",
+            "releases/index.html",
+            section="releases",
+            fallback_title="Release Notes",
+        )
+
+    # 6. Stroke Fonts Showcase
     write_html(
         "fonts/index.html",
         title="KiCad Stroke Webfont",
@@ -778,7 +1249,7 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
         keywords="font stroke hershey webfont woff2",
     )
 
-    # 6. Search Index JS
+    # 7. Search Index JS
     idx_payload = [
         {"title": s.title, "section": s.section, "href": s.href, "keywords": s.keywords}
         for s in search_entries
@@ -796,6 +1267,12 @@ def build_site(repo_root: Path, out_dir: Path) -> tuple[int, list[str]]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Build kicad-monkey Blue Phosphor static docs site.")
     ap.add_argument("-o", "--output", type=Path, default=REPO_ROOT / "site")
+    ap.add_argument(
+        "--rustdoc-dir",
+        type=Path,
+        default=None,
+        help="Optional cargo doc output directory (e.g. target/doc) to mount at rust/api/.",
+    )
     ap.add_argument("--check", action="store_true", help="Build into a temp dir and fail on broken links.")
     ap.add_argument("--serve", action="store_true", help="Build and serve locally on port 8765.")
     ap.add_argument("--port", type=int, default=8765)
@@ -803,7 +1280,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         with tempfile.TemporaryDirectory() as tmp:
-            count, broken = build_site(REPO_ROOT, Path(tmp))
+            count, broken = build_site(REPO_ROOT, Path(tmp), rustdoc_dir=args.rustdoc_dir)
             if broken:
                 print(f"Broken links ({len(broken)}):", file=sys.stderr)
                 for b in broken[:25]:
@@ -812,7 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Docs build check OK: {count} pages, 0 broken links.")
             return 0
 
-    count, broken = build_site(REPO_ROOT, args.output)
+    count, broken = build_site(REPO_ROOT, args.output, rustdoc_dir=args.rustdoc_dir)
     print(f"Built {count} HTML pages into {args.output} ({len(broken)} broken links).")
     if broken:
         for b in broken[:25]:

@@ -1,0 +1,10 @@
+## How It Works
+
+`kcr version` (and the top-level flags `kcr -V` / `kcr --version`) prints the installed `kicad-cruncher` and `kicad-monkey` package versions (plus Geometer availability when installed) to stdout and exits with code `0`.
+
+## Python `kcr` vs Native Rust `k3`
+
+- **Python `kcr`**: `kcr version`, `kcr -V`, and `kcr --version` all print the identical multi-line version report.
+- **Native Rust `k3`**: `k3 version`, `k3 -V`, and `k3 --version` print the native binary version; `k3 --build-info` additionally prints a machine-readable JSON build-identity payload (crate versions, target triple, and build metadata) for CI provenance checks.
+
+See the [Native Rust CLI (`k3`) Parity Guide](../k3.md) for the complete command-by-command comparison.

@@ -739,54 +739,128 @@ def register_parser(
     parser = subparsers.add_parser(
         "kicad",
         help="Inspect and manage local KiCad installs and processes",
+        description="Discover installed KiCad versions, inspect running processes, manage preferences, and launch or stop KiCad applications.",
     )
     kicad_subparsers = parser.add_subparsers(dest="kicad_action", metavar="<kicad-action>")
 
-    installs_parser = kicad_subparsers.add_parser("installs", help="List KiCad installs")
-    installs_parser.add_argument("--version")
-    installs_parser.add_argument("--json", action="store_true")
+    installs_parser = kicad_subparsers.add_parser(
+        "installs",
+        help="List KiCad installs",
+        description="Discover installed KiCad releases and executables on this workstation.",
+    )
+    installs_parser.add_argument(
+        "--version",
+        help="Filter installs to a specific KiCad major.minor version (e.g., 10.0)",
+    )
+    installs_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON (kicad_cruncher.kicad.installs.a0)",
+    )
     installs_parser.set_defaults(handler=cmd_kicad)
 
-    running_parser = kicad_subparsers.add_parser("running", help="List running KiCad processes")
-    running_parser.add_argument("--version")
-    running_parser.add_argument("--app", choices=tuple(APP_EXECUTABLES))
-    running_parser.add_argument("--json", action="store_true")
+    running_parser = kicad_subparsers.add_parser(
+        "running",
+        help="List running KiCad processes",
+        description="List currently running KiCad-family processes with PID, version, and executable path.",
+    )
+    running_parser.add_argument("--version", help="Filter processes by KiCad version")
+    running_parser.add_argument(
+        "--app",
+        choices=tuple(APP_EXECUTABLES),
+        help="Filter processes to one KiCad executable",
+    )
+    running_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON (kicad_cruncher.kicad.running.a0)",
+    )
     running_parser.set_defaults(handler=cmd_kicad)
 
-    launch_parser = kicad_subparsers.add_parser("launch", help="Launch a KiCad executable")
-    launch_parser.add_argument("--version")
-    launch_parser.add_argument("--app", choices=tuple(APP_EXECUTABLES), default="kicad")
-    launch_parser.add_argument("--exe", type=_path_arg)
-    launch_parser.add_argument("--project", type=_path_arg)
+    launch_parser = kicad_subparsers.add_parser(
+        "launch",
+        help="Launch a KiCad executable",
+        description="Launch a KiCad application executable with optional project path and passthrough arguments.",
+    )
+    launch_parser.add_argument("--version", help="Select a specific installed KiCad version")
+    launch_parser.add_argument(
+        "--app",
+        choices=tuple(APP_EXECUTABLES),
+        default="kicad",
+        help="KiCad application executable to launch (default: kicad)",
+    )
+    launch_parser.add_argument(
+        "--exe",
+        type=_path_arg,
+        help="Explicit executable path (overrides --version/--app discovery)",
+    )
+    launch_parser.add_argument(
+        "--project",
+        type=_path_arg,
+        help="Path to a .kicad_pro project or design file to open",
+    )
     launch_parser.add_argument(
         "--new",
         action="store_true",
-        help="Pass KiCad --new so the project manager does not reload the previous project",
+        help="Pass KiCad --new so the project manager does not reload the previous project (valid with --app kicad only)",
     )
-    launch_parser.add_argument("--dry-run", action="store_true")
-    launch_parser.add_argument("--json", action="store_true")
-    launch_parser.add_argument("args", nargs=argparse.REMAINDER)
+    launch_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resolved command line without launching the process",
+    )
+    launch_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON (kicad_cruncher.kicad.launch.a0)",
+    )
+    launch_parser.add_argument(
+        "args",
+        nargs=argparse.REMAINDER,
+        help="Additional arguments forwarded to the KiCad executable (prefix with --)",
+    )
     launch_parser.set_defaults(handler=cmd_kicad)
 
-    stop_parser = kicad_subparsers.add_parser("stop", help="Stop running KiCad processes")
-    stop_parser.add_argument("--version")
-    stop_parser.add_argument("--app", choices=tuple(APP_EXECUTABLES))
+    stop_parser = kicad_subparsers.add_parser(
+        "stop",
+        help="Stop running KiCad processes",
+        description="Preview (dry-run by default) or terminate matching running KiCad processes.",
+    )
+    stop_parser.add_argument("--version", help="Filter processes by KiCad version")
+    stop_parser.add_argument(
+        "--app",
+        choices=tuple(APP_EXECUTABLES),
+        help="Filter processes to one KiCad executable",
+    )
     stop_parser.add_argument(
         "--all",
         action="store_true",
         help="Terminate all matching KiCad processes instead of printing a dry run",
     )
-    stop_parser.add_argument("--json", action="store_true")
+    stop_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON (kicad_cruncher.kicad.stop.a0)",
+    )
     stop_parser.set_defaults(handler=cmd_kicad)
 
-    prefs_parser = kicad_subparsers.add_parser("prefs", help="List KiCad preference paths")
-    prefs_parser.add_argument("--version")
+    prefs_parser = kicad_subparsers.add_parser(
+        "prefs",
+        help="List KiCad preference paths",
+        description="Inspect KiCad config, documents, plugin roots, and IPC API settings.",
+    )
+    prefs_parser.add_argument("--version", help="Filter preference roots to a specific KiCad version")
     prefs_parser.add_argument(
         "--open",
         dest="open_target",
         choices=("config", "documents", "plugins"),
+        help="Open the selected KiCad directory in the system file manager",
     )
-    prefs_parser.add_argument("--json", action="store_true")
+    prefs_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON (kicad_cruncher.kicad.prefs.a0)",
+    )
     prefs_parser.set_defaults(handler=cmd_kicad)
 
     parser.set_defaults(handler=cmd_kicad, kicad_parser=parser)

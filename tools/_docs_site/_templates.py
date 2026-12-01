@@ -431,5 +431,59 @@ SITE_JS = r"""(function () {
       searchBox.setAttribute("data-open", "true");
     });
   }
+
+  function wireFilter(scope) {
+    if (scope === "examples") {
+      var eq = document.getElementById("ex-search");
+      var ea = document.getElementById("ex-area");
+      var ep = document.getElementById("ex-preview-only");
+      var ec = document.getElementById("ex-count");
+      var exCards = Array.prototype.slice.call(document.querySelectorAll(".mk-example-card"));
+      function applyEx() {
+        var q = (eq && eq.value || "").trim().toLowerCase();
+        var a = ea ? ea.value : "";
+        var p = ep ? ep.checked : false;
+        var shown = 0;
+        exCards.forEach(function (card) {
+          var areas = (card.getAttribute("data-areas") || "").split(",");
+          var ok = (!q || (card.getAttribute("data-search") || "").indexOf(q) !== -1)
+            && (!a || areas.indexOf(a) !== -1)
+            && (!p || card.getAttribute("data-has-preview") === "true");
+          card.style.display = ok ? "" : "none";
+          if (ok) shown += 1;
+        });
+        if (ec) ec.textContent = shown + " / " + exCards.length + " shown";
+      }
+      [eq, ea, ep].forEach(function (el) {
+        if (el) el.addEventListener("input", applyEx);
+        if (el) el.addEventListener("change", applyEx);
+      });
+    } else if (scope === "api") {
+      var aq = document.getElementById("api-search");
+      var ak = document.getElementById("api-kind");
+      var ac = document.getElementById("api-count");
+      var apiCards = Array.prototype.slice.call(document.querySelectorAll(".mk-api-card"));
+      function applyApi() {
+        var q = (aq && aq.value || "").trim().toLowerCase();
+        var k = ak ? ak.value : "";
+        var shown = 0;
+        apiCards.forEach(function (card) {
+          var ok = (!q || (card.getAttribute("data-search") || "").indexOf(q) !== -1)
+            && (!k || card.getAttribute("data-kind") === k);
+          card.style.display = ok ? "" : "none";
+          if (ok) shown += 1;
+        });
+        if (ac) ac.textContent = shown + " / " + apiCards.length + " shown";
+      }
+      [aq, ak].forEach(function (el) {
+        if (el) el.addEventListener("input", applyApi);
+        if (el) el.addEventListener("change", applyApi);
+      });
+    }
+  }
+
+  document.querySelectorAll("[data-filter-scope]").forEach(function (el) {
+    wireFilter(el.getAttribute("data-filter-scope"));
+  });
 })();
 """

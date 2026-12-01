@@ -1,0 +1,59 @@
+<!-- Blue Phosphor theme bridge for rustdoc (--html-in-header). -->
+<style>
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="ayu"] {
+    --main-background-color: #06090e;
+    --main-color: #b6d4f4;
+    --sidebar-background-color: #0a1019;
+    --sidebar-background-color-hover: #0e1726;
+    --code-block-background-color: #0a1019;
+    --border-color: #163a5f;
+    --link-color: #0aadff;
+    --sidebar-link-color: #b6d4f4;
+    --sidebar-current-link-background-color: #0e1726;
+    --headings-border-bottom-color: #163a5f;
+    --search-input-background-color: #080d15;
+    --search-input-color: #b6d4f4;
+    --search-input-border-color: #163a5f;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]):not([data-theme="ayu"]) {
+      --main-background-color: #eef3f8;
+      --main-color: #102033;
+      --sidebar-background-color: #e4ecf4;
+      --sidebar-background-color-hover: #f7fafd;
+      --code-block-background-color: #f7fafd;
+      --border-color: #b8cadc;
+      --link-color: #0066a8;
+      --sidebar-link-color: #102033;
+      --sidebar-current-link-background-color: #f7fafd;
+      --headings-border-bottom-color: #b8cadc;
+    }
+  }
+  body.rustdoc {
+    flex-wrap: wrap;
+    align-content: flex-start;
+  }
+  .mk-rustdoc-banner {
+    flex: 0 0 100%;
+    width: 100%;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.45rem 1rem;
+    background: var(--sidebar-background-color);
+    border-bottom: 1px solid var(--border-color);
+    font: 600 0.85rem/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: var(--main-color);
+  }
+  .mk-rustdoc-banner a {
+    color: var(--link-color);
+    text-decoration: none;
+  }
+  .mk-rustdoc-banner a:hover {
+    text-decoration: underline;
+  }
+</style>

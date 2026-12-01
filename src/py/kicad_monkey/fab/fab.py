@@ -159,7 +159,14 @@ class Fab:
             else tuple(opts.annotations),
             virtual_options=virtual_options,
         )
-        img = write_svg_board(self._view, layer_pairs, options=writer_opts)
+        holes_colour = (
+            None
+            if any(lk.upper() == "DRILLS" for lk in layer_keys)
+            else default_colors.get("DRILLS", "white")
+        )
+        img = write_svg_board(
+            self._view, layer_pairs, options=writer_opts, holes=holes_colour
+        )
         file = FabFile(
             name=f"{stem}.svg",
             data=img.text.encode("utf-8"),

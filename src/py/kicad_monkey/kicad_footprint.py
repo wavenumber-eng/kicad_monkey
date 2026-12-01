@@ -695,10 +695,11 @@ class KiCadFootprint:
             return self._empty_svg()
 
         base_opts = options if options is not None else KiCadSvgRenderOptions()
+        bg = base_opts.background_color if options is not None else None
         opts = replace(
             base_opts,
             black_and_white=black_and_white,
-            background_color=None,
+            background_color=bg,
             default_fill_color=fill,
             default_stroke_color=stroke,
             visible_layers=tuple(layers) if layers is not None else None,

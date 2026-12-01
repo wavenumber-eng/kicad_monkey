@@ -334,13 +334,9 @@ def default_fab_config_text() -> str:
   // DIODE_TYPE, POSITIVE_PAD, INDUCTOR_POLARITY_PAD, RESISTOR_STYLE, etc.)
   // are resolved uniformly across Gerber, IPC-2581, vdoc, pcb-svg, and toon.
   "virtual_layers": {
-    "font": {
-      "mode": "stroke",
-      "stroke_font": "default"
-    },
-    "dnp": {
-      "mode": "omit"
-    },
+    "font_mode": "stroke",
+    "stroke_font": "default",
+    "dnp_mode": "omit",
     "cutouts": {
       "enabled": true,
       "on_profile": true,

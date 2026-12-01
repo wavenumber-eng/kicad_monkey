@@ -1,0 +1,112 @@
+## How It Works
+
+`kcr vdoc` (alias `kcr virtual-doc`) turns `FabView` virtual fabrication layers into native KiCad graphic primitives (`gr_line`/`gr_arc`/`gr_circle`/`gr_poly` on boards, or `fp_*` inside footprints) grouped under `Virtual_<LAYER_KEY>`. It works seamlessly on:
+
+- **KiCad boards & projects** (`.kicad_pcb`, `.kicad_pro`) — cleans legacy doc artwork on `F.Fab`/`B.Fab`/`User.*`, assigns readable KiCad `User.N` display names, and bakes up to all 17 canonical virtual layers.
+- **Standalone footprints & footprint libraries** (`.kicad_mod`, `.pretty`) — cleans footprint doc layers and bakes 3D HLR assembly outlines, Pin 1 markers, diode/capacitor/inductor/resistor polarity symbols, and pad labels directly into library parts.
+
+> [!IMPORTANT] **In-place edit by default**
+> When `-o` / `--output` is omitted, `kcr vdoc` edits the input board or footprint(s) **in place** after saving a `<file>.bak` backup (unless `--no-backup` or `backup: false` is set). Always preview unfamiliar targets with `--dry-run` first.
+
+## Target Auto-Detection & Config Discovery
+
+### Board-Before-Footprint Auto-Detection
+When the positional `file` argument is omitted, `kcr vdoc` probes the current working directory in strict priority order:
+
+1. Single `*.kicad_pro` (board mode; `--doc` disambiguates multi-board projects).
+2. Single `*.kicad_pcb` (board mode).
+3. Current directory itself ends in `.pretty` (footprint library mode).
+4. Single `*.pretty` subdirectory in CWD (footprint library mode).
+5. Single `*.kicad_mod` file in CWD (single-footprint mode).
+
+Boards and projects **always** win over `.pretty` / `.kicad_mod` directories when both exist in the same folder.
+
+### Config Discovery: Boards vs Footprints
+
+| Mode | Discovery Order | Auto-Creates `vdoc.jsonc`? |
+| --- | --- | --- |
+| **Board** (`.kicad_pcb` / `.kicad_pro`) | 1. `--config <path>` (errors if missing)<br>2. `<pcb_dir>/<stem>.vdoc.jsonc`<br>3. `<pcb_dir>/vdoc.jsonc`<br>4. Auto-create `<pcb_dir>/<stem>.vdoc.jsonc` | **Yes** — unless `--dry-run` is set |
+| **Footprint** (`.kicad_mod` / `.pretty`) | 1. `--config <path>` (errors if missing)<br>2. `<search_root>/vdoc.jsonc`<br>3. `<search_root.parent>/vdoc.jsonc` (when `search_root` is `.pretty`)<br>4. In-memory defaults | **Never** |
+
+`--init-config` writes a commented template (defaulting to `<pcb_dir>/<stem>.vdoc.jsonc` when a board/project is resolved, else `./vdoc.jsonc`) and exits immediately (`--force-config` overwrites an existing file).
+
+### Sibling `fab.jsonc` `virtual_layers` Inheritance (Python `kcr` Only)
+In Python `kcr vdoc`, both board and footprint modes merge `"virtual_layers"` settings in a three-step ladder (highest wins) — native Rust [`k3 vdoc`](../k3.md) does **not** inherit sibling `fab.jsonc`:
+
+1. Built-in `VirtualLayerSettings` defaults.
+2. Sibling `fab.jsonc` `"virtual_layers"` block (`<pcb_dir>/fab.jsonc`, or `<search_root>/fab.jsonc` -> `<search_root.parent>/fab.jsonc` for `.pretty`).
+3. `vdoc.jsonc` `"virtual_layers"` block (deep-merged over `fab.jsonc`).
+
+## Configuration (`vdoc.jsonc`)
+
+Schema contract: `kicad_cruncher.vdoc_config.a0`.
+
+```jsonc
+{
+  "schema": "kicad_cruncher.vdoc_config.a0",
+  "backup": true,                    // Write <input>.bak before in-place saves
+  "clear_existing": true,            // Remove prior Virtual_* groups before baking (boards)
+  "rename_user_layers": true,        // Assign readable KiCad User.N display names (boards)
+
+  // Layout preset (hyphens or underscores accepted on CLI: fab | fab-outlines | user-only):
+  //   "fab"          : F.Fab/B.Fab carry outlines + designators; other layers on User.1..User.5
+  //   "fab_outlines" : F.Fab/B.Fab carry outlines only; designators move to User.6 / User.7
+  //   "user_only"    : all virtual layers stay on User.1..User.9 (Eco1/Eco2 for PAD_LABELS_*)
+  "layer_preset": "fab",
+
+  // Shared cleanup engine (same safe engine as `kcr pcb clean`).
+  // May also be a plain boolean: `"clean": false`.
+  // Token "target" expands to every KiCad layer referenced in "layers" below.
+  "clean": {
+    "enabled": true,
+    "layers": ["target", "F.Fab", "B.Fab", "User.*"],
+    "exclude_layers": [
+      "F.Cu", "B.Cu", "In*.Cu", "Edge.Cuts",
+      "*.SilkS", "*.Mask", "*.Paste", "*.CrtYd"
+    ],
+    "footprint_graphics": true,
+    "board_graphics": true,
+    "generated_graphics": true,
+    "hide_reference_fields": true,   // Hides visible Reference fields; never deletes mandatory fields
+    "hide_value_fields": true,       // Hides visible Value fields; never deletes mandatory fields
+    "reset_user_layer_names": true
+  },
+
+  // Explicit virtual-key -> KiCad layer map. Delete this block to inherit from layer_preset.
+  "layers": {
+    "CUTOUTS": "User.1",
+    "PIN1_TOP": "User.2",
+    "PIN1_BOTTOM": "User.3",
+    "DIODES_TOP": "User.4",
+    "DIODES_BOTTOM": "User.5",
+    "ASSEMBLY_OUTLINES_TOP": "F.Fab",
+    "ASSEMBLY_OUTLINES_BOTTOM": "B.Fab",
+    "ASSEMBLY_DESIGNATORS_TOP": "F.Fab",
+    "ASSEMBLY_DESIGNATORS_BOTTOM": "B.Fab"
+    // Optional layers: CAPACITORS_*, INDUCTORS_*, RESISTORS_*, PAD_LABELS_TOP/BOTTOM
+  },
+
+  // Optional overrides merged on top of sibling fab.jsonc virtual_layers
+  "virtual_layers": {}
+}
+```
+
+## Precedence & Conflict Rules
+
+1. **`--outlines-only` / `--fab-only` vs `--layers` (hard error)**:
+   - Combining `--outlines-only` (or its alias `--fab-only`) with `--layers` fails with exit code `1`. On boards, `--outlines-only` selects `ASSEMBLY_OUTLINES_TOP,ASSEMBLY_OUTLINES_BOTTOM`; on footprints, it selects `ASSEMBLY_OUTLINES_TOP`.
+2. **Layer-map resolution (`--preset` vs `config.layers` vs `--layers` vs `--map`)**:
+   - **Base map**: if `--preset` is passed, the 9-layer preset map replaces `config.layers`; otherwise `config.layers` is used (falling back to `config.layer_preset`).
+   - **When `--layers` is passed**: only the listed canonical keys are baked, resolving each key's destination via `--map` > base map > full preset map.
+   - **Subtle board-mode `--map` rule**: on **boards**, passing `--map` **without** `--preset` or `--layers` **replaces** the entire layer map so only the mapped keys are baked. Passing `--map` **with** `--preset` merges your `--map` entries on top of the preset map. In **footprint mode**, `--map` always merges over the active base map.
+3. **`--clean`, `--no-clean`, `--clean-only`, and `--clear-only`**:
+   - `--clean` and `--no-clean` are mutually exclusive; when omitted, `config.clean.enabled` decides (`true` by default).
+   - `--clean-only` runs only the shared documentation cleanup and saves without baking.
+   - `--clear-only` removes `Virtual_*` groups on boards without baking — it is **rejected on footprint/library targets**.
+4. **Snapshot-before-clean safety order**:
+   - In board mode, `kcr vdoc` builds and snapshots `FabView` from the **untouched** board *before* `--clean` removes legacy `F.Fab` geometry or hides `Reference`/`Value` properties. That guarantees fallback outlines and designator snapshots never disappear during cleanup.
+5. **Non-virtual collision guard vs `--force`**:
+   - After cleanup (if enabled) and before baking, `kcr vdoc` checks every target layer for remaining non-virtual artwork. If any target layer is still occupied, baking aborts with exit code `1` and lists every colliding layer. Remap the layer, enable `--clean`, or pass `--force` to bake onto occupied layers.
+6. **Footprint-mode output containment guard & footprint-only flags**:
+   - When `-o <dir>` targets a `.pretty` library, the output directory must not nest inside the source `.pretty` directory to prevent recursive corruption.
+   - Footprint-only flags (`--filter`, `--ref`, `--diode-type`, `--cathode-pad`, `--anode-pad`, `--positive-pad`, `--negative-pad`, `--pin1-pad`, `--embedded-only`, `--model-search-dir`, `--json`) apply in `.kicad_mod` / `.pretty` mode and allow deterministic single-part polarity overrides and batch glob filtering.

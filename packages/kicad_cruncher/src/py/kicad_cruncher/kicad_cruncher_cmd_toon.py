@@ -686,38 +686,86 @@ def _workers(value: str) -> int:
 def register_parser(subparsers: Any) -> argparse.ArgumentParser:
     parser = subparsers.add_parser(
         "toon",
-        help="generate shaded PCB Toon SVGs",
+        help="Generate shaded PCB Toon SVGs",
         description=(
-            "Generate top/bottom KiCad Toon SVGs with board-aware model clipping "
-            "using Python Monkey."
+            "Generate shaded top and bottom PCB illustration SVGs with board-aware 3D STEP "
+            "model clipping, soldermask themes, and optional assembly designators."
         ),
     )
     parser.add_argument(
-        "file", nargs="?", help="KiCad board/project; auto-detect one in current directory"
+        "file", nargs="?", help="KiCad board or project (auto-detects a single project in CWD)"
     )
     parser.add_argument(
-        "-o", "--output", type=Path, help="output directory (default: ./output/toon)"
+        "-o", "--output", type=Path, help="Output directory (default: ./output/toon)"
     )
-    parser.add_argument("--side", choices=["top", "bottom", "both"], default=None)
-    parser.add_argument("--footprint")
-    parser.add_argument("--assembly", action="store_true")
-    parser.add_argument("--doc", "--pcbdoc", dest="pcbdoc")
+    parser.add_argument(
+        "--side",
+        choices=["top", "bottom", "both"],
+        default=None,
+        help="Board side(s) to render (default: all enabled views in config)",
+    )
+    parser.add_argument(
+        "--footprint",
+        help="Render a single footprint by reference designator (drops board-level layers)",
+    )
+    parser.add_argument(
+        "--assembly",
+        action="store_true",
+        help="Overlay assembly designators on top of shaded 3D component art",
+    )
+    parser.add_argument(
+        "--doc",
+        "--pcbdoc",
+        dest="pcbdoc",
+        help="Select a specific .kicad_pcb board filename or stem inside a project",
+    )
     variants = parser.add_mutually_exclusive_group()
-    variants.add_argument("--variant")
-    variants.add_argument("--all-variants", action="store_true")
+    variants.add_argument(
+        "--variant",
+        help="Render a single named assembly variant from .kicad_pro",
+    )
+    variants.add_argument(
+        "--all-variants",
+        action="store_true",
+        help="Render every assembly variant declared in .kicad_pro",
+    )
     colors = parser.add_mutually_exclusive_group()
-    colors.add_argument("--theme", choices=list(THEMES))
-    colors.add_argument("--soldermask-color")
-    parser.add_argument("--config", type=Path)
-    parser.add_argument("--write-config", type=Path)
+    colors.add_argument(
+        "--theme",
+        choices=list(THEMES),
+        help="Built-in soldermask/silkscreen color preset (overrides config mask & silk colors)",
+    )
+    colors.add_argument(
+        "--soldermask-color",
+        help="Explicit soldermask color ('auto' or #RRGGBB) with auto-contrasting silkscreen",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Path to toon.config JSON/JSONC file (default: <board_dir>/toon.config)",
+    )
+    parser.add_argument(
+        "--write-config",
+        type=Path,
+        help="Write the resolved toon.config JSON file and exit without rendering",
+    )
     parser.add_argument(
         "--embedded-only",
         action="store_true",
-        help="resolve only kicad-embed:// STEP models; skip external KiCad library paths",
+        help="Resolve only kicad-embed:// STEP models; skip external KiCad library paths",
     )
-    parser.add_argument("--workers", type=_workers, default=4)
+    parser.add_argument(
+        "--workers",
+        type=_workers,
+        default=4,
+        help="Parallel Geometer worker count (1-64, default: 4)",
+    )
     add_cache_arguments(parser)
-    parser.add_argument("--timings", type=Path)
+    parser.add_argument(
+        "--timings",
+        type=Path,
+        help="Write a JSON timing breakdown report to this file path",
+    )
     parser.add_argument(
         "--no-color",
         action="store_true",

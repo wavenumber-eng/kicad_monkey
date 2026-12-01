@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="3.148935mm" height="3.372476mm" viewBox="0 0 3.148935 3.372476">
+  <rect x="0" y="0" width="3.148935" height="3.372476" fill="#FFFFFF" />
+<g data-ref="footprint" data-primitive="footprint" data-layer-names="F.Cu,F.SilkS,User.13,User.15,F.Mask,F.Paste" data-layer-roles="copper,paste,silkscreen,soldermask,user">
+<g style="fill:none; stroke:#000000; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.457951,1.328219 1.762757,1.328219" fill="none" stroke="#000000" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1524; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.457951,1.633025 1.762757,1.633025" fill="none" stroke="#000000" stroke-width="0.1524" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.110359,1.230617 1.110352,1.73062" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.110359,1.230617 2.110356,1.230624" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.110352,1.73062 2.110356,1.73062" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1; stroke-linecap:round; stroke-linejoin:round"><polyline points="2.110356,1.230624 2.110356,1.73062" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.0847; stroke-linecap:round; stroke-linejoin:round"><polyline points="0.860354,1.130618 0.860354,1.830626" fill="none" stroke="#000000" stroke-width="0.0847" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.0847; stroke-linecap:round; stroke-linejoin:round"><polyline points="0.860354,1.130618 2.360354,1.130618" fill="none" stroke="#000000" stroke-width="0.0847" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.0847; stroke-linecap:round; stroke-linejoin:round"><polyline points="0.860354,1.830626 2.360354,1.830626" fill="none" stroke="#000000" stroke-width="0.0847" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.610354,1.230617 1.610354,1.730627" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.1; stroke-linecap:round; stroke-linejoin:round"><polyline points="1.360349,1.480622 1.860359,1.480622" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:none; stroke:#000000; stroke-width:0.0847; stroke-linecap:round; stroke-linejoin:round"><polyline points="2.360354,1.130618 2.360354,1.830626" fill="none" stroke="#000000" stroke-width="0.0847" stroke-linecap="round" stroke-linejoin="round" /></g>
+<g style="fill:#000000; stroke:none; stroke-linecap:round; stroke-linejoin:round"><polygon points="1.195706,1.763465 0.877508,1.445267 1.124996,1.197779 1.443194,1.515977" fill="#000000" stroke="none" /></g>
+<g style="fill:#000000; stroke:none; stroke-linecap:round; stroke-linejoin:round"><polygon points="2.095712,1.763465 1.777514,1.445267 2.025002,1.197779 2.3432,1.515977" fill="#000000" stroke="none" /></g>
+</g>
+</svg>
