@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 live = [
-  "kicad-python>=0.10.0.dev0",
+  "kicad-python>=0.5.0",
 ]
 test = [
     # Test-only SVG pixel assertions for the illustration board masks (L3_014).
