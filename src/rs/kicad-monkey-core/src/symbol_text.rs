@@ -1,6 +1,8 @@
 //! Library-symbol body text and pin name/number Plotter-IR emission.
 
-use crate::plotter_types::{PlotterOperation, PlotterText, PlotterTextHAlign, PlotterTextVAlign};
+use crate::plotter_types::{
+    PlotterFill, PlotterOperation, PlotterRect, PlotterText, PlotterTextHAlign, PlotterTextVAlign,
+};
 use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, Sexp};
 use crate::text_metadata::parse_text_effects;
 use crate::{KiCadColor, KiCadTextEffects};
@@ -208,13 +210,20 @@ pub(crate) fn placed_pin_text_operations(
         && name != "~"
         && !settings.pin_names_hide
         && positive_text_size(name_effects.as_ref());
-    let mut operations = Vec::with_capacity(2);
+    let mut operations = Vec::with_capacity(6);
+    let name_size_y_nm = if positive_text_size(name_effects.as_ref()) {
+        let eff = name_effects.as_ref().cloned().unwrap_or_default();
+        resolved_style(&eff, false, false, PIN_NAME_COLOR, position)?.size_y_nm
+    } else {
+        0
+    };
     append_pin_number(
         &mut operations,
         PinNumberInput {
             form,
             geometry,
             draws_name,
+            name_size_y_nm,
             settings,
             default_line_width_nm,
             position,
@@ -224,6 +233,7 @@ pub(crate) fn placed_pin_text_operations(
     if draws_name {
         append_pin_name(
             &mut operations,
+            form,
             name,
             name_effects.unwrap_or_default(),
             geometry,
@@ -251,6 +261,7 @@ struct PinNumberInput<'a> {
     form: &'a Sexp,
     geometry: PinGeometry,
     draws_name: bool,
+    name_size_y_nm: i64,
     settings: SymbolTextSettings,
     default_line_width_nm: Option<i64>,
     position: Position,
@@ -303,15 +314,194 @@ fn pin_geometry(
     })
 }
 
+fn push_stacked_pin_icon_bars(
+    operations: &mut Vec<PlotterOperation>,
+    center: (i64, i64),
+    icon_size_nm: i64,
+    vertical: bool,
+    color: &str,
+) {
+    use crate::schematic_connectivity::stacked_pins::stacked_pin_icon_bars_nm;
+
+    for (bx1, by1, bx2, by2) in stacked_pin_icon_bars_nm(center.0, center.1, icon_size_nm, vertical)
+    {
+        operations.push(PlotterOperation::Rect(PlotterRect {
+            x1: bx1,
+            y1: by1,
+            x2: bx2,
+            y2: by2,
+            fill: PlotterFill::FilledShape,
+            width_nm: 0,
+            corner_radius_nm: 0,
+            layer: None,
+            stroke_color: Some(color.to_owned()),
+            fill_color: Some(color.to_owned()),
+            line_style: None,
+        }));
+    }
+}
+
+struct StackedPinNumberSummaryCtx<'a> {
+    summary: crate::schematic_connectivity::stacked_pins::StackedPinSummary,
+    anchor: (i64, i64),
+    v_align: PlotterTextVAlign,
+    has_num_size: bool,
+    name_size_y_nm: i64,
+    geometry: PinGeometry,
+    style: &'a ResolvedStyle,
+    effects: &'a KiCadTextEffects,
+    mirror: bool,
+    position: Position,
+}
+
+fn append_stacked_pin_summary(
+    operations: &mut Vec<PlotterOperation>,
+    ctx: StackedPinNumberSummaryCtx<'_>,
+    budget: &mut SymbolTextBudget,
+) -> Result<(), Error> {
+    use crate::schematic_connectivity::stacked_pins::{
+        layout_stacked_pin_summary_nm, stacked_pin_icon_size_nm,
+    };
+
+    let (x, y) = ctx.anchor;
+    let num_size_nm = if ctx.has_num_size {
+        ctx.style.size_y_nm
+    } else {
+        0
+    };
+    let icon_size_nm = stacked_pin_icon_size_nm(num_size_nm, ctx.name_size_y_nm);
+    let pin_length_nm = (ctx.geometry.root_x - ctx.geometry.pos_x)
+        .abs()
+        .max((ctx.geometry.root_y - ctx.geometry.pos_y).abs());
+    let layout =
+        layout_stacked_pin_summary_nm(&ctx.summary, num_size_nm, icon_size_nm, pin_length_nm);
+    let vertical = !ctx.geometry.horizontal;
+    let across = match ctx.v_align {
+        PlotterTextVAlign::Bottom => -(layout.extents_y / 2),
+        PlotterTextVAlign::Top => layout.extents_y / 2,
+        PlotterTextVAlign::Center => 0,
+    };
+    let free_end_ahead =
+        (ctx.geometry.horizontal && !ctx.geometry.pin_right) || (vertical && ctx.geometry.pin_down);
+    let shift = if free_end_ahead {
+        layout.outward_shift
+    } else {
+        -layout.outward_shift
+    };
+    let place = |along: i64, drop: i64| -> Result<(i64, i64), Error> {
+        let a = coordinate_add(along, shift, ctx.position)?;
+        if vertical {
+            Ok((
+                coordinate_add(x, coordinate_add(across, drop, ctx.position)?, ctx.position)?,
+                coordinate_add(y, -a, ctx.position)?,
+            ))
+        } else {
+            Ok((
+                coordinate_add(x, a, ctx.position)?,
+                coordinate_add(y, coordinate_add(across, drop, ctx.position)?, ctx.position)?,
+            ))
+        }
+    };
+    if num_size_nm > 0 && !ctx.summary.head.is_empty() {
+        let (hx, hy) = place(layout.head_start, 0)?;
+        budget.retain_bytes(&ctx.summary.head)?;
+        operations.push(PlotterOperation::Text(PlotterText {
+            x: hx,
+            y: hy,
+            text: ctx.summary.head,
+            color: ctx.style.color.clone(),
+            orient_deg: ctx.geometry.orient_deg,
+            size_x_nm: ctx.style.size_x_nm,
+            size_y_nm: ctx.style.size_y_nm,
+            h_align: PlotterTextHAlign::Left,
+            v_align: PlotterTextVAlign::Center,
+            pen_width_nm: ctx.style.pen_width_nm,
+            italic: ctx.effects.font.italic,
+            bold: ctx.effects.font.bold,
+            mirror: ctx.mirror,
+            multiline: false,
+            font_face: ctx.style.font_face.clone(),
+            layer: None,
+        }));
+    }
+    if num_size_nm > 0 && !ctx.summary.tail.is_empty() && layout.tail_size > 0 {
+        let (tx, ty) = place(layout.tail_start, layout.tail_drop)?;
+        budget.retain_bytes(&ctx.summary.tail)?;
+        operations.push(PlotterOperation::Text(PlotterText {
+            x: tx,
+            y: ty,
+            text: ctx.summary.tail,
+            color: ctx.style.color.clone(),
+            orient_deg: ctx.geometry.orient_deg,
+            size_x_nm: layout.tail_size,
+            size_y_nm: layout.tail_size,
+            h_align: PlotterTextHAlign::Left,
+            v_align: PlotterTextVAlign::Center,
+            pen_width_nm: ctx.style.pen_width_nm,
+            italic: ctx.effects.font.italic,
+            bold: ctx.effects.font.bold,
+            mirror: ctx.mirror,
+            multiline: false,
+            font_face: ctx.style.font_face.clone(),
+            layer: None,
+        }));
+    }
+    let icon_center = place(layout.icon_center, 0)?;
+    push_stacked_pin_icon_bars(
+        operations,
+        icon_center,
+        icon_size_nm,
+        vertical,
+        &ctx.style.color,
+    );
+    Ok(())
+}
+
+fn pin_number_anchor(
+    geometry: PinGeometry,
+    clearance: i64,
+    draws_name: bool,
+    settings: SymbolTextSettings,
+    position: Position,
+) -> Result<(i64, i64, PlotterTextVAlign), Error> {
+    let midpoint_x = midpoint(geometry.root_x, geometry.pos_x, position)?;
+    let midpoint_y = midpoint(geometry.root_y, geometry.pos_y, position)?;
+    let above = settings.pin_names_offset > 0.0 || !draws_name;
+    let (delta, v_align) = if above {
+        (-clearance, PlotterTextVAlign::Bottom)
+    } else {
+        (clearance, PlotterTextVAlign::Top)
+    };
+    if geometry.horizontal {
+        Ok((
+            midpoint_x,
+            coordinate_add(geometry.root_y, delta, position)?,
+            v_align,
+        ))
+    } else {
+        Ok((
+            coordinate_add(geometry.root_x, delta, position)?,
+            midpoint_y,
+            v_align,
+        ))
+    }
+}
+
 fn append_pin_number(
     operations: &mut Vec<PlotterOperation>,
     input: PinNumberInput<'_>,
     budget: &mut SymbolTextBudget,
 ) -> Result<(), Error> {
+    use crate::schematic_connectivity::stacked_pins::{
+        StackedPinNumberDisplay, format_stacked_pin_display_with_mode,
+        summarize_stacked_pin_for_display,
+    };
+
     let PinNumberInput {
         form,
         geometry,
         draws_name,
+        name_size_y_nm,
         settings,
         default_line_width_nm,
         position,
@@ -321,7 +511,17 @@ fn append_pin_number(
         .and_then(|value| value_at(value, 1))
         .unwrap_or_default();
     let effects = number_form.map(parse_text_effects).transpose()?.flatten();
-    if number.is_empty() || settings.pin_numbers_hide || !positive_text_size(effects.as_ref()) {
+    let number_display = child(form, "number_display")
+        .and_then(|value| value_at(value, 1))
+        .map(StackedPinNumberDisplay::from_wire)
+        .unwrap_or_default();
+    let summary = if settings.pin_numbers_hide {
+        None
+    } else {
+        summarize_stacked_pin_for_display(number, number_display)
+    };
+    let has_num_size = positive_text_size(effects.as_ref());
+    if settings.pin_numbers_hide || (summary.is_none() && (number.is_empty() || !has_num_size)) {
         return Ok(());
     }
     let effects = effects.unwrap_or_default();
@@ -332,37 +532,27 @@ fn append_pin_number(
         style.pen_width_nm = default_line_width_nm;
     }
     let clearance = pin_text_clearance(style.pen_width_nm, settings, position)?;
-    let midpoint_x = midpoint(geometry.root_x, geometry.pos_x, position)?;
-    let midpoint_y = midpoint(geometry.root_y, geometry.pos_y, position)?;
-    let (x, y, v_align) = if settings.pin_names_offset > 0.0 || !draws_name {
-        if geometry.horizontal {
-            (
-                midpoint_x,
-                coordinate_add(geometry.root_y, -clearance, position)?,
-                PlotterTextVAlign::Bottom,
-            )
-        } else {
-            (
-                coordinate_add(geometry.root_x, -clearance, position)?,
-                midpoint_y,
-                PlotterTextVAlign::Bottom,
-            )
-        }
-    } else if geometry.horizontal {
-        (
-            midpoint_x,
-            coordinate_add(geometry.root_y, clearance, position)?,
-            PlotterTextVAlign::Top,
-        )
-    } else {
-        (
-            coordinate_add(geometry.root_x, clearance, position)?,
-            midpoint_y,
-            PlotterTextVAlign::Top,
-        )
-    };
-    let display_number =
-        crate::schematic_connectivity::stacked_pins::format_stacked_pin_display(number);
+    let (x, y, v_align) = pin_number_anchor(geometry, clearance, draws_name, settings, position)?;
+    let mirror = effects.justify.iter().any(|token| token == "mirror");
+    if let Some(summary) = summary {
+        return append_stacked_pin_summary(
+            operations,
+            StackedPinNumberSummaryCtx {
+                summary,
+                anchor: (x, y),
+                v_align,
+                has_num_size,
+                name_size_y_nm,
+                geometry,
+                style: &style,
+                effects: &effects,
+                mirror,
+                position,
+            },
+            budget,
+        );
+    }
+    let display_number = format_stacked_pin_display_with_mode(number, number_display);
     budget.retain_bytes(&display_number)?;
     operations.push(PlotterOperation::Text(PlotterText {
         x,
@@ -377,7 +567,7 @@ fn append_pin_number(
         pen_width_nm: style.pen_width_nm,
         italic: effects.font.italic,
         bold: effects.font.bold,
-        mirror: effects.justify.iter().any(|token| token == "mirror"),
+        mirror,
         multiline: false,
         font_face: style.font_face,
         layer: None,
@@ -385,8 +575,98 @@ fn append_pin_number(
     Ok(())
 }
 
+struct StackIconOnNameCtx<'a> {
+    form: &'a Sexp,
+    name: &'a str,
+    style: &'a ResolvedStyle,
+    geometry: PinGeometry,
+    midpoint_xy: (i64, i64),
+    settings: SymbolTextSettings,
+    position: Position,
+}
+
+fn append_stack_icon_on_name(
+    operations: &mut Vec<PlotterOperation>,
+    ctx: &StackIconOnNameCtx<'_>,
+) -> Result<(), Error> {
+    use crate::schematic_connectivity::stacked_pins::{
+        is_stacked_pin_notation, measure_stroke_text_width_nm,
+    };
+
+    let StackIconOnNameCtx {
+        form,
+        name,
+        style,
+        geometry,
+        midpoint_xy: (midpoint_x, midpoint_y),
+        settings,
+        position,
+    } = *ctx;
+    let stack_icon_on_name = child(form, "stack_icon_on_name")
+        .and_then(|value| value_at(value, 1))
+        .is_some_and(|token| token == "yes");
+    let pin_number = child(form, "number")
+        .and_then(|value| value_at(value, 1))
+        .unwrap_or_default();
+    if !stack_icon_on_name || !is_stacked_pin_notation(pin_number) {
+        return Ok(());
+    }
+    let icon_size_nm = style.size_y_nm.min(1_500_000);
+    let reach = (icon_size_nm * 3) / 4;
+    let name_w = measure_stroke_text_width_nm(name, style.size_x_nm);
+    let name_h = style.size_y_nm;
+    let vertical = !geometry.horizontal;
+    let offset_mm = settings.pin_names_offset;
+    let center = if offset_mm > 0.0 {
+        let offset = mm_to_nm(offset_mm, position)?;
+        let step = coordinate_add(coordinate_add(offset, name_w, position)?, reach, position)?;
+        if geometry.horizontal {
+            let signed = if geometry.pin_right { step } else { -step };
+            (
+                coordinate_add(geometry.root_x, signed, position)?,
+                geometry.root_y,
+            )
+        } else {
+            let signed = if geometry.pin_down { step } else { -step };
+            (
+                geometry.root_x,
+                coordinate_add(geometry.root_y, signed, position)?,
+            )
+        }
+    } else if geometry.horizontal {
+        let side = if geometry.pin_right { -1 } else { 1 };
+        let step = side * (name_w / 2 + reach);
+        (
+            coordinate_add(midpoint_x, step, position)?,
+            coordinate_add(
+                coordinate_add(geometry.root_y, -settings.pin_text_offset_nm, position)?,
+                -(name_h / 2),
+                position,
+            )?,
+        )
+    } else {
+        let side = if geometry.pin_down { -1 } else { 1 };
+        let step = side * (name_w / 2 + reach);
+        (
+            coordinate_add(
+                coordinate_add(geometry.root_x, -settings.pin_text_offset_nm, position)?,
+                -(name_h / 2),
+                position,
+            )?,
+            coordinate_add(midpoint_y, step, position)?,
+        )
+    };
+    push_stacked_pin_icon_bars(operations, center, icon_size_nm, vertical, &style.color);
+    Ok(())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pin name emission also places the optional v11 stack_icon_on_name bars"
+)]
 fn append_pin_name(
     operations: &mut Vec<PlotterOperation>,
+    form: &Sexp,
     name: &str,
     effects: KiCadTextEffects,
     geometry: PinGeometry,
@@ -449,6 +729,18 @@ fn append_pin_name(
             PlotterTextVAlign::Bottom,
         )
     };
+    append_stack_icon_on_name(
+        operations,
+        &StackIconOnNameCtx {
+            form,
+            name,
+            style: &style,
+            geometry,
+            midpoint_xy: (midpoint_x, midpoint_y),
+            settings,
+            position,
+        },
+    )?;
     budget.retain_bytes(name)?;
     operations.push(PlotterOperation::Text(PlotterText {
         x,

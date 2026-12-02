@@ -438,6 +438,8 @@ fn contract_operation(
                 image_format: value.image_format.clone(),
                 index: index_u32,
                 kind: "PlotImage".to_owned(),
+                opacity: value.opacity,
+                rotate_deg: value.rotate_deg,
                 scale: value.scale,
                 stroke_color: value.stroke_color.clone(),
                 width_nm: safe_integer(value.width_nm)?,

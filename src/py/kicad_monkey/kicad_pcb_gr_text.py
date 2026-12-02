@@ -24,7 +24,7 @@ from .kicad_base import (
     unquote_string,
 )
 from .kicad_primitives import Effects, Font, RenderCache
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid, append_custom_properties, take_custom_properties
 from .kicad_pcb_polygon_ops import PolygonSet, DEFAULT_ERROR_MM
 from .kicad_sexpr import SexpList
 
@@ -72,6 +72,7 @@ class GrText(ToPolyMixin):
     effects: Effects = field(default_factory=Effects)
     render_cache: Optional[RenderCache] = None
     locked: bool = field(default=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -118,6 +119,7 @@ class GrText(ToPolyMixin):
             effects=effects,
             render_cache=render_cache,
             locked=locked,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -145,6 +147,7 @@ class GrText(ToPolyMixin):
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

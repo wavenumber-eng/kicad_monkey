@@ -14,7 +14,10 @@ pub(super) fn uuid(
     for span in &fields.spans {
         match span.head.as_deref() {
             Some("polyline") if selected.is_none() => selected = Some(span),
-            Some("exclude_from_sim" | "in_bom" | "on_board" | "dnp") => {}
+            Some(
+                "exclude_from_sim" | "in_bom" | "on_board" | "dnp" | "instances" | "locked"
+                | "custom_property",
+            ) => {}
             // Native rule areas adopt their polyline UUID, not an outer uuid.
             // Competing shapes or other wrapper children exceed this checked
             // identity profile. Never fall back to a direct outer identifier.

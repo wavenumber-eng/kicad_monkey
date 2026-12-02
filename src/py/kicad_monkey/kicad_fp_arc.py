@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional, TYPE_CHECKING
 
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 
 if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
@@ -38,6 +38,7 @@ class FpArc:
     start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -69,6 +70,7 @@ class FpArc:
             start_shape=start_shape,
             end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -175,6 +177,7 @@ class FpArc:
                   self.stroke.to_sexp()]
         append_line_endings(result, self.start_shape, self.end_shape)
         result.append(['layer', QuotedString(self.layer)])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])

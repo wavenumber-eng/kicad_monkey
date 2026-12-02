@@ -126,16 +126,247 @@ def expand_stacked_pin_notation(pin_name: str) -> Tuple[List[str], bool]:
     return expanded, True
 
 
-def format_stacked_pin_display(pin_number: str) -> str:
-    """Unescape stacked-pin display notation for rendering, matching KiCad."""
+def str_num_cmp(a: str, b: str) -> int:
+    """Natural-order string compare matching KiCad ``StrNumCmp`` (case-sensitive)."""
+    i = 0
+    j = 0
+    na = len(a)
+    nb = len(b)
+    while i < na and j < nb:
+        c1 = a[i]
+        c2 = b[j]
+        if c1.isdigit() and c2.isdigit():
+            n1 = 0
+            while i < na and a[i].isdigit():
+                n1 = n1 * 10 + (ord(a[i]) - ord("0"))
+                i += 1
+            n2 = 0
+            while j < nb and b[j].isdigit():
+                n2 = n2 * 10 + (ord(b[j]) - ord("0"))
+                j += 1
+            if n1 < n2:
+                return -1
+            if n1 > n2:
+                return 1
+            c1 = a[i] if i < na else "\x00"
+            c2 = b[j] if j < nb else "\x00"
+        if c1 < c2:
+            return -1
+        if c1 > c2:
+            return 1
+        if i < na:
+            i += 1
+        if j < nb:
+            j += 1
+    if i == na and j < nb:
+        return -1
+    if i < na and j == nb:
+        return 1
+    return 0
+
+
+def summarize_stacked_pin_notation(pin_name: str) -> Tuple[str, int, bool]:
+    """Mirror KiCad ``SummarizeStackedPinNotation`` -> ``(smallest, count, valid)``."""
+    if len(pin_name) < 2 or not (pin_name.startswith("[") and pin_name.endswith("]")):
+        valid = ("[" not in pin_name) and ("]" not in pin_name)
+        return pin_name, 1, valid
+
+    inner = pin_name[1:-1]
+    smallest = ""
+    count = 0
+    for raw_part in _split_stacked_pin_items(inner):
+        part = raw_part.strip()
+        if not part:
+            continue
+        dash_pos = _find_unescaped(part, "-")
+        if dash_pos < 0:
+            candidate = unescape_stacked_pin_item(part)
+            span = 0
+        else:
+            start_txt = unescape_stacked_pin_item(part[:dash_pos]).strip()
+            end_txt = unescape_stacked_pin_item(part[dash_pos + 1 :]).strip()
+            sp, sv = _parse_alpha_numeric_pin(start_txt)
+            ep, ev = _parse_alpha_numeric_pin(end_txt)
+            if sp != ep or sv == -1 or ev == -1 or sv > ev:
+                return pin_name, 1, False
+            candidate = f"{sp}{sv}" if sp else f"{sv}"
+            span = ev - sv
+        if count == 0 or str_num_cmp(candidate, smallest) < 0:
+            smallest = candidate
+        count += span + 1
+
+    if count == 0:
+        return pin_name, 1, False
+    return smallest, count, True
+
+
+def is_stacked_pin_notation(pin_name: str) -> bool:
+    """Return True when ``pin_name`` is valid ``[...]`` notation with >= 2 logical pins."""
+    if not (pin_name.startswith("[") and pin_name.endswith("]")):
+        return False
+    _, count, valid = summarize_stacked_pin_notation(pin_name)
+    return valid and count >= 2
+
+
+STACKED_PIN_NUMBER_DISPLAY_MODES = (
+    "all",
+    "first",
+    "first_and_icon",
+    "first_and_count",
+    "icon_only",
+)
+
+
+def summarize_stacked_pin_for_display(
+    pin_number: str,
+    number_display: Optional[str],
+) -> Optional[Tuple[str, str]]:
+    """Mirror KiCad ``SummarizeStackedPinForDisplay`` -> ``(head, tail)`` or ``None``."""
+    if number_display not in ("first_and_icon", "first_and_count", "icon_only"):
+        return None
+    if not (pin_number.startswith("[") and pin_number.endswith("]")):
+        return None
+    first, count, valid = summarize_stacked_pin_notation(pin_number)
+    if not valid or count < 2:
+        return None
+    if number_display == "icon_only":
+        return ("", "")
+    if number_display == "first_and_icon":
+        return (first, "")
+    return (first, str(count))
+
+
+def format_stacked_pin_display(
+    pin_number: str,
+    number_display: Optional[str] = None,
+) -> str:
+    """Format a pin number for display, honoring KiCad v11 ``number_display`` modes."""
     if not (pin_number.startswith("[") and pin_number.endswith("]")):
         return pin_number
+    if number_display == "first":
+        first, _, valid = summarize_stacked_pin_notation(pin_number)
+        if valid:
+            return first
+    else:
+        summary = summarize_stacked_pin_for_display(pin_number, number_display)
+        if summary is not None:
+            return summary[0]
     inner = pin_number[1:-1]
     items = [unescape_stacked_pin_item(part.strip()) for part in _split_stacked_pin_items(inner)]
     non_empty = [item for item in items if item]
     if not non_empty:
         return pin_number
     return "[" + ",".join(non_empty) + "]"
+
+
+_STACK_ICON_MAX_SIZE_NM = 1_500_000
+_DEFAULT_PIN_NUM_SIZE_NM = 1_270_000
+
+
+def stacked_pin_icon_size_nm(num_text_size_nm: int, name_text_size_nm: int) -> int:
+    """Mirror KiCad ``StackedPinIconSize`` (`eeschema/sch_pin.cpp:52-65`)."""
+    size = num_text_size_nm
+    if size <= 0:
+        size = name_text_size_nm
+    if size <= 0:
+        size = _DEFAULT_PIN_NUM_SIZE_NM
+    return min(size, _STACK_ICON_MAX_SIZE_NM)
+
+
+def stacked_pin_icon_extents_nm(icon_size_nm: int) -> Tuple[int, int]:
+    """Mirror KiCad ``StackedPinIconExtents`` (`eeschema/sch_pin.cpp:68-74`)."""
+    thickness = max(icon_size_nm // 8, 1)
+    pitch = (icon_size_nm * 3) // 10
+    return (icon_size_nm * 4) // 5, 2 * pitch + thickness
+
+
+def stacked_pin_icon_bars_nm(
+    center_x: int,
+    center_y: int,
+    icon_size_nm: int,
+    *,
+    vertical: bool,
+) -> List[Tuple[int, int, int, int]]:
+    """Mirror KiCad ``BuildStackedPinIconBars`` -> list of ``(x1, y1, x2, y2)`` rects."""
+    thickness = max(icon_size_nm // 8, 1)
+    pitch = (icon_size_nm * 3) // 10
+    length = (icon_size_nm * 4) // 5
+    bars: List[Tuple[int, int, int, int]] = []
+    for bar in (-1, 0, 1):
+        if vertical:
+            cx = center_x + bar * pitch
+            x1 = cx - thickness // 2
+            y1 = center_y - length // 2
+            bars.append((x1, y1, x1 + thickness, y1 + length))
+        else:
+            cy = center_y + bar * pitch
+            x1 = center_x - length // 2
+            y1 = cy - thickness // 2
+            bars.append((x1, y1, x1 + length, y1 + thickness))
+    return bars
+
+
+def _measure_stroke_text_width_nm(text: str, size_nm: int) -> int:
+    if not text or size_nm <= 0:
+        return 0
+    from .kicad_stroke_font import get_renderer
+
+    return int(round(get_renderer()._calculate_text_width(text) * size_nm))
+
+
+@dataclass(frozen=True)
+class StackedPinSummaryLayout:
+    extents_x: int
+    extents_y: int
+    head_start: int
+    icon_center: int
+    tail_start: int
+    tail_size: int
+    tail_drop: int
+    outward_shift: int
+
+
+def layout_stacked_pin_summary_nm(
+    head: str,
+    tail: str,
+    text_size_nm: int,
+    icon_size_nm: int,
+    pin_length_nm: int,
+) -> StackedPinSummaryLayout:
+    """Mirror KiCad ``LayoutStackedPinSummary`` (`eeschema/sch_pin.cpp:121-161`)."""
+    icon_w, icon_h = stacked_pin_icon_extents_nm(icon_size_nm)
+    head_gap = icon_size_nm // 4
+    tail_gap = icon_size_nm // 8
+    tail_size = max((text_size_nm * 3) // 5, 0)
+
+    head_w = _measure_stroke_text_width_nm(head, text_size_nm) if (head and text_size_nm > 0) else 0
+    head_h = text_size_nm if head_w > 0 else 0
+    tail_w = _measure_stroke_text_width_nm(tail, tail_size) if (tail and tail_size > 0) else 0
+    tail_h = tail_size if tail_w > 0 else 0
+
+    head_span = (head_w + head_gap) if head_w > 0 else 0
+    tail_span = (tail_w + tail_gap) if tail_w > 0 else 0
+    width = head_span + icon_w + tail_span
+
+    eff_tail_size = tail_size if tail_w > 0 else 0
+    tail_drop = (text_size_nm // 5) if tail_w > 0 else 0
+    tail_reach = (2 * (tail_drop + tail_h // 2)) if tail_w > 0 else 0
+
+    extents_y = max(head_h, icon_h, text_size_nm, tail_reach)
+    head_start = -(width // 2)
+    icon_center = head_start + head_span + icon_w // 2
+    tail_start = head_start + head_span + icon_w + tail_gap
+    outward_shift = max((width - pin_length_nm) // 2, 0)
+    return StackedPinSummaryLayout(
+        extents_x=width,
+        extents_y=extents_y,
+        head_start=head_start,
+        icon_center=icon_center,
+        tail_start=tail_start,
+        tail_size=eff_tail_size,
+        tail_drop=tail_drop,
+        outward_shift=outward_shift,
+    )
 
 
 @dataclass

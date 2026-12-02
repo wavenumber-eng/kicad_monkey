@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
-from .kicad_base import find_all_elements, find_element, get_at, get_value, parse_maybe_absent_bool, unquote_string
+from .kicad_base import unquote_string
 from .kicad_primitives import Effects, Stroke
+from .kicad_sexp_preserve import (
+    SexpReader,
+    append_custom_properties,
+    append_unclaimed,
+    parse_uuid_field,
+    take_custom_properties,
+)
 from .kicad_sexpr import QuotedString
 from .kicad_sym_rectangle import SymFill
 
@@ -29,19 +36,31 @@ class SchTableCell:
     effects: Optional[Effects] = None
     uuid: str = ""
 
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_exclude_from_sim: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_stroke: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_fill: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "SchTableCell":
         text = unquote_string(sexp[1]) if len(sexp) > 1 else ""
-        exclude_from_sim = parse_maybe_absent_bool(sexp, "exclude_from_sim") or False
-        x, y, angle = get_at(sexp)
+        reader = SexpReader(sexp, start_index=2)
+        ex_present, ex_val, _ = reader.take_flag("exclude_from_sim")
+        exclude_from_sim = bool(ex_val) if ex_present else False
 
-        size_elem = find_element(sexp, "size")
+        at_elem = reader.take_last("at")
+        x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
+        y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
+        angle = float(at_elem[3]) if at_elem and len(at_elem) > 3 else 0.0
+
+        size_elem = reader.take_last("size")
         size_x = float(size_elem[1]) if size_elem and len(size_elem) > 1 else 0.0
         size_y = float(size_elem[2]) if size_elem and len(size_elem) > 2 else 0.0
 
-        margins_elem = find_element(sexp, "margins")
+        margins_elem = reader.take_last("margins")
         margins: Optional[Tuple[float, float, float, float]] = None
         if margins_elem and len(margins_elem) >= 5:
             margins = (
@@ -51,12 +70,17 @@ class SchTableCell:
                 float(margins_elem[4]),
             )
 
-        span_elem = find_element(sexp, "span")
+        span_elem = reader.take_last("span")
         span = (
             int(span_elem[1]) if span_elem and len(span_elem) > 1 else 1,
             int(span_elem[2]) if span_elem and len(span_elem) > 2 else 1,
         )
-        effects_elem = find_element(sexp, "effects")
+
+        stroke_elem = reader.take_last("stroke")
+        fill_elem = reader.take_last("fill")
+        effects_elem = reader.take_last("effects")
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value("uuid"))
+        custom_properties = take_custom_properties(reader)
 
         return cls(
             text=text,
@@ -68,28 +92,38 @@ class SchTableCell:
             margins=margins,
             span=span,
             exclude_from_sim=exclude_from_sim,
-            stroke=Stroke.from_sexp(sexp),
-            fill=SymFill.from_sexp(sexp),
-            effects=Effects.from_sexp(sexp) if effects_elem else None,
-            uuid=unquote_string(get_value(sexp, "uuid", "")),
+            stroke=Stroke.from_sexp(["table_cell", stroke_elem]) if stroke_elem else Stroke(),
+            fill=SymFill.from_sexp(["table_cell", fill_elem]) if fill_elem else SymFill(),
+            effects=Effects.from_sexp(["table_cell", effects_elem]) if effects_elem else None,
+            uuid=uuid,
+            custom_properties=custom_properties,
+            _has_empty_uuid=has_empty_uuid,
+            _has_exclude_from_sim=ex_present,
+            _has_stroke=stroke_elem is not None,
+            _has_fill=fill_elem is not None,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
     def to_sexp(self) -> list:
-        if self._raw_sexp is not None:
-            return self._raw_sexp
         result: list = ["table_cell", QuotedString(self.text)]
-        result.append(["exclude_from_sim", "yes" if self.exclude_from_sim else "no"])
+        if self._has_exclude_from_sim or self.exclude_from_sim:
+            result.append(["exclude_from_sim", "yes" if self.exclude_from_sim else "no"])
         result.append(["at", self.at_x, self.at_y, self.at_angle])
         result.append(["size", self.size_x, self.size_y])
         if self.margins is not None:
             result.append(["margins", *self.margins])
         result.append(["span", self.span[0], self.span[1]])
-        result.append(self.fill.to_sexp())
+        if self._has_stroke:
+            result.append(self.stroke.to_sexp())
+        if self._has_fill or self.fill != SymFill():
+            result.append(self.fill.to_sexp())
         if self.effects is not None:
             result.append(self.effects.to_sexp())
-        if self.uuid:
+        if self.uuid or self._has_empty_uuid:
             result.append(["uuid", QuotedString(self.uuid)])
+        append_custom_properties(result, self.custom_properties)
+        append_unclaimed(result, self._unknown_sexp)
         return result
 
 
@@ -100,30 +134,47 @@ class SchTable:
     cells: list[SchTableCell] = field(default_factory=list)
     uuid: str = ""
 
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _has_cells: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _cells_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "SchTable":
-        cells_elem = find_element(sexp, "cells")
-        cells = (
-            [SchTableCell.from_sexp(e) for e in find_all_elements(cells_elem, "table_cell")]
-            if cells_elem
-            else []
-        )
+        reader = SexpReader(sexp, start_index=1)
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value("uuid"))
+        cells_elem = reader.take_last("cells")
+        cells: list[SchTableCell] = []
+        cells_unknown: List[Any] = []
+        if cells_elem is not None:
+            cr = SexpReader(cells_elem, start_index=1)
+            cells = [SchTableCell.from_sexp(e) for e in cr.take_all("table_cell")]
+            cells_unknown = cr.remaining()
+        custom_properties = take_custom_properties(reader)
         return cls(
             cells=cells,
-            uuid=unquote_string(get_value(sexp, "uuid", "")),
+            uuid=uuid,
+            custom_properties=custom_properties,
+            _has_empty_uuid=has_empty_uuid,
+            _has_cells=cells_elem is not None,
+            _cells_unknown=cells_unknown,
+            _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
 
     def to_sexp(self) -> list:
-        if self._raw_sexp is not None:
-            return self._raw_sexp
-        return [
-            "table",
-            ["uuid", QuotedString(self.uuid)],
-            ["cells", *[cell.to_sexp() for cell in self.cells]],
-        ]
+        result: list = ["table"]
+        if self.uuid or self._has_empty_uuid:
+            result.append(["uuid", QuotedString(self.uuid)])
+        append_unclaimed(result, self._unknown_sexp)
+        if self.cells or self._has_cells or self._cells_unknown:
+            cells_block: list = ["cells", *[cell.to_sexp() for cell in self.cells]]
+            append_unclaimed(cells_block, self._cells_unknown)
+            result.append(cells_block)
+        append_custom_properties(result, self.custom_properties)
+        return result
 
 
 __all__ = ["SchTable", "SchTableCell"]

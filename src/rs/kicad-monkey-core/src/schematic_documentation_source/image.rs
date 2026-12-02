@@ -79,34 +79,32 @@ impl SchematicDocumentationReader<'_, '_> {
         let bytes = image_decode::decode_base64(&encoded)
             .map_err(|error| sexpr_error(self.view.path, error))?;
         self.budget.scan(bytes.len())?;
-        let header = facet(
+        let raw_metadata = facet(
             image_decode::image_metadata(&bytes)
                 .map_err(|error| sexpr_error(self.view.path, error))
                 .and_then(|header| {
                     self.budget.image_header(header.width, header.height)?;
-                    Ok(SchematicDocumentationImageHeader {
-                        format: match header.format {
-                            image_decode::ImageFormat::Png => {
-                                SchematicDocumentationImageFormat::Png
-                            }
-                            image_decode::ImageFormat::Jpeg => {
-                                SchematicDocumentationImageFormat::Jpeg
-                            }
-                            image_decode::ImageFormat::Bmp => {
-                                SchematicDocumentationImageFormat::Bmp
-                            }
-                        },
-                        pixel_width: header.width,
-                        pixel_height: header.height,
-                        horizontal_ppi: header.ppi_x,
-                        vertical_ppi: header.ppi_y,
-                    })
+                    Ok(header)
                 }),
         )?;
-        let header_placement = facet(match header {
-            Ok(header) => (|| {
+        let header = raw_metadata
+            .as_ref()
+            .map(|header| SchematicDocumentationImageHeader {
+                format: match header.format {
+                    image_decode::ImageFormat::Png => SchematicDocumentationImageFormat::Png,
+                    image_decode::ImageFormat::Jpeg => SchematicDocumentationImageFormat::Jpeg,
+                    image_decode::ImageFormat::Bmp => SchematicDocumentationImageFormat::Bmp,
+                },
+                pixel_width: header.width,
+                pixel_height: header.height,
+                horizontal_ppi: header.ppi_x,
+                vertical_ppi: header.ppi_y,
+            })
+            .map_err(Clone::clone);
+        let header_placement = facet(match raw_metadata {
+            Ok(meta) => (|| {
                 let version = self.original_image_version()?;
-                header_placement(&fields, header, version, &mut self.budget)
+                header_placement(&fields, meta, version, &mut self.budget)
             })(),
             Err(ref error) => Err(error.clone()),
         })?;
@@ -200,7 +198,7 @@ fn encoded_data(fields: &Fields<'_>, budget: &mut Budget<'_>) -> Result<String, 
 
 fn header_placement(
     fields: &Fields<'_>,
-    header: SchematicDocumentationImageHeader,
+    metadata: image_decode::ImageMetadata,
     version: u32,
     budget: &mut Budget<'_>,
 ) -> Result<SchematicDocumentationHeaderImagePlacement, SourceBundleError> {
@@ -230,21 +228,21 @@ fn header_placement(
             number(list(&form).get(1), fields.path)
         })
         .transpose()?;
-    let mut scale = authored_scale.unwrap_or(1.);
-    if !scale.is_finite() || scale <= 0. {
+    let initial_scale = authored_scale.unwrap_or(1.);
+    if !initial_scale.is_finite() || initial_scale <= 0. {
         return Err(content(
             fields.path,
             "header image scale must be positive and finite",
         ));
     }
     // Native uses decoded horizontal PPI for both axes. This profile uses
-    // header-derived horizontal PPI; absent/<=1 resolution falls back to300.
-    let horizontal_ppi = header.horizontal_ppi.filter(|value| *value > 1);
-    let ppi = horizontal_ppi.unwrap_or(300);
-    let legacy = version <= 20230121;
-    if legacy {
-        scale *= f64::from(ppi) / 300.;
-    }
+    // header-derived horizontal PPI; absent/<=1 resolution falls back to 300.
+    let horizontal_ppi = metadata.ppi_x.filter(|value| *value > 1);
+    let ppi = metadata.effective_ppi();
+    let scale =
+        image_decode::migrated_schematic_scale(initial_scale, i64::from(version), &metadata);
+    let legacy =
+        version <= 20230121 || (version < 20260623 && ppi != metadata.effective_legacy_ppi());
     let extent = |pixels: u32| {
         let nm = (f64::from(pixels) * scale * 25_400_000. / f64::from(ppi)).round();
         if !scale.is_finite() || !nm.is_finite() || nm < 1. || nm >= -(i64::MIN as f64) {
@@ -257,8 +255,8 @@ fn header_placement(
     };
     Ok(SchematicDocumentationHeaderImagePlacement {
         center,
-        width_nm: extent(header.pixel_width)?,
-        height_nm: extent(header.pixel_height)?,
+        width_nm: extent(metadata.width)?,
+        height_nm: extent(metadata.height)?,
         authored_rotate,
         authored_scale,
         header_scale: scale,

@@ -390,6 +390,8 @@ model PlotImageOperation {
   image_data_b64: string;
   image_format: string;
   stroke_color?: string;
+  rotate_deg?: float64;
+  opacity?: float64;
 }
 
 /** Four pad-local trapezoid corners. */

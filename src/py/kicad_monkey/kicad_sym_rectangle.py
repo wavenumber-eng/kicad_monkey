@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 from .kicad_base import find_element, unquote_string
 from .kicad_primitives import Stroke
 from .kicad_sexpr import SexpList
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 
 
 if TYPE_CHECKING:
@@ -89,6 +89,7 @@ class SymRectangle:
     fill: SymFill = field(default_factory=SymFill)
     uuid: Optional[str] = None
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -115,6 +116,7 @@ class SymRectangle:
             end_x=end_x, end_y=end_y,
             stroke=stroke, fill=fill, uuid=uuid or None,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -128,6 +130,7 @@ class SymRectangle:
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', self.uuid or ''])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

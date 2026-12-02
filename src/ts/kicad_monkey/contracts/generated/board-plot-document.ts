@@ -363,6 +363,8 @@ export interface PlotImageOperation {
   image_data_b64: string;
   image_format: string;
   stroke_color?: string;
+  rotate_deg?: number;
+  opacity?: number;
 }
 /**
  * Circular pad flash shared by footprint and PCB producers. Footprint pad

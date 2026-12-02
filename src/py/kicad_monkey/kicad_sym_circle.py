@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 from .kicad_primitives import Stroke
 from .kicad_sym_rectangle import SymFill, SymFillType
 from .kicad_sexpr import SexpList
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 
 
 if TYPE_CHECKING:
@@ -30,6 +30,7 @@ class SymCircle:
     fill: SymFill = field(default_factory=SymFill)
     uuid: Optional[str] = None
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -55,6 +56,7 @@ class SymCircle:
             radius=radius,
             stroke=stroke, fill=fill, uuid=uuid or None,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -68,6 +70,7 @@ class SymCircle:
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', self.uuid or ''])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

@@ -27,6 +27,23 @@ pub(super) fn exact_finite_values<const N: usize>(
     Ok(result)
 }
 
+pub(super) fn custom_properties_from_children(
+    source: &str,
+    children: &[FormSpan],
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut props = BTreeMap::new();
+    for item in children
+        .iter()
+        .filter(|child| child.head.as_deref() == Some("custom_property"))
+    {
+        let values = first_two_scalar_values(source, item)?;
+        if values.len() >= 2 {
+            props.insert(token_string(&values[0]), token_string(&values[1]));
+        }
+    }
+    Ok(props)
+}
+
 pub(super) fn scalar_values<'a>(source: &'a str, span: &FormSpan) -> Result<Vec<Token<'a>>, Error> {
     bounded_scalar_values(source, span, usize::MAX)
 }
@@ -740,6 +757,7 @@ pub(super) fn is_known_top_level(head: &str) -> bool {
                 | "image"
                 | "barcode"
                 | "table"
+                | "net_chains"
         )
 }
 

@@ -11,6 +11,7 @@ dataclasses. It does not mutate them; the resolver layer consumes
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import math
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Optional
 import warnings
 
@@ -142,6 +143,10 @@ class VariantCatalog:
                 for inst in getattr(sheet, "instances", []) or []:
                     for v in getattr(inst, "variants", []) or []:
                         _push(v.name)
+            for area in getattr(schematic, "rule_areas", []) or []:
+                for inst in getattr(area, "instances", []) or []:
+                    for v in getattr(inst, "variants", []) or []:
+                        _push(v.name)
 
         if pcb is not None:
             for fp in getattr(pcb, "footprints", []) or []:
@@ -233,6 +238,7 @@ def _override_from_footprint_variant(
         dnp=fv.dnp,
         exclude_from_bom=fv.exclude_from_bom,
         exclude_from_pos_files=fv.exclude_from_pos_files,
+        exclude_from_sim=getattr(fv, "exclude_from_sim", None),
         fields={f.name: f.value for f in (fv.fields or [])},
     )
 
@@ -296,6 +302,7 @@ class EffectiveFootprintProperties:
     exclude_from_bom: bool
     exclude_from_pos_files: bool
     fields: dict = field(default_factory=dict)
+    exclude_from_sim: bool = False
 
 
 def _select_symbol_instance_variant(
@@ -411,9 +418,179 @@ def _footprint_select_variant(fp: Any, variant_name: str) -> Any | None:
     return None
 
 
+def _point_on_segment(
+    px: float, py: float, ax: float, ay: float, bx: float, by: float, eps: float = 1e-6
+) -> bool:
+    cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    if abs(cross) > eps * (abs(bx - ax) + abs(by - ay) + 1.0):
+        return False
+    return (
+        min(ax, bx) - eps <= px <= max(ax, bx) + eps
+        and min(ay, by) - eps <= py <= max(ay, by) + eps
+    )
+
+
+def _point_in_polygon(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if _point_on_segment(px, py, xi, yi, xj, yj):
+            return True
+        if (yi > py) != (yj > py):
+            x_int = (xj - xi) * (py - yi) / (yj - yi) + xi
+            if px <= x_int:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _segments_intersect(
+    ax: float, ay: float, bx: float, by: float,
+    cx: float, cy: float, dx: float, dy: float,
+) -> bool:
+    def _orient(px: float, py: float, qx: float, qy: float, rx: float, ry: float) -> float:
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px)
+
+    o1 = _orient(ax, ay, bx, by, cx, cy)
+    o2 = _orient(ax, ay, bx, by, dx, dy)
+    o3 = _orient(cx, cy, dx, dy, ax, ay)
+    o4 = _orient(cx, cy, dx, dy, bx, by)
+    if (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0):
+        return True
+    return (
+        _point_on_segment(cx, cy, ax, ay, bx, by)
+        or _point_on_segment(dx, dy, ax, ay, bx, by)
+        or _point_on_segment(ax, ay, cx, cy, dx, dy)
+        or _point_on_segment(bx, by, cx, cy, dx, dy)
+    )
+
+
+def _poly_collides_box(
+    poly: list[tuple[float, float]],
+    box: tuple[float, float, float, float],
+) -> bool:
+    """Return True when closed 2D polygon *poly* intersects axis-aligned *box*."""
+    if len(poly) < 3:
+        return False
+    min_x, min_y, max_x, max_y = box
+    pxs = [p[0] for p in poly]
+    pys = [p[1] for p in poly]
+    if max(pxs) < min_x - 1e-6 or min(pxs) > max_x + 1e-6 or max(pys) < min_y - 1e-6 or min(pys) > max_y + 1e-6:
+        return False
+    corners = [(min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)]
+    for cx, cy in corners:
+        if _point_in_polygon(cx, cy, poly):
+            return True
+    for vx, vy in poly:
+        if min_x - 1e-6 <= vx <= max_x + 1e-6 and min_y - 1e-6 <= vy <= max_y + 1e-6:
+            return True
+    box_edges = [
+        (corners[0], corners[1]),
+        (corners[1], corners[2]),
+        (corners[2], corners[3]),
+        (corners[3], corners[0]),
+    ]
+    n = len(poly)
+    for i in range(n):
+        p1 = poly[i]
+        p2 = poly[(i + 1) % n]
+        for q1, q2 in box_edges:
+            if _segments_intersect(p1[0], p1[1], p2[0], p2[1], q1[0], q1[1], q2[0], q2[1]):
+                return True
+    return False
+
+
+def _symbol_placed_bbox(sym: Any, schematic: Any | None) -> tuple[float, float, float, float]:
+    """Compute schematic-space bbox ``(min_x, min_y, max_x, max_y)`` in mm for *sym*."""
+    at_x = float(getattr(sym, "at_x", 0.0) or 0.0)
+    at_y = float(getattr(sym, "at_y", 0.0) or 0.0)
+    angle = float(getattr(sym, "at_angle", 0.0) or 0.0)
+    mirror = getattr(sym, "mirror", None)
+    rad = math.radians(-angle)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+
+    def _xform(lx: float, ly_up: float) -> tuple[float, float]:
+        sy = -ly_up
+        rx = lx * cos_a - sy * sin_a
+        ry = lx * sin_a + sy * cos_a
+        if mirror == "x":
+            ry = -ry
+        elif mirror == "y":
+            rx = -rx
+        return (at_x + rx, at_y + ry)
+
+    pts: list[tuple[float, float]] = [(at_x, at_y)]
+    lib_sym = None
+    if schematic is not None and hasattr(schematic, "get_lib_symbol"):
+        lib_sym = schematic.get_lib_symbol(getattr(sym, "lib_id", "") or "")
+    if lib_sym is not None:
+        unit = int(getattr(sym, "unit", 1) or 1)
+        sub_symbols = list(getattr(lib_sym, "sub_symbols", None) or getattr(lib_sym, "units", None) or ())
+        containers = [lib_sym, *sub_symbols]
+        for sub in containers:
+            sub_unit = getattr(sub, "unit_number", None)
+            if sub_unit is not None and sub_unit not in (0, unit):
+                continue
+            for rect in getattr(sub, "rectangles", ()) or ():
+                pts.append(_xform(float(rect.start_x), float(rect.start_y)))
+                pts.append(_xform(float(rect.end_x), float(rect.end_y)))
+            for poly in getattr(sub, "polylines", ()) or ():
+                for pt in getattr(poly, "points", None) or getattr(poly, "pts", ()) or ():
+                    if hasattr(pt, "x") and hasattr(pt, "y"):
+                        pts.append(_xform(float(pt.x), float(pt.y)))
+                    elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                        pts.append(_xform(float(pt[0]), float(pt[1])))
+            for circ in getattr(sub, "circles", ()) or ():
+                cx, cy, r = float(circ.center_x), float(circ.center_y), abs(float(circ.radius))
+                pts.append(_xform(cx - r, cy - r))
+                pts.append(_xform(cx + r, cy + r))
+            for pin in getattr(sub, "pins", ()) or ():
+                px, py = float(pin.at_x), float(pin.at_y)
+                plen = float(getattr(pin, "length", 0.0) or 0.0)
+                pang = math.radians(float(getattr(pin, "at_angle", 0.0) or 0.0))
+                pts.append(_xform(px, py))
+                pts.append(_xform(px + plen * math.cos(pang), py + plen * math.sin(pang)))
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _fold_rule_area_flags(
+    rule_areas: Iterable[Any],
+    box: tuple[float, float, float, float],
+    variant_name: Optional[str],
+    *,
+    sheet_path: Optional[str] = None,
+    dnp: bool,
+    exclude_from_sim: bool,
+    in_bom: bool,
+    on_board: bool,
+) -> tuple[bool, bool, bool, bool]:
+    for area in rule_areas:
+        poly = area.polygon_points() if hasattr(area, "polygon_points") else []
+        if not poly or not _poly_collides_box(poly, box):
+            continue
+        a_dnp, a_sim, a_bom, a_board = area.resolve_flags(
+            variant_name, sheet_path=sheet_path
+        )
+        dnp = dnp or a_dnp
+        exclude_from_sim = exclude_from_sim or a_sim
+        in_bom = in_bom and a_bom
+        on_board = on_board and a_board
+    return (dnp, exclude_from_sim, in_bom, on_board)
+
+
 def resolve_symbol(
     sym: Any, variant_name: Optional[str],
     sheet_path: Optional[str] = None,
+    *,
+    schematic: Any | None = None,
 ) -> EffectiveSymbolProperties:
     """Compute effective properties for *sym* under *variant_name*.
 
@@ -427,6 +604,10 @@ def resolve_symbol(
     - Field overrides **replace by name** — the base property dict is
       the starting set; override entries overwrite matching keys; new
       keys in the override are added.
+    - When *schematic* is supplied, any enclosing ``(rule_area ...)`` on
+      that sheet propagates its resolved ``dnp``, ``exclude_from_sim``,
+      ``in_bom``, and base ``on_board`` flags via OR-union of exclusions
+      (KiCad ``SCH_ITEM::Resolve*`` / v11 ``20261113``).
 
     *sheet_path*, when given, is the hierarchical UUID prefix
     identifying which instance the resolution applies to. This selects
@@ -456,36 +637,57 @@ def resolve_symbol(
         fields=dict(base_fields),
     )
 
-    if variant_name is None:
-        return base
+    resolved = base
+    if variant_name is not None:
+        sv = _select_symbol_instance_variant(sym, variant_name, sheet_path=sheet_path)
+        if sv is not None:
+            merged_fields = dict(base.fields)
+            for fname, fvalue in sv.fields or []:
+                merged_fields[fname] = fvalue
 
-    sv = _select_symbol_instance_variant(sym, variant_name, sheet_path=sheet_path)
-    if sv is None:
-        return base
+            eff_symbol_override = getattr(sv, "symbol_override", None)
+            eff_pin_map_override = getattr(sv, "pin_map_override", None)
+            resolved = EffectiveSymbolProperties(
+                reference=base.reference,
+                lib_id=eff_symbol_override or base.lib_id,
+                value=merged_fields.get("Value", base.value),
+                dnp=base.dnp if sv.dnp is None else sv.dnp,
+                exclude_from_sim=(
+                    base.exclude_from_sim if sv.exclude_from_sim is None else sv.exclude_from_sim
+                ),
+                in_bom=base.in_bom if sv.in_bom is None else sv.in_bom,
+                on_board=base.on_board if sv.on_board is None else sv.on_board,
+                in_pos_files=(
+                    base.in_pos_files if sv.in_pos_files is None else sv.in_pos_files
+                ),
+                fields=merged_fields,
+                symbol_override=eff_symbol_override,
+                pin_map_override=eff_pin_map_override,
+            )
 
-    merged_fields = dict(base.fields)
-    for fname, fvalue in sv.fields or []:
-        merged_fields[fname] = fvalue
+    if schematic is not None:
+        rule_areas = getattr(schematic, "rule_areas", None) or ()
+        if rule_areas:
+            box = _symbol_placed_bbox(sym, schematic)
+            eff_dnp, eff_sim, eff_bom, eff_board = _fold_rule_area_flags(
+                rule_areas,
+                box,
+                variant_name,
+                sheet_path=sheet_path,
+                dnp=resolved.dnp,
+                exclude_from_sim=resolved.exclude_from_sim,
+                in_bom=resolved.in_bom,
+                on_board=resolved.on_board,
+            )
+            resolved = replace(
+                resolved,
+                dnp=eff_dnp,
+                exclude_from_sim=eff_sim,
+                in_bom=eff_bom,
+                on_board=eff_board,
+            )
 
-    eff_symbol_override = getattr(sv, "symbol_override", None)
-    eff_pin_map_override = getattr(sv, "pin_map_override", None)
-    return EffectiveSymbolProperties(
-        reference=base.reference,
-        lib_id=eff_symbol_override or base.lib_id,
-        value=merged_fields.get("Value", base.value),
-        dnp=base.dnp if sv.dnp is None else sv.dnp,
-        exclude_from_sim=(
-            base.exclude_from_sim if sv.exclude_from_sim is None else sv.exclude_from_sim
-        ),
-        in_bom=base.in_bom if sv.in_bom is None else sv.in_bom,
-        on_board=base.on_board if sv.on_board is None else sv.on_board,
-        in_pos_files=(
-            base.in_pos_files if sv.in_pos_files is None else sv.in_pos_files
-        ),
-        fields=merged_fields,
-        symbol_override=eff_symbol_override,
-        pin_map_override=eff_pin_map_override,
-    )
+    return resolved
 
 
 def resolve_footprint(
@@ -502,6 +704,7 @@ def resolve_footprint(
         exclude_from_bom=bool(getattr(fp, "is_excluded_from_bom", False)),
         exclude_from_pos_files=bool(getattr(fp, "is_excluded_from_pos_files", False)),
         fields=dict(base_fields),
+        exclude_from_sim=bool(getattr(fp, "is_excluded_from_sim", False)),
     )
 
     if variant_name is None:
@@ -515,6 +718,7 @@ def resolve_footprint(
     for f in fv.fields or []:
         merged_fields[f.name] = f.value
 
+    fv_sim = getattr(fv, "exclude_from_sim", None)
     return EffectiveFootprintProperties(
         reference=base.reference,
         footprint_lib=base.footprint_lib,
@@ -528,6 +732,7 @@ def resolve_footprint(
             else fv.exclude_from_pos_files
         ),
         fields=merged_fields,
+        exclude_from_sim=base.exclude_from_sim if fv_sim is None else fv_sim,
     )
 
 
@@ -596,24 +801,61 @@ def assemble(
     if schematic is not None:
         # The shared occurrence walker supplies the exact instance path and
         # policy inherited through every placed-sheet ancestor.
+        # Track inherited rule-area flags per sheet path so rule areas enclosing a
+        # sub-sheet box propagate into every symbol inside that sub-sheet hierarchy.
+        inherited_rule_flags: dict[str, tuple[bool, bool, bool, bool]] = {}
         for occurrence in walk_schematic_occurrences(
             schematic, include_off_board=False
         ):
+            occ_path = (occurrence.sheet_instance_path or "").rstrip("/")
+            parent_flags = inherited_rule_flags.get(occ_path, (False, False, True, True))
+            occ_rule_areas = getattr(occurrence.schematic, "rule_areas", None) or ()
+            if occ_rule_areas:
+                for sheet in getattr(occurrence.schematic, "sheets", ()) or ():
+                    sheet_uuid = getattr(sheet, "uuid", "") or ""
+                    if not sheet_uuid:
+                        continue
+                    sx = float(getattr(sheet, "at_x", 0.0) or 0.0)
+                    sy = float(getattr(sheet, "at_y", 0.0) or 0.0)
+                    sw = float(getattr(sheet, "size_x", 0.0) or 0.0)
+                    sh = float(getattr(sheet, "size_y", 0.0) or 0.0)
+                    sheet_box = (min(sx, sx + sw), min(sy, sy + sh), max(sx, sx + sw), max(sy, sy + sh))
+                    child_flags = _fold_rule_area_flags(
+                        occ_rule_areas,
+                        sheet_box,
+                        variant_name,
+                        sheet_path=occurrence.sheet_instance_path,
+                        dnp=parent_flags[0],
+                        exclude_from_sim=parent_flags[1],
+                        in_bom=parent_flags[2],
+                        on_board=parent_flags[3],
+                    )
+                    child_path = f"{occ_path}/{sheet_uuid}" if occ_path else f"/{sheet_uuid}"
+                    inherited_rule_flags[child_path] = child_flags
+            elif parent_flags != (False, False, True, True):
+                for sheet in getattr(occurrence.schematic, "sheets", ()) or ():
+                    sheet_uuid = getattr(sheet, "uuid", "") or ""
+                    if sheet_uuid:
+                        child_path = f"{occ_path}/{sheet_uuid}" if occ_path else f"/{sheet_uuid}"
+                        inherited_rule_flags[child_path] = parent_flags
+
             for sym in getattr(occurrence.schematic, "symbols", []) or []:
                 eff = resolve_symbol(
                     sym,
                     variant_name,
                     sheet_path=occurrence.sheet_instance_path,
+                    schematic=occurrence.schematic,
                 )
                 eff = replace(
                     eff,
-                    dnp=eff.dnp or occurrence.effective_dnp,
+                    dnp=eff.dnp or occurrence.effective_dnp or parent_flags[0],
                     exclude_from_sim=(
                         eff.exclude_from_sim
                         or occurrence.effective_exclude_from_sim
+                        or parent_flags[1]
                     ),
-                    in_bom=eff.in_bom and occurrence.effective_in_bom,
-                    on_board=eff.on_board and occurrence.effective_on_board,
+                    in_bom=eff.in_bom and occurrence.effective_in_bom and parent_flags[2],
+                    on_board=eff.on_board and occurrence.effective_on_board and parent_flags[3],
                 )
                 if eff.reference:
                     # Last writer wins on duplicate refs (multi-unit symbols

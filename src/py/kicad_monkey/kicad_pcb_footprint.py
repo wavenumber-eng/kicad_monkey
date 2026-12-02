@@ -169,6 +169,8 @@ def _append_footprint_identity(result: list, footprint: "Footprint") -> None:
         result.append(['descr', QuotedString(footprint.descr)])
     if footprint.tags:
         result.append(['tags', QuotedString(footprint.tags)])
+    if footprint.height is not None:
+        result.append(['height', footprint.height])
 
 
 def _append_footprint_properties(result: list, footprint: "Footprint") -> None:
@@ -277,6 +279,8 @@ class Footprint:
     clearance: Optional[float] = None
     zone_connect: Optional[int] = None
     unknown_elements: List[UnknownElement] = field(default_factory=list)
+    height: Optional[float] = field(default=None, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _transform_scale: tuple[float, float] | None = field(default=None, repr=False, kw_only=True)
     _has_embedded_files: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _embedded_files_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
@@ -297,6 +301,7 @@ class Footprint:
         uuid = unquote_string(get_value(sexp, 'uuid'))
         descr = unquote_string(get_value(sexp, 'descr'))
         tags = unquote_string(get_value(sexp, 'tags'))
+        height = _get_float_value(sexp, 'height')
 
         # KiCad accumulates footprint attribute flags across all declarations.
         # Keep the acquired token order and multiplicity; membership is additive.
@@ -384,10 +389,14 @@ class Footprint:
         zone_connect_val = get_value(sexp, "zone_connect")
         zone_connect = int(zone_connect_val) if zone_connect_val is not None else None
 
+        from .kicad_sexp_preserve import parse_custom_properties
+
+        custom_properties = parse_custom_properties(find_all_elements(sexp, 'custom_property'))
+
         known_elements = {
-            "footprint", "layer", "at", "transform", "locked", "uuid", "descr", "tags", "attr",
+            "footprint", "layer", "at", "transform", "locked", "uuid", "descr", "tags", "height", "attr",
             "path", "sheetname", "sheetfile", "component_classes",
-            "property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
+            "property", "custom_property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
             "fp_ellipse", "fp_ellipse_arc",
             "fp_text", "fp_text_box", "image", "table", "barcode", "dimension", "zone", "group",
             "variant", "model", "embedded_fonts", "embedded_files", "net_tie_pad_groups",
@@ -445,6 +454,8 @@ class Footprint:
             clearance=clearance,
             zone_connect=zone_connect,
             unknown_elements=unknown_elements,
+            height=height,
+            custom_properties=custom_properties,
             _transform_scale=(transform.scale_x, transform.scale_y) if transform is not None else None,
             _has_embedded_files=has_embedded_files,
             _embedded_files_unknown=embedded_files_unknown,
@@ -468,6 +479,9 @@ class Footprint:
             _append_object_sexps(result, getattr(self, attr_name))
 
         _append_footprint_embedded_files(result, self)
+        from .kicad_sexp_preserve import append_custom_properties
+
+        append_custom_properties(result, self.custom_properties)
         _append_object_sexps(result, self.unknown_elements)
         for atom in self._unknown_atoms:
             result.append(atom)
@@ -504,6 +518,10 @@ class Footprint:
     @property
     def is_excluded_from_pos_files(self) -> bool:
         return 'exclude_from_pos_files' in self.attr
+
+    @property
+    def is_excluded_from_sim(self) -> bool:
+        return 'exclude_from_sim' in self.attr
 
     @property
     def path(self) -> str:
@@ -714,6 +732,7 @@ class Footprint:
         dnp: Optional[bool] = None,
         exclude_from_bom: Optional[bool] = None,
         exclude_from_pos_files: Optional[bool] = None,
+        exclude_from_sim: Optional[bool] = None,
         fields: 'Optional[dict[str, str]]' = None,
         replace_fields: bool = False,
     ) -> FootprintVariant:
@@ -721,8 +740,9 @@ class Footprint:
 
         Each ``Optional[bool]`` parameter mirrors the variant block's
         elidable scalar tokens (``dnp``, ``exclude_from_bom``,
-        ``exclude_from_pos_files``); leave at ``None`` to preserve the
-        existing override (or omit the token entirely on a new one).
+        ``exclude_from_pos_files``, ``exclude_from_sim``); leave at ``None``
+        to preserve the existing override (or omit the token entirely on a
+        new one).
 
         ``fields`` merges into the variant's field list by default
         (existing ``FootprintVariantField`` entries with matching names
@@ -743,6 +763,8 @@ class Footprint:
             existing.exclude_from_bom = exclude_from_bom
         if exclude_from_pos_files is not None:
             existing.exclude_from_pos_files = exclude_from_pos_files
+        if exclude_from_sim is not None:
+            existing.exclude_from_sim = exclude_from_sim
 
         if fields is not None or replace_fields:
             incoming = dict(fields) if fields else {}

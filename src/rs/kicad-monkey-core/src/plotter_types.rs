@@ -83,6 +83,8 @@ pub struct PlotterImage {
     pub image_data_b64: String,
     pub image_format: String,
     pub stroke_color: Option<String>,
+    pub rotate_deg: Option<f64>,
+    pub opacity: Option<f64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

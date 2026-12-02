@@ -158,6 +158,7 @@ pub struct SchematicDocumentationRecord<'a> {
     pub end_shape: Result<Option<crate::line_ending::LineEnding>, SourceBundleError>,
     pub group: Result<Option<SchematicDocumentationGroup>, SourceBundleError>,
     pub flags: Result<SchematicDocumentationFlags, SourceBundleError>,
+    pub custom_properties: Result<BTreeMap<String, String>, SourceBundleError>,
     /// Borrowed original form only. No decoded bytes or placement authority yet.
     pub image: Option<SchematicDocumentationImageSource<'a>>,
     /// Borrowed original form only. Cell/border/span reads are separate.
@@ -463,6 +464,7 @@ impl<'a> SchematicDocumentationReader<'_, 'a> {
             Ok(None)
         })?;
         let flags = facet(facts::flags(&fields, &mut self.budget))?;
+        let custom_properties = facet(facts::custom_properties(&fields, &mut self.budget))?;
         Ok(Some(SchematicDocumentationRecord {
             selector,
             form: SchematicSourceForm {
@@ -480,6 +482,7 @@ impl<'a> SchematicDocumentationReader<'_, 'a> {
             end_shape,
             group,
             flags,
+            custom_properties,
             image: (kind == SchematicDocumentationKind::Image).then(|| {
                 SchematicDocumentationImageSource {
                     source: self.view.source,

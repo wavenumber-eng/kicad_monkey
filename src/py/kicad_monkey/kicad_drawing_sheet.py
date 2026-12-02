@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import re
 from typing import TYPE_CHECKING, List, Optional, cast
 
@@ -187,9 +188,10 @@ def _png_dimensions_and_density(data_b64: str) -> tuple[int, int, int | None, in
 
 
 def _bitmap_ppi_from_ppm(pixels_per_meter: int | None) -> int | None:
-    if pixels_per_meter is None or pixels_per_meter <= 0:
+    if pixels_per_meter is None or pixels_per_meter <= 100:
         return None
-    return int(round(float(pixels_per_meter) * 0.0254)) or None
+    ppi = int(math.floor(float(pixels_per_meter) * 0.0254 + 0.5))
+    return ppi if ppi > 1 else None
 
 
 def _bitmap_extent_nm(size_px: int, scale: float, pixels_per_meter: int | None) -> int:
@@ -686,10 +688,11 @@ def _bitmap_repeat_ops(
     incr_x = float(getattr(repeat, "incr_x", 0.0) or 0.0)
     incr_y = float(getattr(repeat, "incr_y", 0.0) or 0.0)
     image_data_b64 = bitmap.pngdata
-    width_px, height_px, ppm_x, ppm_y = _png_dimensions_and_density(image_data_b64)
+    width_px, height_px, ppm_x, _ppm_y = _png_dimensions_and_density(image_data_b64)
     scale = float(bitmap.scale)
+    # KiCad BITMAP_BASE uses horizontal PPI for both axes.
     width_nm = _bitmap_extent_nm(width_px, scale, ppm_x)
-    height_nm = _bitmap_extent_nm(height_px, scale, ppm_y)
+    height_nm = _bitmap_extent_nm(height_px, scale, ppm_x)
 
     ops: List[KiCadPlotterOp] = []
     for ii in range(count):

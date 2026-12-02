@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 
 
 @dataclass
@@ -21,6 +21,7 @@ class SchNoConnect:
     uuid: str = ""
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -37,6 +38,7 @@ class SchNoConnect:
         return cls(
             at_x=at_x, at_y=at_y, uuid=uuid,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -46,5 +48,6 @@ class SchNoConnect:
         result = ['no_connect', ['at', self.at_x, self.at_y]]
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result

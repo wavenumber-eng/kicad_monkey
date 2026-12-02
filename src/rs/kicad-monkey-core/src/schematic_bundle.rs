@@ -8,10 +8,10 @@ use crate::schematic_effective::{SchematicEffectiveSymbol, resolve_effective_sym
 use crate::schematic_project::{ProjectSchematicSettings, project_schematic_settings};
 use crate::schematic_source::{
     SchematicBusAlias, SchematicBusEntry, SchematicConnectivity, SchematicJunction, SchematicLabel,
-    SchematicLegacySymbolInstance, SchematicLibrarySymbol, SchematicNoConnect,
+    SchematicLegacySymbolInstance, SchematicLibrarySymbol, SchematicNetChain, SchematicNoConnect,
     SchematicPlacedSymbol, SchematicPolyline, SchematicSheetPin, SchematicSymbolProperty,
     parse_bus_aliases, parse_embedded_library_symbols, parse_legacy_symbol_instances,
-    parse_placed_symbols, parse_sheet_pin, parse_source_carriers,
+    parse_net_chains, parse_placed_symbols, parse_sheet_pin, parse_source_carriers,
 };
 use crate::schematic_terminals::{SchematicSymbolTerminal, resolve_symbol_terminals};
 use crate::sexpr::{Lexer, Token, TokenKind, decode_quoted};
@@ -19,7 +19,7 @@ use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::source_bundle::{SourceBundle, SourceBundleError, SourceBundleErrorKind};
 use kicad_monkey_contracts::generated::source_bundle_manifest::SourceKind;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod definition_cache;
 mod document;
 mod hierarchy;
@@ -60,6 +60,8 @@ pub struct SchematicSheet {
     pub properties: Vec<SchematicSymbolProperty>,
     pub pins: Vec<SchematicSheetPin>,
     pub page_instances: Vec<SchematicPageInstance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -87,6 +89,8 @@ pub struct SchematicDefinition {
     pub buses: Vec<SchematicPolyline>,
     pub bus_entries: Vec<SchematicBusEntry>,
     pub bus_aliases: Vec<SchematicBusAlias>,
+    #[serde(default)]
+    pub net_chains: Vec<SchematicNetChain>,
     pub junctions: Vec<SchematicJunction>,
     pub no_connects: Vec<SchematicNoConnect>,
     pub labels: Vec<SchematicLabel>,
@@ -471,6 +475,7 @@ fn empty_definition(source_path: &str) -> SchematicDefinition {
         buses: Vec::new(),
         bus_entries: Vec::new(),
         bus_aliases: Vec::new(),
+        net_chains: Vec::new(),
         junctions: Vec::new(),
         no_connects: Vec::new(),
         labels: Vec::new(),
@@ -533,6 +538,7 @@ fn parse_schematic_definition_common(
         &definition.library_symbol_by_key,
     );
     definition.bus_aliases = parse_bus_aliases(text, source_path, &spans)?;
+    definition.net_chains = parse_net_chains(text, source_path, &spans)?;
     definition.legacy_symbol_instances = parse_legacy_symbol_instances(text, source_path, &spans)?;
     for (index, instance) in definition.legacy_symbol_instances.iter().enumerate() {
         let path = instance.path.trim_end_matches('/');
@@ -658,6 +664,14 @@ fn parse_sheet_child(
         Some("instances") => {
             sheet.page_instances = page_instances(text, span, source_path, page_budget)?;
         }
+        Some("custom_property") => {
+            let values = direct_scalar_strings(text, span, 2, source_path)?;
+            if values.len() >= 2 {
+                sheet
+                    .custom_properties
+                    .insert(values[0].clone(), values[1].clone());
+            }
+        }
         Some(head) => parse_sheet_flag(sheet, state, head, text, span, source_path)?,
         None => {}
     }
@@ -683,6 +697,11 @@ fn parse_sheet_property(
     sheet.properties.push(SchematicSymbolProperty {
         key: values[0].clone(),
         value: values[1].clone(),
+        custom_properties: crate::schematic_source::parse_custom_properties_in_form(
+            text,
+            span,
+            source_path,
+        )?,
     });
     match values[0].as_str() {
         "Sheetname" | "Sheet name" if !state.sheet_name_seen => {
@@ -830,11 +849,13 @@ fn schematic_selector() -> Selector {
         &["kicad_sch", "sheet", "exclude_from_sim"],
         &["kicad_sch", "sheet", "pin"],
         &["kicad_sch", "sheet", "instances"],
+        &["kicad_sch", "sheet", "custom_property"],
         &["kicad_sch", "sheet_instances"],
         &["kicad_sch", "wire"],
         &["kicad_sch", "bus"],
         &["kicad_sch", "bus_entry"],
         &["kicad_sch", "bus_alias"],
+        &["kicad_sch", "net_chain"],
         &["kicad_sch", "junction"],
         &["kicad_sch", "no_connect"],
         &["kicad_sch", "label"],

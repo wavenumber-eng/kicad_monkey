@@ -81,6 +81,7 @@ pub struct PcbPad {
     pub custom_options: Option<PcbPadCustomOptions>,
     pub custom_primitives: Vec<PcbPadCustomPrimitive>,
     pub padstack: Option<PcbPadstack>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -205,6 +206,7 @@ pub(super) fn pad_from_span(
         custom_options: custom.options,
         custom_primitives: custom.primitives,
         padstack: custom.stack,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: indexed.span.range.clone(),
     })
 }

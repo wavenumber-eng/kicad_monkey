@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .kicad_pcb_polygon_ops import PolygonSet
 
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid, append_custom_properties, take_custom_properties
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     find_element,
@@ -54,6 +54,7 @@ class GrTextBox:
     knockout: Optional[bool] = None
     render_cache: Optional[RenderCache] = None
     uuid: Optional[str] = None
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -126,6 +127,7 @@ class GrTextBox:
             knockout=knockout,
             render_cache=render_cache,
             uuid=preserve_uuid(reader.take_value('uuid')),
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -158,6 +160,7 @@ class GrTextBox:
             result.append(['knockout', 'yes' if self.knockout else 'no'])
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

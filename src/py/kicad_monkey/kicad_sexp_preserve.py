@@ -10,7 +10,7 @@ This module is strictly internal (not part of ``PUBLIC_API_EXPORTS``).
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .kicad_sexpr import QuotedString
 
@@ -301,3 +301,45 @@ def append_unclaimed(result: list, unclaimed: Sequence[Any]) -> None:
         return
     for elem in unclaimed:
         result.append(_clone_item(elem))
+
+
+def _unquote_custom_prop(val: Any) -> str:
+    if isinstance(val, QuotedString):
+        return str(val)
+    if isinstance(val, str):
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            return val[1:-1]
+        return val
+    return str(val)
+
+
+def parse_custom_properties(elems: Sequence[Any]) -> dict[str, str]:
+    """Parse repeated ``(custom_property "Key" "Value")`` S-expression lists."""
+    props: dict[str, str] = {}
+    for elem in elems:
+        if isinstance(elem, list) and len(elem) >= 3:
+            key = _unquote_custom_prop(elem[1])
+            value = _unquote_custom_prop(elem[2])
+            props[key] = value
+    return props
+
+
+def take_custom_properties(reader: SexpReader) -> dict[str, str]:
+    """Claim all ``(custom_property "Key" "Value")`` children from *reader*."""
+    return parse_custom_properties(reader.take_all("custom_property"))
+
+
+def append_custom_properties(
+    result: list, custom_properties: Mapping[str, str]
+) -> None:
+    """Append ``(custom_property "Key" "Value")`` forms in lexicographic key order."""
+    if not custom_properties:
+        return
+    for key in sorted(custom_properties):
+        result.append(
+            [
+                "custom_property",
+                QuotedString(str(key)),
+                QuotedString(str(custom_properties[key])),
+            ]
+        )

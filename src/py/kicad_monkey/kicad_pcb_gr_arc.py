@@ -17,7 +17,7 @@ from .kicad_base import (
 )
 from .kicad_line_ending import LineEnding, append_line_endings
 from .kicad_primitives import Stroke
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid, append_custom_properties, take_custom_properties
 from .kicad_pcb_polygon_ops import PolygonSet, arc_to_polygon, DEFAULT_ERROR_MM
 
 if TYPE_CHECKING:
@@ -44,6 +44,7 @@ class GrArc(ToPolyMixin):
     locked: bool = field(default=False, kw_only=True)
     start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -88,6 +89,7 @@ class GrArc(ToPolyMixin):
             locked=locked,
             start_shape=start_shape,
             end_shape=end_shape,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -103,6 +105,7 @@ class GrArc(ToPolyMixin):
         if self.locked:
             result.append(['locked', 'yes'])
         result.append(['layer', QuotedString(self.layer)])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])

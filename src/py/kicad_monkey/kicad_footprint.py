@@ -145,6 +145,8 @@ def _append_footprint_file_identity(result: list, footprint: "KiCadFootprint") -
         result.append(['descr', QuotedString(footprint.descr)])
     if footprint.tags:
         result.append(['tags', QuotedString(footprint.tags)])
+    if footprint.height is not None:
+        result.append(['height', footprint.height])
 
 
 def _append_footprint_file_properties(result: list, footprint: "KiCadFootprint") -> None:
@@ -267,6 +269,7 @@ class KiCadFootprint:
         self.uuid = None
         self.descr = None
         self.tags = None
+        self.height: Optional[float] = None
 
         # Attributes
         self.attr: list = []
@@ -314,6 +317,7 @@ class KiCadFootprint:
         self.zone_connect = None
 
         self.unknown_elements: list = []
+        self.custom_properties: dict[str, str] = {}
         self._unknown_atoms: list = []
         self._has_embedded_files: bool = False
         self._embedded_files_unknown: list = []
@@ -413,6 +417,7 @@ class KiCadFootprint:
         fp.uuid = unquote_string(get_value(sexp, 'uuid'))
         fp.descr = unquote_string(get_value(sexp, 'descr'))
         fp.tags = unquote_string(get_value(sexp, 'tags'))
+        fp.height = _get_float_value(sexp, 'height')
 
         # Attributes (accumulate across all attr stanzas)
         fp.attr = [
@@ -492,10 +497,14 @@ class KiCadFootprint:
         zone_connect_val = get_value(sexp, 'zone_connect')
         fp.zone_connect = int(zone_connect_val) if zone_connect_val is not None else None
 
+        from .kicad_sexp_preserve import parse_custom_properties
+
+        fp.custom_properties = parse_custom_properties(find_all_elements(sexp, "custom_property"))
+
         # Preserve any unrecognized top-level children / bare atoms (KiCad 10/11 forward-compat)
         known_fp_tags = {
             "version", "generator", "generator_version", "locked", "placed",
-            "layer", "uuid", "descr", "tags", "attr", "property",
+            "layer", "uuid", "descr", "tags", "height", "attr", "property", "custom_property",
             "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
             "fp_ellipse", "fp_ellipse_arc",
             "fp_text", "fp_text_box", "pad", "zone", "net_tie_pad_groups",
@@ -557,6 +566,9 @@ class KiCadFootprint:
         _append_footprint_file_rule_overrides(result, self)
         _append_footprint_file_body(result, self)
         _append_footprint_file_embedded_data(result, self)
+        from .kicad_sexp_preserve import append_custom_properties
+
+        append_custom_properties(result, getattr(self, 'custom_properties', {}))
         _append_serialized_objects(result, getattr(self, 'unknown_elements', ()))
         for atom in getattr(self, '_unknown_atoms', ()):
             result.append(atom)
@@ -596,6 +608,22 @@ class KiCadFootprint:
     def value(self) -> Optional[str]:
         """Get the Value property value."""
         return self.get_property("Value")
+
+    @property
+    def is_dnp(self) -> bool:
+        return "dnp" in self.attr
+
+    @property
+    def is_excluded_from_bom(self) -> bool:
+        return "exclude_from_bom" in self.attr
+
+    @property
+    def is_excluded_from_pos_files(self) -> bool:
+        return "exclude_from_pos_files" in self.attr
+
+    @property
+    def is_excluded_from_sim(self) -> bool:
+        return "exclude_from_sim" in self.attr
 
     @public_api
     def to_ir(

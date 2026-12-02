@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import unquote_string
 from .kicad_primitives import Effects
 from .kicad_sch_enums import LabelShape
@@ -29,6 +29,7 @@ class SchLabel:
     properties: list = field(default_factory=list)
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -59,6 +60,7 @@ class SchLabel:
             effects=effects, fields_autoplaced=fields_autoplaced,
             uuid=uuid, properties=properties,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -81,6 +83,7 @@ class SchLabel:
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -99,6 +102,7 @@ class SchGlobalLabel:
     properties: list = field(default_factory=list)
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -135,6 +139,7 @@ class SchGlobalLabel:
             effects=effects, fields_autoplaced=fields_autoplaced,
             uuid=uuid, properties=properties,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -158,6 +163,7 @@ class SchGlobalLabel:
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -176,6 +182,7 @@ class SchHierarchicalLabel:
     properties: list = field(default_factory=list)
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -211,6 +218,7 @@ class SchHierarchicalLabel:
             effects=effects, fields_autoplaced=fields_autoplaced,
             uuid=uuid, properties=properties,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -234,6 +242,7 @@ class SchHierarchicalLabel:
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -254,6 +263,7 @@ class SchNetclassFlag:
     properties: list = field(default_factory=list)
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -291,6 +301,7 @@ class SchNetclassFlag:
             effects=effects, fields_autoplaced=fields_autoplaced,
             uuid=uuid, locked=locked, properties=properties,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -323,5 +334,6 @@ class SchNetclassFlag:
         for prop in self.properties:
             result.append(prop.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result

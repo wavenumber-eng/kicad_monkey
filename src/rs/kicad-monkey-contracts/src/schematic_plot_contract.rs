@@ -1332,6 +1332,8 @@ fn validate_worksheet_image(value: &PlotImageOperation, path: &str) -> Result<()
         || value.width_nm.get() < 0
         || value.height_nm.get() < 0
         || value.stroke_color.as_deref() != Some(DRAWING_SHEET_COLOR)
+        || value.rotate_deg.is_some()
+        || value.opacity.is_some()
         || !valid_png_base64(&value.image_data_b64)
     {
         return Err(error(
@@ -2286,7 +2288,6 @@ struct ImageMetadata {
     width: u32,
     height: u32,
     ppi_x: Option<u32>,
-    ppi_y: Option<u32>,
 }
 
 fn validate_schematic_image(
@@ -2321,7 +2322,7 @@ fn validate_schematic_image(
             )
         })?;
     let height_nm =
-        image_extent(metadata.height, operation.scale, metadata.ppi_y).ok_or_else(|| {
+        image_extent(metadata.height, operation.scale, metadata.ppi_x).ok_or_else(|| {
             error(
                 "invalid_schematic_image_extent",
                 format!("{path}.operations[0].height_nm"),
@@ -2330,6 +2331,10 @@ fn validate_schematic_image(
         })?;
     if !operation.scale.is_finite()
         || operation.scale <= 0.0
+        || operation.rotate_deg.is_some_and(|deg| !deg.is_finite())
+        || operation
+            .opacity
+            .is_some_and(|alpha| !alpha.is_finite() || !(0.0..=1.0).contains(&alpha))
         || operation.stroke_color.as_deref() != Some("#0000C2FF")
         || operation.image_format != expected_format.to_string()
         || record.image_format != expected_format
@@ -2421,7 +2426,6 @@ fn png_metadata(data: &[u8]) -> Option<ImageMetadata> {
         return None;
     }
     let mut ppi_x = None;
-    let mut ppi_y = None;
     let mut position = 8usize;
     while position.checked_add(12)? <= data.len() {
         let length = usize::try_from(read_u32_be(data.get(position..position + 4)?)?).ok()?;
@@ -2436,7 +2440,6 @@ fn png_metadata(data: &[u8]) -> Option<ImageMetadata> {
             let payload = data.get(payload_start..payload_end)?;
             if payload[8] == 1 {
                 ppi_x = ppi_from_ppm(read_u32_be(&payload[..4])?);
-                ppi_y = ppi_from_ppm(read_u32_be(&payload[4..8])?);
             }
         }
         position = end;
@@ -2449,7 +2452,6 @@ fn png_metadata(data: &[u8]) -> Option<ImageMetadata> {
         width,
         height,
         ppi_x,
-        ppi_y,
     })
 }
 
@@ -2462,7 +2464,6 @@ fn png_metadata(data: &[u8]) -> Option<ImageMetadata> {
 fn jpeg_metadata(data: &[u8]) -> Option<ImageMetadata> {
     let mut position = 2usize;
     let mut ppi_x = None;
-    let mut ppi_y = None;
     while position.checked_add(9)? <= data.len() {
         if data[position] != 0xff {
             position += 1;
@@ -2485,12 +2486,10 @@ fn jpeg_metadata(data: &[u8]) -> Option<ImageMetadata> {
             if density_x > 0 && density_y > 0 {
                 match units {
                     1 => {
-                        ppi_x = Some(density_x);
-                        ppi_y = Some(density_y);
+                        ppi_x = (density_x > 1).then_some(density_x);
                     }
                     2 => {
-                        ppi_x = density_to_ppi(density_x);
-                        ppi_y = density_to_ppi(density_y);
+                        ppi_x = (density_x > 1).then(|| density_to_ppi(density_x)).flatten();
                     }
                     _ => {}
                 }
@@ -2521,7 +2520,6 @@ fn jpeg_metadata(data: &[u8]) -> Option<ImageMetadata> {
                 width,
                 height,
                 ppi_x,
-                ppi_y,
             });
         }
         position += length;
@@ -2531,19 +2529,17 @@ fn jpeg_metadata(data: &[u8]) -> Option<ImageMetadata> {
 
 fn bmp_metadata(data: &[u8]) -> Option<ImageMetadata> {
     let dib = read_u32_le(data.get(14..18)?)?;
-    let (width, height, ppi_x, ppi_y) = if dib == 12 {
+    let (width, height, ppi_x) = if dib == 12 {
         (
             u32::from(read_u16_le(data.get(18..20)?)?),
             u32::from(read_u16_le(data.get(20..22)?)?),
-            None,
             None,
         )
     } else if dib >= 40 && data.len() >= 54 {
         let width = read_i32_le(data.get(18..22)?)?.unsigned_abs();
         let height = read_i32_le(data.get(22..26)?)?.unsigned_abs();
         let ppi_x = bmp_ppi(read_i32_le(data.get(38..42)?)?);
-        let ppi_y = bmp_ppi(read_i32_le(data.get(42..46)?)?);
-        (width, height, ppi_x, ppi_y)
+        (width, height, ppi_x)
     } else {
         return None;
     };
@@ -2552,30 +2548,36 @@ fn bmp_metadata(data: &[u8]) -> Option<ImageMetadata> {
         width,
         height,
         ppi_x,
-        ppi_y,
     })
 }
 
-fn ppi_from_ppm(value: u32) -> Option<u32> {
-    (value > 0)
-        .then(|| (f64::from(value) * 0.0254).round_ties_even() as u32)
+fn kiround_u32(value: f64) -> Option<u32> {
+    (value.is_finite() && value >= 0.0)
+        .then(|| (value + 0.5).floor() as u32)
         .filter(|value| *value > 0)
+}
+
+fn ppi_from_ppm(value: u32) -> Option<u32> {
+    (value > 100)
+        .then(|| kiround_u32(f64::from(value) * 0.0254))
+        .flatten()
 }
 
 fn density_to_ppi(value: u32) -> Option<u32> {
-    (value > 0)
-        .then(|| (f64::from(value) * 2.54).round_ties_even() as u32)
-        .filter(|value| *value > 0)
+    (value > 1)
+        .then(|| kiround_u32(f64::from(value) * 2.54))
+        .flatten()
 }
 
 fn bmp_ppi(value: i32) -> Option<u32> {
-    (value > 0)
-        .then(|| ((value / 100) as f64 * 2.54).round_ties_even() as u32)
-        .filter(|value| *value > 0)
+    let px_per_cm = (value > 0).then_some(value / 100)?;
+    (px_per_cm > 1)
+        .then(|| kiround_u32(f64::from(px_per_cm) * 2.54))
+        .flatten()
 }
 
 fn image_extent(size: u32, scale: f64, ppi: Option<u32>) -> Option<i64> {
-    let density = f64::from(ppi.unwrap_or(300));
+    let density = f64::from(ppi.filter(|&value| value > 1).unwrap_or(300));
     let value = f64::from(size) * scale * 25.4 / density * 1_000_000.0;
     (value.is_finite()
         && value >= crate::JAVASCRIPT_SAFE_INTEGER_MIN as f64

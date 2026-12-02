@@ -64,6 +64,7 @@ pub struct KiCadVariantFootprint {
     pub footprint_uuid: Option<String>,
     pub source_key: String,
     pub dnp: bool,
+    pub exclude_from_sim: bool,
     pub in_bom: bool,
     pub in_pos_files: bool,
     pub authored: Option<KiCadAuthoredVariant>,
@@ -295,6 +296,9 @@ impl SchematicBundleIndex {
                 footprint_uuid: footprint.uuid,
                 source_key: key,
                 dnp: flags.and_then(|flags| flags.dnp).unwrap_or(has("dnp")),
+                exclude_from_sim: flags
+                    .and_then(|flags| flags.exclude_from_sim)
+                    .unwrap_or(has("exclude_from_sim")),
                 in_bom: !flags
                     .and_then(|flags| flags.exclude_from_bom)
                     .unwrap_or(has("exclude_from_bom")),

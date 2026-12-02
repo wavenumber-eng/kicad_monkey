@@ -153,12 +153,19 @@ from .kicad_pcb_other import (
     BarcodeMargins,
     BoardVariant,
     ComponentClassRef,
+    DrillChart,
+    DrillChartFilter,
+    DrillMap,
+    DrillSymbolAssignment,
+    DrillSymbolProfile,
     GeneratedObject,
+    GeneratedTableColumn,
     DrillLayerSpan,
     DrillProps,
     FootprintPlacement,
     Layer,
     Net,
+    NetChain,
     NetRef,
     NetTable,
     OutlineCarrier,
@@ -168,6 +175,7 @@ from .kicad_pcb_other import (
     StackupLayerSubLayer,
     StackupLayer,
     Stackup,
+    StackupTable,
     DimensionFormat,
     DimensionStyle,
     Dimension,
@@ -193,6 +201,7 @@ from .kicad_project import (
 _PCB_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "layers",
     "nets",
+    "net_chains",
     "properties",
     "variants",
     "gr_texts",
@@ -208,6 +217,9 @@ _PCB_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "images",
     "barcodes",
     "tables",
+    "stackup_tables",
+    "drill_charts",
+    "drill_maps",
     "footprints",
     "zones",
     "dimensions",
@@ -223,6 +235,7 @@ _PCB_OBJECT_LIST_NAMES: tuple[str, ...] = (
 _PCB_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "Layer": "layers",
     "Net": "nets",
+    "NetChain": "net_chains",
     "BoardProperty": "properties",
     "BoardVariant": "variants",
     "GrText": "gr_texts",
@@ -238,6 +251,9 @@ _PCB_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "Image": "images",
     "Barcode": "barcodes",
     "Table": "tables",
+    "StackupTable": "stackup_tables",
+    "DrillChart": "drill_charts",
+    "DrillMap": "drill_maps",
     "Footprint": "footprints",
     "Zone": "zones",
     "Dimension": "dimensions",
@@ -252,10 +268,11 @@ _PCB_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
 
 _PCB_KNOWN_ELEMENTS = {
     'kicad_pcb', 'version', 'generator', 'generator_version',
-    'general', 'paper', 'title_block', 'layers', 'setup', 'net',
+    'general', 'paper', 'title_block', 'layers', 'setup', 'net', 'net_chains',
     'property', 'variants',  # Board-level custom metadata / variant registry
     'gr_text', 'gr_line', 'gr_rect', 'gr_arc', 'gr_circle', 'gr_poly',
     'gr_curve', 'gr_ellipse', 'gr_ellipse_arc', 'gr_text_box', 'barcode', 'image', 'table',
+    'stackup_table', 'drill_chart', 'drill_map',
     'footprint', 'module', 'zone', 'dimension', 'segment', 'via', 'arc',
     'group', 'generated', 'embedded_fonts', 'embedded_files',
 }
@@ -276,6 +293,9 @@ _PCB_COLLECTION_PARSERS: tuple[tuple[str, str, Any], ...] = (
     ('barcode', 'barcodes', Barcode),
     ('image', 'images', Image),
     ('table', 'tables', Table),
+    ('stackup_table', 'stackup_tables', StackupTable),
+    ('drill_chart', 'drill_charts', DrillChart),
+    ('drill_map', 'drill_maps', DrillMap),
     ('footprint', 'footprints', Footprint),
     ('module', 'footprints', Footprint),
     ('dimension', 'dimensions', Dimension),
@@ -423,6 +443,10 @@ def _parse_pcb_setup_settings(pcb: "KiCadPcb") -> None:
     if stackup_elem:
         pcb.stackup = Stackup.from_sexp(stackup_elem)
 
+    drill_profile_elem = find_element(setup_sexp, 'drill_symbol_profile')
+    if drill_profile_elem:
+        pcb.drill_symbol_profile = DrillSymbolProfile.from_sexp(drill_profile_elem)
+
     for element_name, attr_name in (
         ('pad_to_mask_clearance', 'pad_to_mask_clearance'),
         ('pad_to_paste_clearance', 'pad_to_paste_clearance'),
@@ -448,9 +472,22 @@ def _parse_pcb_variants(pcb: "KiCadPcb", sexp: list) -> None:
         _append_parsed_elements(pcb.variants, variants_elem, 'variant', BoardVariant)
 
 
+def _parse_pcb_net_chains(pcb: "KiCadPcb", sexp: list) -> None:
+    net_chains_elem = find_element(sexp, 'net_chains')
+    pcb._has_net_chains = net_chains_elem is not None
+    pcb._net_chains_unknown = []
+    if net_chains_elem:
+        for child in net_chains_elem[1:]:
+            if isinstance(child, list) and child and child[0] == 'net_chain':
+                pcb.net_chains.append(NetChain.from_sexp(child))
+            else:
+                pcb._net_chains_unknown.append(child)
+
+
 def _parse_pcb_collections(pcb: "KiCadPcb", sexp: list) -> None:
     _parse_pcb_layers(pcb, sexp)
     _parse_pcb_variants(pcb, sexp)
+    _parse_pcb_net_chains(pcb, sexp)
     for element_name, attr_name, factory in _PCB_COLLECTION_PARSERS:
         _append_parsed_elements(getattr(pcb, attr_name), sexp, element_name, factory)
     from .kicad_footprint_primary_fields import _capture_primary_source_snapshot
@@ -486,6 +523,8 @@ def _resolve_pcb_object_net(
 
 def _resolve_pcb_net_bound_items(pcb: "KiCadPcb", sexp: list) -> None:
     net_name_by_id, net_id_by_name = _pcb_net_lookup_tables(pcb)
+    for chain in pcb.net_chains:
+        chain.resolve_member_ordinals(net_name_by_id)
     for footprint in pcb.footprints:
         for pad in getattr(footprint, 'pads', []) or []:
             _resolve_pcb_object_net(pad, net_name_by_id, net_id_by_name)
@@ -578,6 +617,16 @@ def _append_pcb_variants(result: list, variants: list[BoardVariant]) -> None:
     variants_elem = ['variants']
     _append_serialized_items(variants_elem, variants)
     result.append(variants_elem)
+
+
+def _append_pcb_net_chains(result: list, pcb: "KiCadPcb") -> None:
+    from .kicad_sexp_preserve import append_unclaimed
+
+    if pcb.net_chains or getattr(pcb, '_has_net_chains', False) or getattr(pcb, '_net_chains_unknown', None):
+        chains_elem: list = ['net_chains']
+        _append_serialized_items(chains_elem, pcb.net_chains)
+        append_unclaimed(chains_elem, getattr(pcb, '_net_chains_unknown', ()))
+        result.append(chains_elem)
 
 
 def _append_pcb_attr_collections(
@@ -727,12 +776,16 @@ class KiCadPcb:
         # Setup
         self.setup_sexp: list | None = None
         self.stackup: Stackup | None = None
+        self.drill_symbol_profile: DrillSymbolProfile | None = None
         self.pad_to_mask_clearance: float = 0.0
         self.pad_to_paste_clearance: float = 0.0
         self.pad_to_paste_clearance_ratio: float = 0.0
 
         # Nets
         self.nets: List[Net] = []
+        self.net_chains: List[NetChain] = []
+        self._has_net_chains: bool = False
+        self._net_chains_unknown: list = []
 
         # Board-level properties
         self.properties: list = []
@@ -755,6 +808,9 @@ class KiCadPcb:
         self.images: list = []
         self.barcodes: list = []
         self.tables: list = []
+        self.stackup_tables: List[StackupTable] = []
+        self.drill_charts: List[DrillChart] = []
+        self.drill_maps: List[DrillMap] = []
 
         # Footprints
         self.footprints: list = []
@@ -877,10 +933,22 @@ class KiCadPcb:
 
         # Setup
         if self.setup_sexp:
-            result.append(self.setup_sexp)
+            if self.drill_symbol_profile is not None:
+                setup_out = [
+                    item
+                    for item in self.setup_sexp
+                    if not (isinstance(item, list) and item and item[0] == 'drill_symbol_profile')
+                ]
+                setup_out.append(self.drill_symbol_profile.to_sexp())
+                result.append(setup_out)
+            else:
+                result.append(self.setup_sexp)
+        elif self.drill_symbol_profile is not None:
+            result.append(['setup', self.drill_symbol_profile.to_sexp()])
 
         # Nets
         _append_serialized_items(result, self.nets)
+        _append_pcb_net_chains(result, self)
 
         # Board-level properties
         _append_serialized_items(result, self.properties)
@@ -899,8 +967,11 @@ class KiCadPcb:
         # Images
         _append_serialized_items(result, self.images)
 
-        # Tables
+        # Tables and v11 generated tables / drill maps
         _append_serialized_items(result, self.tables)
+        _append_serialized_items(result, self.stackup_tables)
+        _append_serialized_items(result, self.drill_charts)
+        _append_serialized_items(result, self.drill_maps)
 
         # Zones
         _append_serialized_items(result, self.zones)

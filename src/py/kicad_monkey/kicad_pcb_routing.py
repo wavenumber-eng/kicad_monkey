@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from .kicad_pad import TeardropParameters
 
 from .kicad_sexpr import QuotedString, SexpList
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import (
     ToPolyMixin,
     find_element,
@@ -54,6 +54,7 @@ class Segment(ToPolyMixin):
     locked: bool = False
     _has_empty_net: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -83,6 +84,7 @@ class Segment(ToPolyMixin):
             locked=locked,
             _has_empty_net=has_empty_net,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -100,6 +102,7 @@ class Segment(ToPolyMixin):
             result.append(['net', QuotedString('')])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])
@@ -264,6 +267,7 @@ class Via(ToPolyMixin):
     _filling_explicit_none: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_empty_net: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -371,6 +375,7 @@ class Via(ToPolyMixin):
             _filling_explicit_none=filling_explicit_none,
             _has_empty_net=has_empty_net,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -422,6 +427,7 @@ class Via(ToPolyMixin):
             result.append(net_elem)
         elif self._has_empty_net:
             result.append(['net', QuotedString('')])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])
@@ -490,6 +496,7 @@ class Arc(ToPolyMixin):
     locked: bool = field(default=False, kw_only=True)
     _has_empty_net: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -522,6 +529,7 @@ class Arc(ToPolyMixin):
             locked=locked,
             _has_empty_net=has_empty_net,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -540,6 +548,7 @@ class Arc(ToPolyMixin):
             result.append(['net', QuotedString('')])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])

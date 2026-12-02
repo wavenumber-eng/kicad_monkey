@@ -1036,11 +1036,30 @@ def _pin_to_ops_kicad_plot(
         and _pin_effects_text_size_positive(pin.name_effects)
     )
 
-    if (
-        pin.number
-        and not pin_numbers_hide
-        and _pin_effects_text_size_positive(pin.number_effects)
-    ):
+    from .kicad_pin_maps import (
+        _measure_stroke_text_width_nm,
+        format_stacked_pin_display,
+        is_stacked_pin_notation,
+        layout_stacked_pin_summary_nm,
+        stacked_pin_icon_bars_nm,
+        stacked_pin_icon_size_nm,
+        summarize_stacked_pin_for_display,
+    )
+
+    pin_number = pin.number or ""
+    number_display = getattr(pin, "number_display", None)
+    summary = (
+        summarize_stacked_pin_for_display(pin_number, number_display)
+        if not pin_numbers_hide
+        else None
+    )
+    has_num_text_size = _pin_effects_text_size_positive(pin.number_effects)
+    draws_num = bool(
+        not pin_numbers_hide and (summary is not None or (pin_number and has_num_text_size))
+    )
+    pin_length_nm = max(abs(root_x - pos_x), abs(root_y - pos_y))
+
+    if draws_num:
         kwargs = _pin_number_text_kwargs(pin.number_effects)
         kwargs["h_align"] = KiCadHorizAlign.CENTER
         kwargs["v_align"] = KiCadVertAlign.BOTTOM
@@ -1058,17 +1077,100 @@ def _pin_to_ops_kicad_plot(
             num_y = midpoint_y
             kwargs["v_align"] = KiCadVertAlign.TOP
 
-        from .kicad_pin_maps import format_stacked_pin_display
-
-        ops.append(
-            KiCadPlotterOp.text(
-                x=num_x,
-                y=num_y,
-                text=format_stacked_pin_display(pin.number),
-                orient_deg=text_orient,
-                **kwargs,
+        if summary is not None:
+            head, tail = summary
+            num_size_nm = int(kwargs.get("size_y_nm", 0)) if has_num_text_size else 0
+            name_size_nm = (
+                int(
+                    apply_default_text_style(
+                        _effects_to_text_kwargs(pin.name_effects),
+                        LAYER_PINNAM,
+                        clamp_pen_width=False,
+                    ).get("size_y_nm", 0)
+                )
+                if _pin_effects_text_size_positive(pin.name_effects)
+                else 0
             )
-        )
+            icon_size_nm = stacked_pin_icon_size_nm(num_size_nm, name_size_nm)
+            layout = layout_stacked_pin_summary_nm(
+                head, tail, num_size_nm, icon_size_nm, pin_length_nm
+            )
+            vertical = not horizontal
+            v_align = kwargs["v_align"]
+            if v_align == KiCadVertAlign.BOTTOM:
+                across = -(layout.extents_y // 2)
+            elif v_align == KiCadVertAlign.TOP:
+                across = layout.extents_y // 2
+            else:
+                across = 0
+            free_end_ahead = (horizontal and not pin_right) or (vertical and pin_down)
+            shift = layout.outward_shift if free_end_ahead else -layout.outward_shift
+
+            def _place(along: int, drop: int = 0) -> tuple[int, int]:
+                a = along + shift
+                if vertical:
+                    return num_x + across + drop, num_y - a
+                return num_x + a, num_y + across + drop
+
+            if num_size_nm > 0 and head:
+                hx, hy = _place(layout.head_start)
+                head_kw = dict(kwargs)
+                head_kw["h_align"] = KiCadHorizAlign.LEFT
+                head_kw["v_align"] = KiCadVertAlign.CENTER
+                ops.append(
+                    KiCadPlotterOp.text(
+                        x=hx,
+                        y=hy,
+                        text=head,
+                        orient_deg=text_orient,
+                        **head_kw,
+                    )
+                )
+            if num_size_nm > 0 and tail and layout.tail_size > 0:
+                tx, ty = _place(layout.tail_start, layout.tail_drop)
+                tail_kw = dict(kwargs)
+                tail_kw["h_align"] = KiCadHorizAlign.LEFT
+                tail_kw["v_align"] = KiCadVertAlign.CENTER
+                tail_kw["size_x_nm"] = layout.tail_size
+                tail_kw["size_y_nm"] = layout.tail_size
+                ops.append(
+                    KiCadPlotterOp.text(
+                        x=tx,
+                        y=ty,
+                        text=tail,
+                        orient_deg=text_orient,
+                        **tail_kw,
+                    )
+                )
+            icx, icy = _place(layout.icon_center)
+            num_color = str(kwargs.get("color") or LAYER_PINNUM)
+            for bx1, by1, bx2, by2 in stacked_pin_icon_bars_nm(
+                icx, icy, icon_size_nm, vertical=vertical
+            ):
+                ops.append(
+                    styled_plotter_op(
+                        KiCadPlotterOp.rect(
+                            x1=bx1,
+                            y1=by1,
+                            x2=bx2,
+                            y2=by2,
+                            fill=KiCadFillType.FILLED_SHAPE,
+                            width_nm=0,
+                        ),
+                        stroke_color=num_color,
+                        fill_color=num_color,
+                    )
+                )
+        else:
+            ops.append(
+                KiCadPlotterOp.text(
+                    x=num_x,
+                    y=num_y,
+                    text=format_stacked_pin_display(pin_number, number_display),
+                    orient_deg=text_orient,
+                    **kwargs,
+                )
+            )
 
     if draws_name:
         kwargs = apply_default_text_style(
@@ -1103,6 +1205,49 @@ def _pin_to_ops_kicad_plot(
             name_y = midpoint_y
             kwargs["h_align"] = KiCadHorizAlign.CENTER
             kwargs["v_align"] = KiCadVertAlign.BOTTOM
+
+        if getattr(pin, "stack_icon_on_name", False) and is_stacked_pin_notation(pin_number):
+            name_size_nm = int(kwargs.get("size_y_nm", 1_270_000))
+            icon_size_nm = min(name_size_nm, 1_500_000)
+            reach = (icon_size_nm * 3) // 4
+            name_w = _measure_stroke_text_width_nm(name, int(kwargs.get("size_x_nm", name_size_nm)))
+            name_h = name_size_nm
+            vertical = not horizontal
+            if pin_names_offset > 0:
+                offset_nm = mm_to_nm(pin_names_offset)
+                step = offset_nm + name_w + reach
+                if horizontal:
+                    icx = root_x + (step if pin_right else -step)
+                    icy = root_y
+                else:
+                    icx = root_x
+                    icy = root_y + (step if pin_down else -step)
+            elif horizontal:
+                side = 1 if not pin_right else -1
+                icx = midpoint_x + side * (name_w // 2 + reach)
+                icy = root_y - name_h // 2
+            else:
+                side = 1 if not pin_down else -1
+                icx = root_x - name_h // 2
+                icy = midpoint_y + side * (name_w // 2 + reach)
+            name_color = str(kwargs.get("color") or LAYER_PINNAM)
+            for bx1, by1, bx2, by2 in stacked_pin_icon_bars_nm(
+                icx, icy, icon_size_nm, vertical=vertical
+            ):
+                ops.append(
+                    styled_plotter_op(
+                        KiCadPlotterOp.rect(
+                            x1=bx1,
+                            y1=by1,
+                            x2=bx2,
+                            y2=by2,
+                            fill=KiCadFillType.FILLED_SHAPE,
+                            width_nm=0,
+                        ),
+                        stroke_color=name_color,
+                        fill_color=name_color,
+                    )
+                )
 
         ops.append(
             KiCadPlotterOp.text(

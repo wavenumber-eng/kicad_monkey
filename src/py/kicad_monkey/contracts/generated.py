@@ -224,6 +224,8 @@ class PlotImageOperation(Struct, forbid_unknown_fields=True, frozen=True, tag="P
     image_data_b64: str
     image_format: str
     stroke_color: str | UnsetType = field(default=UNSET)
+    rotate_deg: float | UnsetType = field(default=UNSET)
+    opacity: float | UnsetType = field(default=UNSET)
 
 
 class FlashPadCircleOperation(Struct, forbid_unknown_fields=True, frozen=True, tag="FlashPadCircle", tag_field="kind"):
@@ -2361,7 +2363,7 @@ def _validate_schematic_worksheet_operation(operation: PlotterOperation, path: s
         forbidden = (operation.context is not UNSET, operation.mirror is not UNSET, operation.text_as_polygons is not UNSET, operation.polyline_per_segment is not UNSET, operation.knockout is not UNSET, operation.render_cache_polygons is not UNSET, operation.render_cache is not UNSET, operation.render_cache_source is not UNSET, operation.render_cache_exact is not UNSET)
         if any(forbidden) or not math.isfinite(operation.orient_deg):
             raise msgspec.ValidationError(f"invalid_worksheet_text at {path}")
-    if isinstance(operation, PlotImageOperation) and (operation.image_format != 'png' or not math.isfinite(operation.scale) or operation.scale <= 0 or operation.width_nm < 0 or operation.height_nm < 0 or operation.stroke_color != '#840000FF' or not _valid_schematic_png_base64(operation.image_data_b64)):
+    if isinstance(operation, PlotImageOperation) and (operation.image_format != 'png' or not math.isfinite(operation.scale) or operation.scale <= 0 or operation.width_nm < 0 or operation.height_nm < 0 or operation.stroke_color != '#840000FF' or operation.rotate_deg is not UNSET or operation.opacity is not UNSET or not _valid_schematic_png_base64(operation.image_data_b64)):
         raise msgspec.ValidationError(f"invalid_worksheet_image at {path}")
 
 
@@ -2718,7 +2720,7 @@ def _schematic_jpeg_metadata(data: bytes) -> tuple[str, int, int, int | None, in
     return None
 
 
-def _schematic_jpeg_density(marker: int, payload: bytes) -> tuple[int, int] | None:
+def _schematic_jpeg_density(marker: int, payload: bytes) -> tuple[int | None, int | None] | None:
     if marker != 0xE0 or not payload.startswith(b'JFIF\x00') or len(payload) < 12:
         return None
     units = payload[7]
@@ -2726,9 +2728,9 @@ def _schematic_jpeg_density(marker: int, payload: bytes) -> tuple[int, int] | No
     if density_x <= 0 or density_y <= 0:
         return None
     if units == 1:
-        return density_x, density_y
+        return (density_x if density_x > 1 else None), (density_y if density_y > 1 else None)
     if units == 2:
-        return round(density_x * 2.54), round(density_y * 2.54)
+        return (_schematic_kiround(density_x * 2.54) if density_x > 1 else None), (_schematic_kiround(density_y * 2.54) if density_y > 1 else None)
     return None
 
 
@@ -2746,20 +2748,27 @@ def _schematic_bmp_metadata(data: bytes) -> tuple[str, int, int, int | None, int
     return ('bmp', width, height, ppi_x, ppi_y) if width > 0 and height > 0 else None
 
 
+def _schematic_kiround(value: float) -> int:
+    return math.floor(value + 0.5)
+
+
 def _schematic_ppi_from_ppm(value: int | None) -> int | None:
-    if value is None or value <= 0:
+    if value is None or value <= 100:
         return None
-    return round(value * 0.0254) or None
+    return _schematic_kiround(value * 0.0254) or None
 
 
 def _schematic_bmp_ppi(value: int) -> int | None:
     if value <= 0:
         return None
-    return round((value // 100) * 2.54) or None
+    px_per_cm = value // 100
+    if px_per_cm <= 1:
+        return None
+    return _schematic_kiround(px_per_cm * 2.54) or None
 
 
 def _schematic_image_extent(size_px: int, scale: float, ppi: int | None) -> int:
-    return round(size_px * scale * 25.4 / (ppi if ppi and ppi > 0 else 300.0) * 1_000_000.0)
+    return round(size_px * scale * 25.4 / (ppi if ppi and ppi > 1 else 300.0) * 1_000_000.0)
 
 
 def _validate_schematic_image_record(record: SchematicImagePlotRecord, path: str) -> None:
@@ -2769,9 +2778,13 @@ def _validate_schematic_image_record(record: SchematicImagePlotRecord, path: str
     metadata = _schematic_image_metadata(operation.image_data_b64)
     if metadata is None or not math.isfinite(operation.scale) or operation.scale <= 0 or operation.stroke_color != '#0000C2FF':
         raise msgspec.ValidationError(f"invalid_schematic_image at {path}.operations[0]")
-    image_format, width_px, height_px, ppi_x, ppi_y = metadata
+    if operation.rotate_deg is not UNSET and not math.isfinite(operation.rotate_deg):
+        raise msgspec.ValidationError(f"invalid_schematic_image at {path}.operations[0].rotate_deg")
+    if operation.opacity is not UNSET and (not math.isfinite(operation.opacity) or operation.opacity < 0.0 or operation.opacity > 1.0):
+        raise msgspec.ValidationError(f"invalid_schematic_image at {path}.operations[0].opacity")
+    image_format, width_px, height_px, ppi_x, _ppi_y = metadata
     try:
-        width_nm, height_nm = _schematic_image_extent(width_px, operation.scale, ppi_x), _schematic_image_extent(height_px, operation.scale, ppi_y)
+        width_nm, height_nm = _schematic_image_extent(width_px, operation.scale, ppi_x), _schematic_image_extent(height_px, operation.scale, ppi_x)
     except (OverflowError, ValueError):
         raise msgspec.ValidationError(f"invalid_schematic_image_extent at {path}.operations[0]") from None
     if image_format != operation.image_format or (record.scale, record.image_format, record.width_nm, record.height_nm) != (operation.scale, operation.image_format, operation.width_nm, operation.height_nm) or (operation.width_nm, operation.height_nm) != (width_nm, height_nm) or width_nm <= 0 or height_nm <= 0:

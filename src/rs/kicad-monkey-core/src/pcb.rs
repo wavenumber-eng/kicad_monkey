@@ -43,7 +43,9 @@ pub use crate::embedded_resource::{
     EmbeddedFileOwner as PcbEmbeddedFileOwner,
 };
 pub use extended::{
-    PcbBarcode, PcbBoardMetadata, PcbBoardVariant, PcbImage, PcbTable, PcbTableCell,
+    PcbBarcode, PcbBoardMetadata, PcbBoardVariant, PcbDrillChartFilter, PcbDrillChartMeta,
+    PcbDrillMap, PcbGeneratedTableColumn, PcbGeneratedTableMeta, PcbImage, PcbNetChain, PcbTable,
+    PcbTableCell, PcbTableKind,
 };
 pub use fabrication::PcbAnnularRingStats;
 pub use footprint_parameters::is_standalone_footprint_custom_property;
@@ -73,7 +75,10 @@ pub(crate) use primary::{
     standalone_primary_fields, standalone_primary_property_name, standalone_primary_values,
 };
 pub use selection::{PcbFamily, PcbSelection};
-pub use setup::{PcbSetup, PcbStackup, PcbStackupLayer, PcbStackupSubLayer};
+pub use setup::{
+    PcbDrillSymbolAssignment, PcbDrillSymbolProfile, PcbSetup, PcbStackup, PcbStackupLayer,
+    PcbStackupSubLayer,
+};
 pub use text::{PcbBoardText, PcbBoardTextBox};
 pub use vias::{PcbFrontBackOptionalBool, PcbVia};
 pub use zones::{
@@ -298,6 +303,8 @@ pub struct PcbCounts {
     pub nets: usize,
     pub properties: usize,
     pub variants: usize,
+    pub net_chains: usize,
+    pub drill_maps: usize,
     pub footprints: usize,
     pub footprint_properties: usize,
     pub pads: usize,
@@ -385,6 +392,8 @@ pub struct PcbFootprint {
     pub uuid: Option<String>,
     pub description: String,
     pub tags: String,
+    /// Footprint body height in millimetres (`(height <mm>)`, KiCad v11 `20261017`).
+    pub height: Option<f64>,
     pub attributes: Vec<String>,
     pub component_classes: Vec<PcbComponentClassRef>,
     pub private_layers: Vec<String>,
@@ -406,6 +415,7 @@ pub struct PcbFootprint {
     pub pad_count: usize,
     pub model_count: usize,
     pub embedded_file_count: usize,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -558,6 +568,7 @@ pub struct PcbSegment {
     pub locked: bool,
     pub net: PcbNetRef,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -636,6 +647,7 @@ pub struct PcbGraphic {
     /// Board graphic/text lock state. False when the source omits it.
     pub locked: bool,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -703,6 +715,7 @@ pub struct PcbRoutingArc {
     pub locked: bool,
     pub net: PcbNetRef,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -771,6 +784,7 @@ pub struct PcbDimension {
     pub text: Option<PcbGraphic>,
     pub locked: bool,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -780,6 +794,7 @@ pub struct PcbGroup {
     pub uuid: Option<String>,
     pub locked: bool,
     pub members: Vec<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -792,6 +807,7 @@ pub struct PcbGeneratedItem {
     pub locked: bool,
     pub members: Vec<String>,
     pub property_heads: Vec<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -879,6 +895,8 @@ struct PcbIndex {
     generated_items: Vec<FormSpan>,
     embedded_files: Vec<IndexedEmbeddedFile>,
     variants: Vec<FormSpan>,
+    net_chains: Vec<FormSpan>,
+    drill_maps: Vec<FormSpan>,
     images: Vec<FormSpan>,
     barcodes: Vec<FormSpan>,
     tables: Vec<extended::IndexedTable>,
@@ -914,6 +932,8 @@ pub struct PcbView<'a> {
     generated_items: Vec<FormSpan>,
     embedded_files: Vec<IndexedEmbeddedFile>,
     variants: Vec<FormSpan>,
+    net_chains: Vec<FormSpan>,
+    drill_maps: Vec<FormSpan>,
     images: Vec<FormSpan>,
     barcodes: Vec<FormSpan>,
     tables: Vec<extended::IndexedTable>,
@@ -991,6 +1011,8 @@ impl<'a> PcbView<'a> {
             generated_items: index.generated_items,
             embedded_files: index.embedded_files,
             variants: index.variants,
+            net_chains: index.net_chains,
+            drill_maps: index.drill_maps,
             images: index.images,
             barcodes: index.barcodes,
             tables: index.tables,

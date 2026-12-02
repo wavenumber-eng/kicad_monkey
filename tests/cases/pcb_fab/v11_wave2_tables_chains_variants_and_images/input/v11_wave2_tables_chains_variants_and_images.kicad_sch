@@ -1,0 +1,145 @@
+(kicad_sch
+	(version 20261123)
+	(generator "eeschema")
+	(generator_version "10.99")
+	(uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	(paper "A4")
+	(lib_symbols
+		(symbol "TestLib:StackedR"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "R"
+				(at 0 2.54 0)
+				(effects (font (size 1.27 1.27)))
+			)
+			(property "Value" "10k"
+				(at 0 -2.54 0)
+				(effects (font (size 1.27 1.27)))
+			)
+			(property "Footprint" "TestLib:R_0603"
+				(at 0 0 0)
+				(effects (font (size 1.27 1.27)) (hide yes))
+			)
+			(symbol "StackedR_0_1"
+				(rectangle
+					(start -2.54 1.27)
+					(end 2.54 -1.27)
+					(stroke (width 0.254) (type default))
+					(fill (type background))
+				)
+			)
+			(symbol "StackedR_1_1"
+				(pin passive line
+					(at -5.08 0 0)
+					(length 2.54)
+					(name "IN" (effects (font (size 1.27 1.27))))
+					(number "[1,3,5]" (effects (font (size 1.27 1.27))))
+					(number_display first_and_count)
+					(stack_icon_on_name yes)
+					(custom_property "PinTier" "Signal")
+				)
+				(pin passive line
+					(at 5.08 0 180)
+					(length 2.54)
+					(name "OUT" (effects (font (size 1.27 1.27))))
+					(number "2" (effects (font (size 1.27 1.27))))
+				)
+			)
+		)
+	)
+	(net_chain "CLK_CHAIN"
+		(from "R1" "1")
+		(to "R1" "2")
+		(nets "/CLK_A" "/CLK_B")
+	)
+	(image
+		(at 30 30)
+		(scale 1)
+		(rotate 90)
+		(opacity 0.65)
+		(uuid "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+		(data
+			"iVBORw0KGgoAAAANSUhEUgAAADwAAAAeCAIAAAD/+uoYAAAACXBIWXMAAFxGAABcRgEUlENBAAAAPklEQVR4nO3OQQ0AIBADsElBGlKRhgc+N5ImFdCsfb6T8YF0MWlp6QLS0tIFpKWlC0hLSxeQlpYukPHBQ/oCdG/KeeXlPvAAAAAASUVORK5CYII="
+		)
+	)
+	(rule_area
+		(polyline
+			(pts
+				(xy 80 40) (xy 120 40) (xy 120 70) (xy 80 70) (xy 80 40)
+			)
+			(stroke (width 0.254) (type dash))
+			(fill (type none))
+			(uuid "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+		)
+		(custom_property "ZoneRole" "RfBlock")
+		(instances
+			(project "v11_wave2_tables_chains_variants_and_images"
+				(path "/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+					(variant
+						(name "NO_RF")
+						(dnp yes)
+						(exclude_from_sim yes)
+						(in_bom no)
+					)
+				)
+			)
+		)
+	)
+	(wire
+		(pts (xy 85.09 55.88) (xy 94.92 55.88))
+		(stroke (width 0) (type default))
+		(uuid "dddddddd-dddd-4ddd-8ddd-dddddddd0001")
+	)
+	(wire
+		(pts (xy 105.08 55.88) (xy 114.3 55.88))
+		(stroke (width 0) (type default))
+		(uuid "dddddddd-dddd-4ddd-8ddd-dddddddd0002")
+	)
+	(label "CLK_A"
+		(at 85.09 55.88 0)
+		(effects (font (size 1.27 1.27)) (justify left bottom))
+		(uuid "dddddddd-dddd-4ddd-8ddd-dddddddd0003")
+	)
+	(label "CLK_B"
+		(at 114.3 55.88 0)
+		(effects (font (size 1.27 1.27)) (justify left bottom))
+		(uuid "dddddddd-dddd-4ddd-8ddd-dddddddd0004")
+	)
+	(symbol
+		(lib_id "TestLib:StackedR")
+		(at 100 55.88 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+		(property "Reference" "R1"
+			(at 100 50.8 0)
+			(effects (font (size 1.27 1.27)))
+		)
+		(property "Value" "10k"
+			(at 100 60.96 0)
+			(effects (font (size 1.27 1.27)))
+		)
+		(property "Footprint" "TestLib:R_0603"
+			(at 100 55.88 0)
+			(effects (font (size 1.27 1.27)) (hide yes))
+		)
+		(custom_property "Tier" "Critical")
+		(pin "1" (uuid "eeeeeeee-eeee-4eee-8eee-eeeeeeee0001"))
+		(pin "2" (uuid "eeeeeeee-eeee-4eee-8eee-eeeeeeee0002"))
+		(instances
+			(project "v11_wave2_tables_chains_variants_and_images"
+				(path "/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+					(reference "R1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/" (page "1"))
+	)
+)

@@ -155,6 +155,8 @@ enum OperationData<'a> {
         center: Point,
         width_nm: i64,
         height_nm: i64,
+        rotate_deg: f64,
+        opacity: f64,
         format: &'a str,
         data: &'a str,
     },
@@ -388,6 +390,8 @@ macro_rules! define_operation_adapter {
                     center: (value.x.get(), value.y.get()),
                     width_nm: value.width_nm.get(),
                     height_nm: value.height_nm.get(),
+                    rotate_deg: value.rotate_deg.unwrap_or(0.0),
+                    opacity: value.opacity.unwrap_or(1.0),
                     format: &value.image_format,
                     data: &value.image_data_b64,
                 },
@@ -598,6 +602,8 @@ macro_rules! schematic_common_operation {
             center: ($value.x.get(), $value.y.get()),
             width_nm: $value.width_nm.get(),
             height_nm: $value.height_nm.get(),
+            rotate_deg: $value.rotate_deg.unwrap_or(0.0),
+            opacity: $value.opacity.unwrap_or(1.0),
             format: &$value.image_format,
             data: &$value.image_data_b64,
         }
@@ -2046,20 +2052,26 @@ fn add_operation_bounds(
             center,
             width_nm,
             height_nm,
+            rotate_deg,
             ..
         } => {
             nonnegative(*width_nm, "width_nm")?;
             nonnegative(*height_nm, "height_nm")?;
             let half_x = (*width_nm as f64) / 2.0;
             let half_y = (*height_nm as f64) / 2.0;
-            for point in [
-                (center.0 as f64 - half_x, center.1 as f64 - half_y),
-                (center.0 as f64 + half_x, center.1 as f64 - half_y),
-                (center.0 as f64 + half_x, center.1 as f64 + half_y),
-                (center.0 as f64 - half_x, center.1 as f64 + half_y),
+            for offset in [
+                (-half_x, -half_y),
+                (half_x, -half_y),
+                (half_x, half_y),
+                (-half_x, half_y),
             ] {
+                let rotated = if *rotate_deg != 0.0 {
+                    rotate_offset(offset.0, offset.1, -*rotate_deg)
+                } else {
+                    offset
+                };
                 bounds.point(
-                    transform.point((point.0.round() as i64, point.1.round() as i64)),
+                    transform.point_f64((center.0 as f64 + rotated.0, center.1 as f64 + rotated.1)),
                     0.0,
                 );
             }
@@ -3167,9 +3179,21 @@ fn render_operation(
             center,
             width_nm,
             height_nm,
+            rotate_deg,
+            opacity,
             format,
             data,
-        } => render_image(*center, *width_nm, *height_nm, format, data, sink, context),
+        } => render_image(
+            *center,
+            *width_nm,
+            *height_nm,
+            *rotate_deg,
+            *opacity,
+            format,
+            data,
+            sink,
+            context,
+        ),
         OperationData::PadCircle {
             center,
             diameter_nm,
@@ -4293,10 +4317,16 @@ fn resolved_text_style(
     ))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "direct SVG image rendering forwards center, extent, rotation, opacity, payload, and sink"
+)]
 fn render_image(
     center: Point,
     width: i64,
     height: i64,
+    rotate_deg: f64,
+    op_opacity: f64,
     format: &str,
     data: &str,
     sink: &mut SvgSink,
@@ -4311,6 +4341,7 @@ fn render_image(
     sink.attribute("width", &format_nm(width))?;
     sink.attribute("height", &format_nm(height))?;
     sink.attribute("preserveAspectRatio", "none")?;
+    rotation(sink, center, rotate_deg)?;
     let mut style = EffectiveStyle {
         stroke: None,
         fill: None,
@@ -4325,6 +4356,9 @@ fn render_image(
     }
     if let Some(value) = context.operation_style(PlotterOperationKind::PlotImage) {
         apply_override(&mut style, value)?;
+    }
+    if op_opacity.is_finite() {
+        style.opacity *= op_opacity.clamp(0.0, 1.0);
     }
     if style.opacity < 1.0 {
         sink.attribute("opacity", &number(style.opacity))?;
@@ -4868,6 +4902,8 @@ mod tests {
                 center: (0, 0),
                 width_nm: 1,
                 height_nm: 3,
+                rotate_deg: 0.0,
+                opacity: 1.0,
                 format: "png",
                 data: "AA==",
             },

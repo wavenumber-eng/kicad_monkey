@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import find_all_elements
 from .kicad_line_ending import LineEnding, append_line_endings, take_line_endings
 from .kicad_primitives import Stroke
@@ -41,6 +41,7 @@ class SchPolyline:
     start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -68,6 +69,7 @@ class SchPolyline:
             uuid=uuid, locked=locked,
             start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -82,6 +84,7 @@ class SchPolyline:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -100,6 +103,7 @@ class SchRectangle:
     uuid: str = ""
     locked: bool = False
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -134,6 +138,7 @@ class SchRectangle:
             stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -150,6 +155,7 @@ class SchRectangle:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -171,6 +177,7 @@ class SchArc:
     start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -205,6 +212,7 @@ class SchArc:
             uuid=uuid, locked=locked,
             start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -221,6 +229,7 @@ class SchArc:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -237,6 +246,7 @@ class SchCircle:
     uuid: str = ""
     locked: bool = False
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -264,6 +274,7 @@ class SchCircle:
             stroke=stroke, fill=fill,
             uuid=uuid, locked=locked,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -278,6 +289,7 @@ class SchCircle:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -294,6 +306,7 @@ class SchBezier:
     start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -321,6 +334,7 @@ class SchBezier:
             uuid=uuid, locked=locked,
             start_shape=start_shape, end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -335,6 +349,7 @@ class SchBezier:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -353,6 +368,7 @@ class SchEllipse:
     uuid: str = ""
     locked: bool = False
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -383,6 +399,7 @@ class SchEllipse:
             uuid=uuid,
             locked=locked,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -401,6 +418,7 @@ class SchEllipse:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -423,6 +441,7 @@ class SchEllipseArc:
     start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -463,6 +482,7 @@ class SchEllipseArc:
             start_shape=start_shape,
             end_shape=end_shape,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -484,6 +504,7 @@ class SchEllipseArc:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:
             result.append(['locked', 'yes'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

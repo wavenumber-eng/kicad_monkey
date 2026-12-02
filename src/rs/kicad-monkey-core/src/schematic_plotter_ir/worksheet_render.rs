@@ -347,8 +347,9 @@ fn bitmap_operations(
     if metadata.format != image_decode::ImageFormat::Png {
         return Err(model_error("Worksheet bitmap is not PNG"));
     }
-    let width_nm = image_decode::extent_nm(metadata.width, item.scale, metadata.ppi_x)?;
-    let height_nm = image_decode::extent_nm(metadata.height, item.scale, metadata.ppi_y)?;
+    let ppi = Some(metadata.effective_ppi());
+    let width_nm = image_decode::extent_nm(metadata.width, item.scale, ppi)?;
+    let height_nm = image_decode::extent_nm(metadata.height, item.scale, ppi)?;
     for index in 0..repeat_count(item.repeat) {
         let point = resolve_point(
             item.position,
@@ -372,6 +373,8 @@ fn bitmap_operations(
             image_data_b64: encoded.clone(),
             image_format: "png".to_owned(),
             stroke_color: Some(DRAWING_SHEET_COLOR.to_owned()),
+            rotate_deg: None,
+            opacity: None,
         }));
     }
     Ok(())

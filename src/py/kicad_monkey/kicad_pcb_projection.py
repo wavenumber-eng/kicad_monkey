@@ -31,13 +31,18 @@ from .kicad_pcb_other import (
     BoardProperty,
     BoardVariant,
     Dimension,
+    DrillChart,
+    DrillMap,
+    DrillSymbolProfile,
     GeneratedObject,
     Group,
     Image,
     Layer,
     Net,
+    NetChain,
     NetRef,
     Stackup,
+    StackupTable,
     Table,
     TitleBlock,
     UnknownElement,
@@ -65,6 +70,7 @@ _PCB_KNOWN_TOP_LEVEL_HEADS = frozenset(
         "layers",
         "setup",
         "net",
+        "net_chains",
         "property",
         "variants",
         "gr_text",
@@ -78,6 +84,9 @@ _PCB_KNOWN_TOP_LEVEL_HEADS = frozenset(
         "barcode",
         "image",
         "table",
+        "stackup_table",
+        "drill_chart",
+        "drill_map",
         "footprint",
         "module",
         "zone",
@@ -251,6 +260,27 @@ class KiCadPcbProjection:
         self._single_cache["stackup"] = obj
         return obj
 
+    def drill_symbol_profile(self) -> DrillSymbolProfile | None:
+        """Return the board drill symbol profile from ``setup``, when present."""
+        if self._board is not None:
+            obj = getattr(self._board, "drill_symbol_profile", None)
+            self._register_setup_child_board_source("drill_symbol_profile", obj)
+            return obj
+        if "drill_symbol_profile" in self._single_cache:
+            return self._single_cache["drill_symbol_profile"]
+        setup_span = self._first_top_level_span("setup")
+        if setup_span is None:
+            self._single_cache["drill_symbol_profile"] = None
+            return None
+        profile_span = self._first_direct_child_span(setup_span, "drill_symbol_profile")
+        if profile_span is None:
+            self._single_cache["drill_symbol_profile"] = None
+            return None
+        obj = DrillSymbolProfile.from_sexp(profile_span.parse())
+        self._register_source(obj, profile_span, parent_span=setup_span)
+        self._single_cache["drill_symbol_profile"] = obj
+        return obj
+
     def embedded_fonts(self) -> bool:
         """Return whether board-level embedded fonts are enabled."""
         if self._board is not None:
@@ -266,6 +296,9 @@ class KiCadPcbProjection:
 
     def nets(self) -> list[Net]:
         return self._top_level_objects("nets", ("net",), Net.from_sexp)
+
+    def net_chains(self) -> list[NetChain]:
+        return self._container_children("net_chains", "net_chains", NetChain.from_sexp, child_head="net_chain")
 
     def properties(self) -> list[BoardProperty]:
         return self._top_level_objects("properties", ("property",), BoardProperty.from_sexp)
@@ -305,6 +338,15 @@ class KiCadPcbProjection:
 
     def tables(self) -> list[Table]:
         return self._top_level_objects("tables", ("table",), Table.from_sexp)
+
+    def stackup_tables(self) -> list[StackupTable]:
+        return self._top_level_objects("stackup_tables", ("stackup_table",), StackupTable.from_sexp)
+
+    def drill_charts(self) -> list[DrillChart]:
+        return self._top_level_objects("drill_charts", ("drill_chart",), DrillChart.from_sexp)
+
+    def drill_maps(self) -> list[DrillMap]:
+        return self._top_level_objects("drill_maps", ("drill_map",), DrillMap.from_sexp)
 
     def footprints(self) -> list[Footprint]:
         return self._top_level_objects(

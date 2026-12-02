@@ -213,6 +213,7 @@ fn events_from_indexed(
                 effects: row.effects,
                 render_cache_range: row.render_cache_range,
                 uuid: row.uuid,
+                custom_properties: row.custom_properties,
                 source_range: row.source_range,
             },
         });

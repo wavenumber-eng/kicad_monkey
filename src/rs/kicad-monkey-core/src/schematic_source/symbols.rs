@@ -1,10 +1,10 @@
 use super::{
     SchematicPoint, carrier_form_spans, child_point, child_scalar, direct_scalars, limit_error,
-    parse_symbol_instances, source_error,
+    parse_custom_properties, parse_custom_properties_in_form, parse_symbol_instances, source_error,
 };
 use crate::sexpr_projection::FormSpan;
 use crate::source_bundle::SourceBundleError;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
@@ -33,6 +33,8 @@ pub struct SchematicPlacedSymbol {
     pub instances: Vec<SchematicSymbolInstance>,
     #[serde(default)]
     pub pin_map_override: Option<crate::pin_maps::PinMapOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
     #[serde(skip)]
     instance_by_project_path: HashMap<Arc<str>, HashMap<Arc<str>, InstanceIndexEntry>>,
     #[serde(skip)]
@@ -391,6 +393,8 @@ fn merge_index_entry(target: &mut Option<InstanceIndexEntry>, entry: InstanceInd
 pub struct SchematicSymbolProperty {
     pub key: String,
     pub value: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -399,6 +403,8 @@ pub struct SchematicSymbolPin {
     pub number: String,
     pub uuid: String,
     pub alternate: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 pub(crate) fn parse_placed_symbols(
@@ -451,6 +457,7 @@ fn parse_symbol(
             "pin",
             "pin_map_override",
             "instances",
+            "custom_property",
         ],
         source_path,
     )?;
@@ -493,6 +500,7 @@ fn parse_symbol(
         pins: parse_pins(source, &spans, source_path)?,
         instances,
         pin_map_override,
+        custom_properties: parse_custom_properties(source, &spans, source_path)?,
         instance_by_project_path: indexes.by_project_path,
         instance_by_path: indexes.by_path,
         suffix_index: indexes.suffix_index,
@@ -617,6 +625,7 @@ fn parse_properties(
         properties.push(SchematicSymbolProperty {
             key: values.get(offset).cloned().unwrap_or_default(),
             value: values.get(offset + 1).cloned().unwrap_or_default(),
+            custom_properties: parse_custom_properties_in_form(source, span, source_path)?,
         });
     }
     Ok(properties)
@@ -632,7 +641,11 @@ fn parse_pins(
         let text = span
             .text(source)
             .map_err(|error| source_error(source_path, error.to_string()))?;
-        let nested = carrier_form_spans(text, &["pin", "uuid", "alternate"], source_path)?;
+        let nested = carrier_form_spans(
+            text,
+            &["pin", "uuid", "alternate", "custom_property"],
+            source_path,
+        )?;
         let root = nested
             .iter()
             .find(|selected| selected.depth == 0)
@@ -645,6 +658,7 @@ fn parse_pins(
             number,
             uuid: child_scalar(text, &nested, "uuid", source_path)?.unwrap_or_default(),
             alternate: child_scalar(text, &nested, "alternate", source_path)?,
+            custom_properties: parse_custom_properties(text, &nested, source_path)?,
         });
     }
     Ok(pins)

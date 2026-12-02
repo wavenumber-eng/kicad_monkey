@@ -21,6 +21,7 @@ from kicad_monkey.kicad_pcb import KiCadPcb
 from kicad_monkey.kicad_pcb_to_ir import pcb_to_ir
 from kicad_monkey.kicad_schematic import KiCadSchematic
 from kicad_monkey.kicad_schematic_to_ir import schematic_to_ir
+from kicad_monkey.kicad_variants import VariantCatalog, resolve_symbol
 from kicad_monkey.testing import synthetics
 
 
@@ -145,4 +146,95 @@ def test_v11_sch_synthetic_netlist_parity_and_graphics() -> None:
     svg = render_ir_to_svg(doc)
     assert "<svg" in svg
     assert "<image" in svg
+    assert "<svg" in ref_svg_path.read_text(encoding="utf-8")
+
+
+def test_v11_wave2_synthetic_tables_chains_variants_and_images() -> None:
+    case_dir = synthetics.synthetic_case("pcb_fab", "v11_wave2_tables_chains_variants_and_images")
+    pcb_path = case_dir / "input" / "v11_wave2_tables_chains_variants_and_images.kicad_pcb"
+    sch_path = case_dir / "input" / "v11_wave2_tables_chains_variants_and_images.kicad_sch"
+    ref_net_path = case_dir / "reference_output" / "v11_wave2_tables_chains_variants_and_images.net"
+    ref_svg_path = (
+        case_dir
+        / "reference_output"
+        / "svg_bare"
+        / "v11_wave2_tables_chains_variants_and_images.svg"
+    )
+
+    # --- PCB checks ---
+    pcb = KiCadPcb.from_file(pcb_path)
+    assert pcb.unknown_elements == []
+    assert pcb.drill_symbol_profile is not None
+    assert pcb.drill_symbol_profile.name == "FabProfile"
+    assert len(pcb.net_chains) == 1
+    assert pcb.net_chains[0].name == "CLK_CHAIN"
+    assert len(pcb.footprints) == 1
+    fp = pcb.footprints[0]
+    assert fp.height == 3.2
+    assert fp.is_excluded_from_sim is True
+    assert fp.custom_properties == {"Vendor": "Acme"}
+    assert len(pcb.stackup_tables) == 1
+    assert pcb.stackup_tables[0].custom_properties == {"TableRev": "1"}
+    assert len(pcb.drill_charts) == 1
+    assert pcb.drill_charts[0].row_shapes == [(1, 0)]
+    assert pcb.drill_charts[0].custom_properties == {"ChartOwner": "Fab"}
+    assert len(pcb.drill_maps) == 1
+    assert pcb.drill_maps[0].custom_properties == {"MapView": "All"}
+
+    # Board IR lowers stackup_table + drill_chart (2 table records), never drill_map
+    pcb_doc = pcb_to_ir(pcb)
+    assert sum(1 for r in pcb_doc.records if r.kind == "table") == 2
+    assert "<svg" in render_ir_to_svg(pcb_doc)
+
+    # Reference Gerbers from kicad-cli 10.99.0 exist and are valid
+    for fname in [
+        "v11_wave2_tables_chains_variants_and_images-F_Cu.gtl",
+        "v11_wave2_tables_chains_variants_and_images-F_Fab.gbr",
+        "v11_wave2_tables_chains_variants_and_images-Edge_Cuts.gm1",
+    ]:
+        ref_text = (case_dir / "reference_output" / fname).read_text(encoding="utf-8")
+        assert "%TF.GenerationSoftware,KiCad,Pcbnew," in ref_text
+        assert "M02*" in ref_text
+
+    # --- Schematic checks ---
+    sch = KiCadSchematic.from_file(sch_path)
+    assert len(sch.net_chains) == 1
+    assert sch.net_chains[0].name == "CLK_CHAIN"
+    assert len(sch.rule_areas) == 1
+    assert sch.rule_areas[0].custom_properties == {"ZoneRole": "RfBlock"}
+    assert sch.symbols[0].custom_properties == {"Tier": "Critical"}
+
+    # Rule-area variant propagation: R1 inside rule_area inherits NO_RF overrides
+    catalog = VariantCatalog.from_overrides(schematic=sch)
+    assert "NO_RF" in catalog.names
+    resolved = resolve_symbol(sch.symbols[0], "NO_RF", schematic=sch)
+    assert resolved.dnp is True
+    assert resolved.exclude_from_sim is True
+    assert resolved.in_bom is False
+    assert resolved.on_board is True  # KiCad rule-area variants never alter on_board
+
+    # Exact netlist parity against kicad-cli 10.99.0 reference .net
+    ref_nets = _parse_reference_netlist_nodes(ref_net_path.read_text(encoding="utf-8"))
+    compiled = compile_sheet_netlist(sch)
+    actual_nets = {
+        net.name: {(t.designator, t.pin) for t in net.terminals}
+        for net in compiled.nets
+        if net.terminals
+    }
+    assert actual_nets == ref_nets
+
+    # Schematic IR -> SVG: 600-DPI pHYs image (60x30 px -> 2.54mm x 1.27mm) + rotate=90 + opacity=0.65
+    sch_doc = schematic_to_ir(sch)
+    img_rec = next(r for r in sch_doc.records if r.kind == "image")
+    img_op = img_rec.operations[0]
+    assert img_op.payload["rotate_deg"] == 90.0
+    assert img_op.payload["opacity"] == 0.65
+    # 60 px @ 23622 px/m => ~2.540 mm => ~2_540_000 nm
+    assert abs(img_op.payload["width_nm"] - 2_540_000) < 5_000
+    assert abs(img_op.payload["height_nm"] - 1_270_000) < 5_000
+
+    sch_svg = render_ir_to_svg(sch_doc)
+    assert "<svg" in sch_svg
+    assert 'opacity="0.65"' in sch_svg
+    assert "rotate(" in sch_svg
     assert "<svg" in ref_svg_path.read_text(encoding="utf-8")

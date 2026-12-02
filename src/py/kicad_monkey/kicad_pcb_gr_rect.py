@@ -18,7 +18,7 @@ from .kicad_base import (
     unquote_string,
 )
 from .kicad_primitives import Stroke
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid, append_custom_properties, take_custom_properties
 from .kicad_pcb_polygon_ops import (
     PolygonSet,
     rect_to_polygon,
@@ -47,6 +47,7 @@ class GrRect(ToPolyMixin):
     fill: FillType = FillType.NO
     uuid: Optional[str] = None
     locked: bool = field(default=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -87,6 +88,7 @@ class GrRect(ToPolyMixin):
             fill=fill,
             uuid=preserve_uuid(reader.take_value('uuid')),
             locked=locked,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -101,6 +103,7 @@ class GrRect(ToPolyMixin):
         if self.locked:
             result.append(['locked', 'yes'])
         result.append(['layer', QuotedString(self.layer)])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])

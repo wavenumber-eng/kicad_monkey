@@ -5,12 +5,15 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod bus_aliases;
 mod library_symbols;
+mod net_chains;
 mod symbol_instances;
 mod symbols;
 pub use bus_aliases::SchematicBusAlias;
 pub(crate) use bus_aliases::parse_bus_aliases;
 pub(crate) use library_symbols::parse_embedded_library_symbols;
 pub use library_symbols::{SchematicLibraryPin, SchematicLibrarySubsymbol, SchematicLibrarySymbol};
+pub use net_chains::SchematicNetChain;
+pub(crate) use net_chains::parse_net_chains;
 pub use symbol_instances::{
     SchematicLegacySymbolInstance, SchematicSymbolInstance, SchematicSymbolInstanceVariant,
     SchematicSymbolVariantField,
@@ -49,6 +52,8 @@ impl SchematicPoint {
 pub struct SchematicPolyline {
     pub uuid: String,
     pub points: Vec<SchematicPoint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 /// The stored origin and diagonal size of a bus entry.
@@ -58,6 +63,8 @@ pub struct SchematicBusEntry {
     pub uuid: String,
     pub at: SchematicPoint,
     pub size: SchematicPoint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 impl SchematicBusEntry {
@@ -75,6 +82,8 @@ impl SchematicBusEntry {
 pub struct SchematicJunction {
     pub uuid: String,
     pub at: SchematicPoint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 /// An intentional no-connect marker.
@@ -83,6 +92,8 @@ pub struct SchematicJunction {
 pub struct SchematicNoConnect {
     pub uuid: String,
     pub at: SchematicPoint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -102,6 +113,8 @@ pub struct SchematicLabel {
     pub shape: String,
     pub uuid: String,
     pub at: SchematicPoint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -111,6 +124,8 @@ pub struct SchematicSheetPin {
     pub shape: SchematicPinShape,
     pub uuid: String,
     pub at: SchematicPoint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -277,7 +292,7 @@ pub(crate) fn parse_sheet_pin(
     let text = span
         .text(source)
         .map_err(|error| source_error(source_path, error.to_string()))?;
-    let spans = carrier_form_spans(text, &["pin", "at", "uuid"], source_path)?;
+    let spans = carrier_form_spans(text, &["pin", "at", "uuid", "custom_property"], source_path)?;
     let root = spans
         .iter()
         .find(|selected| selected.depth == 0 && selected.head.as_deref() == Some("pin"))
@@ -294,6 +309,7 @@ pub(crate) fn parse_sheet_pin(
             SchematicPoint { x_iu: 0, y_iu: 0 },
             source_path,
         )?,
+        custom_properties: parse_custom_properties(text, &spans, source_path)?,
     })
 }
 
@@ -330,6 +346,7 @@ fn parse_carrier(
             carriers.no_connects.push(SchematicNoConnect {
                 uuid: marker.uuid,
                 at: marker.at,
+                custom_properties: marker.custom_properties,
             });
         }
         Some(head @ ("label" | "global_label" | "hierarchical_label")) => {
@@ -361,7 +378,11 @@ fn parse_polyline(
     root_head: &str,
     source_path: &str,
 ) -> Result<SchematicPolyline, SourceBundleError> {
-    let spans = carrier_form_spans(source, &[root_head, "xy", "uuid"], source_path)?;
+    let spans = carrier_form_spans(
+        source,
+        &[root_head, "xy", "uuid", "custom_property"],
+        source_path,
+    )?;
     let mut points = Vec::new();
     for span in spans
         .iter()
@@ -372,6 +393,7 @@ fn parse_polyline(
     Ok(SchematicPolyline {
         uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         points,
+        custom_properties: parse_custom_properties(source, &spans, source_path)?,
     })
 }
 
@@ -379,7 +401,11 @@ fn parse_bus_entry(
     source: &str,
     source_path: &str,
 ) -> Result<SchematicBusEntry, SourceBundleError> {
-    let spans = carrier_form_spans(source, &["bus_entry", "at", "size", "uuid"], source_path)?;
+    let spans = carrier_form_spans(
+        source,
+        &["bus_entry", "at", "size", "uuid", "custom_property"],
+        source_path,
+    )?;
     let at = child_point(
         source,
         &spans,
@@ -401,6 +427,7 @@ fn parse_bus_entry(
         uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         at,
         size,
+        custom_properties: parse_custom_properties(source, &spans, source_path)?,
     };
     value.wire_end().ok_or_else(|| {
         source_error(
@@ -416,7 +443,11 @@ fn parse_point_marker(
     root_head: &str,
     source_path: &str,
 ) -> Result<SchematicJunction, SourceBundleError> {
-    let spans = carrier_form_spans(source, &[root_head, "at", "uuid"], source_path)?;
+    let spans = carrier_form_spans(
+        source,
+        &[root_head, "at", "uuid", "custom_property"],
+        source_path,
+    )?;
     Ok(SchematicJunction {
         uuid: child_scalar(source, &spans, "uuid", source_path)?.unwrap_or_default(),
         at: child_point(
@@ -426,6 +457,7 @@ fn parse_point_marker(
             SchematicPoint { x_iu: 0, y_iu: 0 },
             source_path,
         )?,
+        custom_properties: parse_custom_properties(source, &spans, source_path)?,
     })
 }
 
@@ -434,7 +466,11 @@ fn parse_label(
     root_head: &str,
     source_path: &str,
 ) -> Result<SchematicLabel, SourceBundleError> {
-    let spans = carrier_form_spans(source, &[root_head, "at", "shape", "uuid"], source_path)?;
+    let spans = carrier_form_spans(
+        source,
+        &[root_head, "at", "shape", "uuid", "custom_property"],
+        source_path,
+    )?;
     let root = spans
         .iter()
         .find(|span| span.depth == 0 && span.head.as_deref() == Some(root_head))
@@ -467,7 +503,47 @@ fn parse_label(
             SchematicPoint { x_iu: 0, y_iu: 0 },
             source_path,
         )?,
+        custom_properties: parse_custom_properties(source, &spans, source_path)?,
     })
+}
+
+pub(crate) fn parse_custom_properties(
+    source: &str,
+    spans: &[FormSpan],
+    source_path: &str,
+) -> Result<BTreeMap<String, String>, SourceBundleError> {
+    let mut props = BTreeMap::new();
+    for span in spans
+        .iter()
+        .filter(|span| span.depth == 1 && span.head.as_deref() == Some("custom_property"))
+    {
+        let values = direct_scalars(source, span, 2, source_path)?;
+        if values.len() >= 2 {
+            props.insert(values[0].clone(), values[1].clone());
+        }
+    }
+    Ok(props)
+}
+
+pub(crate) fn parse_custom_properties_in_form(
+    source: &str,
+    span: &FormSpan,
+    source_path: &str,
+) -> Result<BTreeMap<String, String>, SourceBundleError> {
+    let text = span
+        .text(source)
+        .map_err(|error| source_error(source_path, error.to_string()))?;
+    let spans = scan_form_spans(
+        text,
+        &Selector {
+            heads: Some(BTreeSet::from(["custom_property".to_owned()])),
+            min_depth: Some(1),
+            max_depth: Some(1),
+            ..Selector::default()
+        },
+    )
+    .map_err(|error| source_error(source_path, error.to_string()))?;
+    parse_custom_properties(text, &spans, source_path)
 }
 
 fn carrier_form_spans(

@@ -130,6 +130,7 @@ pub struct PcbZone {
     pub layer_properties: Vec<PcbZoneLayerProperty>,
     pub polygons: Vec<PcbZonePolygon>,
     pub filled_polygons: Vec<PcbZoneFilledPolygon>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -293,6 +294,7 @@ pub(super) fn zone_from_span(
         layer_properties: collections.layer_properties,
         polygons: collections.polygons,
         filled_polygons: collections.filled_polygons,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }

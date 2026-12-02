@@ -2249,6 +2249,81 @@ def table_cell_text_to_op(
     return _op_with_pcb_layer(op, cell.layer)
 
 
+# KiCad DRILL_MARKERS::curated[] and marker_patterns[] (common/plotters/drill_markers.cpp:30-108)
+_DRILL_MARKER_CURATED: tuple[int, ...] = (0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 16)
+_DRILL_MARKER_PATTERNS: dict[int, int] = {
+    0: 0o003,   # X
+    1: 0o100,   # O
+    2: 0o014,   # +
+    3: 0o040,   # Sq
+    4: 0o020,   # Lz
+    5: 0o103,   # X O
+    6: 0o017,   # X +
+    8: 0o023,   # X Lz
+    9: 0o114,   # O +
+    10: 0o140,  # O Sq
+    12: 0o054,  # + Sq
+    16: 0o143,  # X O Sq
+}
+
+
+def _drill_marker_segment_ops(
+    center_x_mm: float,
+    center_y_mm: float,
+    radius_mm: float,
+    shape_index: int,
+    *,
+    width_mm: float,
+    layer: str,
+) -> list[KiCadPlotterOp]:
+    """Emit KiCad ``DRILL_MARKERS::BuildMarker`` geometry as board-table ThickSegments."""
+    if radius_mm <= 0.0:
+        return []
+    shape_id = (
+        _DRILL_MARKER_CURATED[shape_index]
+        if 0 <= shape_index < len(_DRILL_MARKER_CURATED)
+        else _DRILL_MARKER_CURATED[0]
+    )
+    pat = _DRILL_MARKER_PATTERNS.get(shape_id, 0o100)
+    r = radius_mm
+    cx = center_x_mm
+    cy = center_y_mm
+    ops: list[KiCadPlotterOp] = []
+
+    def _seg(p1: tuple[float, float], p2: tuple[float, float]) -> None:
+        ops.append(_layered_segment_op(p1, p2, width_mm=width_mm, layer=layer))
+
+    if pat & 0o001:
+        _seg((cx - r, cy - r), (cx + r, cy + r))
+    if pat & 0o002:
+        _seg((cx + r, cy - r), (cx - r, cy + r))
+    if pat & 0o004:
+        _seg((cx, cy - r), (cx, cy + r))
+    if pat & 0o010:
+        _seg((cx - r, cy), (cx + r, cy))
+    if pat & 0o020:
+        pts = [(cx, cy + r), (cx + r, cy), (cx, cy - r), (cx - r, cy)]
+        for i in range(4):
+            _seg(pts[i], pts[(i + 1) % 4])
+    if pat & 0o040:
+        s = r / 1.4142
+        pts = [(cx + s, cy + s), (cx + s, cy - s), (cx - s, cy - s), (cx - s, cy + s)]
+        for i in range(4):
+            _seg(pts[i], pts[(i + 1) % 4])
+    if pat & 0o100:
+        steps = 16
+        pts = [
+            (
+                cx + r * math.cos(2.0 * math.pi * i / steps),
+                cy + r * math.sin(2.0 * math.pi * i / steps),
+            )
+            for i in range(steps)
+        ]
+        for i in range(steps):
+            _seg(pts[i], pts[(i + 1) % steps])
+    return ops
+
+
 def table_to_record(table: "Table", board: "KiCadPcb") -> KiCadPlotterRecord:
     ops: list[KiCadPlotterOp] = []
     if table.cells:
@@ -2298,6 +2373,29 @@ def table_to_record(table: "Table", board: "KiCadPcb") -> KiCadPlotterRecord:
                         end,
                         width_mm=border_width,
                         layer=table.layer,
+                    )
+                )
+
+    # KiCad v11 drill_chart row_shapes markers (emitted in Phase 1 before cell texts)
+    sym_col = getattr(table, "symbol_column", None)
+    row_shapes = getattr(table, "row_shapes", None) or ()
+    col_count = int(getattr(table, "column_count", 0) or 0)
+    if sym_col is not None and sym_col >= 0 and row_shapes and col_count > 0:
+        profile = getattr(board, "drill_symbol_profile", None)
+        sym_size = float(getattr(profile, "size", 1.5) if profile is not None else 1.5)
+        sym_width = float(getattr(profile, "width", 0.15) if profile is not None else 0.15)
+        for row_idx, shape_idx in row_shapes:
+            cell_idx = int(row_idx) * col_count + int(sym_col)
+            if 0 <= cell_idx < len(table.cells):
+                cell = table.cells[cell_idx]
+                box_w = abs(cell.end_x - cell.start_x)
+                box_h = abs(cell.end_y - cell.start_y)
+                radius = min(sym_size / 2.0, min(box_w, box_h) / 3.0)
+                cx = (cell.start_x + cell.end_x) / 2.0
+                cy = (cell.start_y + cell.end_y) / 2.0
+                ops.extend(
+                    _drill_marker_segment_ops(
+                        cx, cy, radius, int(shape_idx), width_mm=sym_width, layer=table.layer
                     )
                 )
 
@@ -3351,7 +3449,11 @@ def _pcb_to_ir_inner(
             )
         )
 
-    for table in getattr(pcb, "tables", []) or []:
+    for table in (
+        *(getattr(pcb, "tables", []) or ()),
+        *(getattr(pcb, "stackup_tables", []) or ()),
+        *(getattr(pcb, "drill_charts", []) or ()),
+    ):
         records.append(table_to_record(table, pcb))
 
     for dimension_index, dimension in enumerate(getattr(pcb, "dimensions", []) or []):

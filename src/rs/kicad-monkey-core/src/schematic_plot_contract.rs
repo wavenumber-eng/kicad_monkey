@@ -522,6 +522,16 @@ mod legacy_json_mapping {
                     "stroke_color",
                     value.stroke_color.as_ref().map(|value| json!(value)),
                 );
+                insert_optional(
+                    &mut object,
+                    "rotate_deg",
+                    value.rotate_deg.map(|value| json!(value)),
+                );
+                insert_optional(
+                    &mut object,
+                    "opacity",
+                    value.opacity.map(|value| json!(value)),
+                );
                 Value::Object(object)
             }
             SchematicPlotOperation::StartSymbolPinBlock(value) => {

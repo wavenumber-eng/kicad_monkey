@@ -950,15 +950,19 @@ fn transform_operation(
     Ok(SchematicPlotOperation::Plotter(transformed))
 }
 
-/// Pin text is laid out on the page already (`placed_pin_text_operations`).
+/// Pin text and stacked-pin icon bars are laid out on the page already
+/// (`placed_pin_text_operations`).
 fn placed_pin_text(operation: PlotterOperation) -> Result<SchematicPlotOperation, Error> {
-    let PlotterOperation::Text(text) = operation else {
-        return Err(model_error("pin text emitted a non-text operation"));
-    };
-    Ok(SchematicPlotOperation::Text(SchematicTextOperation {
-        text,
-        hyperlink_href: None,
-    }))
+    match operation {
+        PlotterOperation::Text(text) => Ok(SchematicPlotOperation::Text(SchematicTextOperation {
+            text,
+            hyperlink_href: None,
+        })),
+        PlotterOperation::Rect(rect) => Ok(SchematicPlotOperation::Plotter(
+            PlotterOperation::Rect(rect),
+        )),
+        _ => Err(model_error("pin text emitted an unsupported operation")),
+    }
 }
 
 fn apply_device_text_attributes(text: &mut PlotterText, local_angle: f64, transform: Transform) {

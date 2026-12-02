@@ -36,6 +36,7 @@ pub struct PcbVia {
     pub keep_end_layers: Option<bool>,
     pub start_end_only: Option<bool>,
     pub padstack: Option<PcbViaStack>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -106,6 +107,7 @@ pub(super) fn via_from_span(
         )?,
         start_end_only: manufacturing::optional_presence_bool(source, &children, "start_end_only")?,
         padstack: padstacks::viastack(source, &children, limits)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }

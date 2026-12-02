@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional, Tuple
 
 from .kicad_sexpr import QuotedString, SexpList
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, preserve_uuid, append_custom_properties, take_custom_properties
 from .kicad_padstack import Padstack
 from typing import TYPE_CHECKING
 
@@ -500,6 +500,7 @@ class Pad:
     pad_property: Optional[str] = field(default=None, kw_only=True)
     tenting: Optional["FrontBackOptBool"] = field(default=None, kw_only=True)
     _drill_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -579,6 +580,7 @@ class Pad:
             **_parse_pad_postprocessing_fields(sexp),
             **_parse_pad_custom_fields(sexp),
             padstack=Padstack.from_sexp(padstack_elem) if padstack_elem is not None else None,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -1008,6 +1010,7 @@ class Pad:
         if self.teardrops is not None:
             result.append(self.teardrops.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         if self.uuid is not None:
             result.append(['uuid', QuotedString(self.uuid)])

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from .kicad_geometry import BoundingBox, SvgRenderContext
 
 from .kicad_sexpr import QuotedString, SexpList
-from .kicad_sexp_preserve import SexpReader, _clone_item, append_unclaimed, preserve_uuid
+from .kicad_sexp_preserve import SexpReader, _clone_item, append_unclaimed, preserve_uuid, append_custom_properties, take_custom_properties
 from .kicad_base import (
     PlacementSourceType,
     find_element,
@@ -396,6 +396,7 @@ class Zone:
     _has_net: bool = field(default=True, repr=False, compare=False, kw_only=True)
     _has_filled_areas_thickness: bool = field(default=True, repr=False, compare=False, kw_only=True)
     _fill_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -625,6 +626,7 @@ class Zone:
             _has_net=has_net,
             _has_filled_areas_thickness=has_fat,
             _fill_unknown=fill_unknown,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -735,6 +737,7 @@ class Zone:
         for fpoly in self.filled_polygons:
             result.append(fpoly.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

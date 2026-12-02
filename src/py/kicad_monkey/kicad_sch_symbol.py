@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from ._api_markers import public_api
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import (
     find_all_elements,
     unquote_string,
@@ -39,6 +39,7 @@ class SchSymbolPin:
     uuid: str = ""
     alternate: Optional[str] = None
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
@@ -54,6 +55,7 @@ class SchSymbolPin:
         return cls(
             number=number, uuid=uuid, alternate=alternate,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
         )
 
@@ -64,6 +66,7 @@ class SchSymbolPin:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.alternate:
             result.append(['alternate', QuotedString(self.alternate)])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -225,6 +228,7 @@ class SchSymbol:
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_instances: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _instances_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -311,6 +315,7 @@ class SchSymbol:
             _has_empty_uuid=has_empty_uuid,
             _has_instances=has_instances,
             _instances_unknown=instances_unknown,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -381,6 +386,7 @@ class SchSymbol:
             append_unclaimed(instances_elem, self._instances_unknown)
             result.append(instances_elem)
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

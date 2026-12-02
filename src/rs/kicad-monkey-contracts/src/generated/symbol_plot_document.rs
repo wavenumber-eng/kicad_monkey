@@ -960,6 +960,12 @@ pub struct LibSubsymbolPlotRecord {
 ///      "type": "string",
 ///      "const": "PlotImage"
 ///    },
+///    "opacity": {
+///      "type": "number"
+///    },
+///    "rotate_deg": {
+///      "type": "number"
+///    },
 ///    "scale": {
 ///      "type": "number"
 ///    },
@@ -989,6 +995,18 @@ pub struct PlotImageOperation {
     pub index: u32,
     #[serde(deserialize_with = "crate::deserialize_plot_image_kind")]
     pub kind: ::std::string::String,
+    #[serde(
+        default,
+        deserialize_with = "crate::deserialize_present_nonnull",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub opacity: ::std::option::Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "crate::deserialize_present_nonnull",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub rotate_deg: ::std::option::Option<f64>,
     pub scale: f64,
     #[serde(
         default,

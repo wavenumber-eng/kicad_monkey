@@ -1090,10 +1090,16 @@ fn board_plot_document_from_view_internal(
     )?;
     profile.copper_records_ns = elapsed_ns(copper_started);
     let table_records_started = profile_enabled.then(Instant::now);
+    let drill_profile = view
+        .setup()
+        .ok()
+        .flatten()
+        .and_then(|setup| setup.drill_symbol_profile);
     records.extend(table::table_records(
         source,
         &tables,
         &table_cells,
+        drill_profile.as_ref(),
         &variables,
         &mut budget,
         text_cache.as_ref(),
@@ -1315,6 +1321,7 @@ fn decoded_dimensions(
 fn board_selection() -> PcbSelection {
     PcbSelection::only(PcbFamily::Graphics)
         .with(PcbFamily::Layers)
+        .with(PcbFamily::Setup)
         .with(PcbFamily::Properties)
         .with(PcbFamily::Segments)
         .with(PcbFamily::Arcs)

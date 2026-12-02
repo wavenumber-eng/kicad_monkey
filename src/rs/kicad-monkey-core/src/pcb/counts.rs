@@ -106,5 +106,11 @@ impl PcbCounts {
         if !selection.contains(PcbFamily::Variants) {
             self.variants = 0;
         }
+        if !selection.contains(PcbFamily::NetChains) {
+            self.net_chains = 0;
+        }
+        if !selection.contains(PcbFamily::DrillMaps) {
+            self.drill_maps = 0;
+        }
     }
 }

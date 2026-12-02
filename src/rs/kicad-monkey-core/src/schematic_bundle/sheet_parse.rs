@@ -24,5 +24,6 @@ pub(super) fn default_sheet() -> SchematicSheet {
         properties: Vec::new(),
         pins: Vec::new(),
         page_instances: Vec::new(),
+        custom_properties: std::collections::BTreeMap::new(),
     }
 }

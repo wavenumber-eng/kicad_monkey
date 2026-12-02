@@ -692,11 +692,16 @@ fn image_header_approximation_preserves_bytes_and_uses_horizontal_ppi_for_both_a
     let bytes = header_png(2, 3, Some((23622, 11811)));
     let encoded = base64(&bytes);
     let split = encoded.len() / 2;
-    let doc = document(&format!(
-        "(image(uuid Image)(at 1.00005 2)(scale 2)(data \"{}\" \"{}\"))",
-        &encoded[..split],
-        &encoded[split..]
-    ));
+    let doc = SchematicDocument::parse_named_for_import_read_only(
+        "v11.kicad_sch",
+        format!(
+            "(kicad_sch(version 20260623)(uuid Root)(lib_symbols)(image(uuid Image)(at 1.00005 2)(scale 2)(data \"{}\" \"{}\")))",
+            &encoded[..split],
+            &encoded[split..]
+        ),
+    )
+    .unwrap()
+    .document;
     let view = doc.documentation_sources(Default::default()).unwrap();
     let image = view.reader().image_data(&image_handle(&view)).unwrap();
     assert_eq!(image.bytes, bytes);
@@ -712,11 +717,28 @@ fn image_header_approximation_preserves_bytes_and_uses_horizontal_ppi_for_both_a
     assert_eq!(frame.authored_scale, Some(2.));
     assert!(!frame.used_fallback_ppi);
     assert!(!frame.legacy_header_scale_adjustment);
+    // Era 2 [20230719, 20260623): wxPNGHandler integer px/cm truncation (23622 -> 236 -> 599 PPI).
+    let era2_doc = SchematicDocument::parse_named_for_import_read_only(
+        "era2.kicad_sch",
+        doc.source().replace("20260623", "20250114"),
+    )
+    .unwrap()
+    .document;
+    let era2_view = era2_doc.documentation_sources(Default::default()).unwrap();
+    let era2 = era2_view
+        .reader()
+        .image_data(&image_handle(&era2_view))
+        .unwrap()
+        .header_placement
+        .unwrap();
+    assert!(era2.legacy_header_scale_adjustment);
+    assert_eq!((era2.width_nm, era2.height_nm), (169616, 254424));
+    // Era 1 (<= 20230121): legacy 300-PPI assumption.
     // Synthetic header intentionally has no IDAT/valid CRC. This API only
     // proves byte/header approximation, never successful native decoding.
     let old_doc = SchematicDocument::parse_named_for_import_read_only(
         "old.kicad_sch",
-        doc.source().replace("20250114", "20230121"),
+        doc.source().replace("20260623", "20230121"),
     )
     .unwrap()
     .document;

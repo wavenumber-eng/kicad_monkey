@@ -1,0 +1,19 @@
+{
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.1
+      }
+    }
+  },
+  "meta": {
+    "filename": "v11_wave2_tables_chains_variants_and_images.kicad_pro",
+    "version": 3
+  },
+  "variants": [
+    {
+      "name": "NO_RF",
+      "description": "Exclude RF block"
+    }
+  ]
+}

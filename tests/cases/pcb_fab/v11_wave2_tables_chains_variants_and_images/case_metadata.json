@@ -1,0 +1,84 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "v11_wave2_tables_chains_variants_and_images",
+  "origin": "authored_synthetic_project",
+  "root_project": "v11_wave2_tables_chains_variants_and_images.kicad_pro",
+  "purpose": "KiCad v11 Wave 2 features: stackup_table, drill_chart, drill_symbol_profile, drill_map, footprint height and exclude_from_sim, PCB and schematic net_chain, custom_property, PNG pHYs scaling with rotated translucent image, stacked pin number_display and stack_icon_on_name, and rule_area variants.",
+  "min_kicad_version": "kicad11",
+  "feature_tags": [
+    "v11_stackup_table",
+    "v11_drill_chart",
+    "v11_drill_symbol_profile",
+    "v11_drill_map",
+    "v11_footprint_height",
+    "v11_exclude_from_sim",
+    "v11_net_chain",
+    "v11_custom_property",
+    "v11_png_phys",
+    "v11_stacked_pin_display",
+    "v11_rule_area_variants"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "F.Fab",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/v11_wave2_tables_chains_variants_and_images.kicad_pcb",
+      "sha256": "da0fc6a6eff6466348f019da51cde7c5160a0d6631bc3d39fe130b5347ce1d19"
+    },
+    {
+      "path": "input/v11_wave2_tables_chains_variants_and_images.kicad_pro",
+      "sha256": "7138ee7018c636e0a7e540ca340ce4f24c13842554eb12e7c8aa4d9056770620"
+    },
+    {
+      "path": "input/v11_wave2_tables_chains_variants_and_images.kicad_sch",
+      "sha256": "10df535c635748e52f9658286ca6757f027665173ae76fc5ef30abf61a22e25f"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/v11_wave2_tables_chains_variants_and_images-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "kicad-cli pcb export gerbers --layers F.Cu --output reference_output v11_wave2_tables_chains_variants_and_images.kicad_pcb",
+        "sha256": "7991de5a5184c537556b9e20a9cd84d6edaf12cca6a9e8e11186d4e0bfc24949"
+      },
+      {
+        "path": "reference_output/v11_wave2_tables_chains_variants_and_images-F_Fab.gbr",
+        "kind": "pcb_gerber",
+        "layer": "F.Fab",
+        "command": "kicad-cli pcb export gerbers --layers F.Fab --output reference_output v11_wave2_tables_chains_variants_and_images.kicad_pcb",
+        "sha256": "43503e55f5df133d293a6e7dd16ecb765740a27c22e491b3f4f404280e88b4cc"
+      },
+      {
+        "path": "reference_output/v11_wave2_tables_chains_variants_and_images-Edge_Cuts.gm1",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "kicad-cli pcb export gerbers --layers Edge.Cuts --output reference_output v11_wave2_tables_chains_variants_and_images.kicad_pcb",
+        "sha256": "f7d00a3bcb6c7a1223f05bacbc1f6c2ebdc9c01378c38898e8248d44008fe728"
+      },
+      {
+        "path": "reference_output/svg_bare/v11_wave2_tables_chains_variants_and_images.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare v11_wave2_tables_chains_variants_and_images.kicad_sch",
+        "sha256": "47392e0d94b292f35efc372a649c8169844cbde2a98158064afb8422419e2511"
+      },
+      {
+        "path": "reference_output/v11_wave2_tables_chains_variants_and_images.net",
+        "kind": "sch_netlist",
+        "command": "kicad-cli sch export netlist --format kicadsexpr --output v11_wave2_tables_chains_variants_and_images.net v11_wave2_tables_chains_variants_and_images.kicad_sch",
+        "sha256": "db120f3294fcecc323c38708f7b369b8923c5a019a49d2407fe5e872cb5062a5"
+      }
+    ],
+    "kicad_cli_version": "10.99.0",
+    "kicad_cli_about_version": "10.99.0",
+    "captured": "2026-12-02"
+  }
+}

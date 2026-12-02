@@ -20,7 +20,7 @@ from .kicad_base import (
     unquote_string,
 )
 from .kicad_primitives import Effects, RenderCache, Stroke
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_sexpr import QuotedString
 
 
@@ -45,6 +45,7 @@ class FpTextBox:
     render_cache: Optional[RenderCache] = None
     uuid: Optional[str] = None
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -109,6 +110,7 @@ class FpTextBox:
             render_cache=render_cache,
             uuid=uuid,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -149,6 +151,7 @@ class FpTextBox:
             result.append(["knockout", "yes" if self.knockout else "no"])
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional
 
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import unquote_string
 
 
@@ -82,6 +82,7 @@ class SchImage:
     # Base64 chunks, in original order; each is typically <= 76 chars.
     data: List[str] = field(default_factory=list)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -123,6 +124,7 @@ class SchImage:
             at_x=at_x, at_y=at_y, rotate=rotate, scale=scale, opacity=opacity,
             uuid=uuid, locked=locked, data=data,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -144,6 +146,7 @@ class SchImage:
         for chunk in self.data:
             data_elem.append(QuotedString(chunk))
         result.append(data_elem)
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

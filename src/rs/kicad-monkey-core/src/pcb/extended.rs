@@ -36,6 +36,15 @@ pub struct PcbBoardVariant {
     pub source_range: Range<usize>,
 }
 
+/// One typed KiCad v11 (`20260512`) board-level `(net_chain ...)` under `(net_chains ...)`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PcbNetChain {
+    pub name: String,
+    pub members: Vec<String>,
+    pub terminal_pads: Vec<String>,
+    pub source_range: Range<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbImage {
     pub at: PcbPoint,
@@ -46,6 +55,7 @@ pub struct PcbImage {
     pub locked: bool,
     pub encoded_data_bytes: usize,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -65,11 +75,95 @@ pub struct PcbBarcode {
     pub knockout: bool,
     pub margins: PcbPoint,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
+    pub source_range: Range<usize>,
+}
+
+/// Board table kind distinguishing authored `(table ...)` from KiCad v11
+/// generated `(stackup_table ...)` (`20261030`) and `(drill_chart ...)` (`20260901`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PcbTableKind {
+    #[default]
+    Table,
+    StackupTable,
+    DrillChart,
+}
+
+/// One `(column (id ...) [(name "...")] [(justify ...)] [(width ...)] [(hide yes)])` spec.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbGeneratedTableColumn {
+    pub id: String,
+    pub name: Option<String>,
+    pub justify: Option<String>,
+    pub width: Option<f64>,
+    pub hide: bool,
+}
+
+/// Shared metadata for KiCad v11 generated tables (`stackup_table`, `drill_chart`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PcbGeneratedTableMeta {
+    pub units: Option<String>,
+    pub precision: Option<i64>,
+    pub columns: Vec<PcbGeneratedTableColumn>,
+    pub row_keys: Vec<(i64, String)>,
+}
+
+/// `(filter ...)` block on a KiCad v11 `(drill_chart ...)`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PcbDrillChartFilter {
+    pub plated: bool,
+    pub npth: bool,
+    pub vias: bool,
+    pub slots: bool,
+    pub backdrill: bool,
+    pub castellated: bool,
+}
+
+impl Default for PcbDrillChartFilter {
+    fn default() -> Self {
+        Self {
+            plated: true,
+            npth: true,
+            vias: true,
+            slots: true,
+            backdrill: true,
+            castellated: true,
+        }
+    }
+}
+
+/// Extra metadata specific to KiCad v11 `(drill_chart ...)` (`20260901`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PcbDrillChartMeta {
+    pub filter: Option<PcbDrillChartFilter>,
+    pub totals: Option<bool>,
+    pub symbol_column: Option<i64>,
+    pub row_shapes: Vec<(i64, i64)>,
+}
+
+/// KiCad v11 `(drill_map ...)` board item (`20260901`; typed object model only).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbDrillMap {
+    pub uuid: Option<String>,
+    pub locked: bool,
+    pub layer: String,
+    pub offset: PcbPoint,
+    pub size: f64,
+    pub span_all: bool,
+    pub span_start: Option<String>,
+    pub span_end: Option<String>,
+    pub span_backdrill: bool,
+    pub span_npth: bool,
+    pub outline_slots: bool,
+    pub guide_cross: bool,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbTable {
+    pub kind: PcbTableKind,
+    pub locked: bool,
     pub column_count: i64,
     pub layer: String,
     pub border_external: bool,
@@ -80,6 +174,9 @@ pub struct PcbTable {
     pub row_heights: Vec<f64>,
     pub cell_count: usize,
     pub uuid: Option<String>,
+    pub generated: Option<PcbGeneratedTableMeta>,
+    pub drill_chart: Option<PcbDrillChartMeta>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -97,6 +194,7 @@ pub struct PcbTableCell {
     pub locked: bool,
     pub knockout: bool,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -219,6 +317,13 @@ impl<'a> PcbView<'a> {
             .map(|span| board_variant_from_span(self.source, span, self.limits))
     }
 
+    pub fn net_chains(&self) -> impl Iterator<Item = Result<PcbNetChain, Error>> + '_ {
+        self.net_chains
+            .iter()
+            .filter(move |_| self.selection.contains(PcbFamily::NetChains))
+            .map(|span| net_chain_from_span(self.source, span, &self.net_resolver, self.limits))
+    }
+
     pub fn images(&self) -> impl Iterator<Item = Result<PcbImage, Error>> + '_ {
         self.images
             .iter()
@@ -287,6 +392,23 @@ impl<'a> PcbView<'a> {
             .iter()
             .filter(move |_| self.selection.contains(PcbFamily::Tables))
             .map(|indexed| table_cell_from_span(self.source, indexed, self.limits))
+    }
+
+    pub fn stackup_tables(&self) -> impl Iterator<Item = Result<PcbTable, Error>> + '_ {
+        self.tables()
+            .filter(|res| !matches!(res, Ok(t) if t.kind != PcbTableKind::StackupTable))
+    }
+
+    pub fn drill_charts(&self) -> impl Iterator<Item = Result<PcbTable, Error>> + '_ {
+        self.tables()
+            .filter(|res| !matches!(res, Ok(t) if t.kind != PcbTableKind::DrillChart))
+    }
+
+    pub fn drill_maps(&self) -> impl Iterator<Item = Result<PcbDrillMap, Error>> + '_ {
+        self.drill_maps
+            .iter()
+            .filter(move |_| self.selection.contains(PcbFamily::DrillMaps))
+            .map(|span| drill_map_from_span(self.source, span, self.limits))
     }
 
     /// Replace the existing layer of one uniquely identified top-level form.
@@ -445,6 +567,23 @@ pub(super) fn index_variants(
     Ok(())
 }
 
+pub(super) fn index_net_chains(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+    index: &mut PcbIndex,
+) -> Result<(), Error> {
+    let children = direct_children(source, span, limits.max_object_children, limits)?;
+    for child in children
+        .into_iter()
+        .filter(|child| child.head.as_deref() == Some("net_chain"))
+    {
+        bounded_push(&mut index.net_chains, child, limits.max_object_children)?;
+    }
+    index.counts.net_chains = index.net_chains.len();
+    Ok(())
+}
+
 pub(super) fn index_table(
     source: &str,
     span: &FormSpan,
@@ -510,6 +649,89 @@ fn board_variant_from_span(
     })
 }
 
+fn net_chain_from_span(
+    source: &str,
+    span: &FormSpan,
+    net_resolver: &NetResolver,
+    limits: PcbLimits,
+) -> Result<PcbNetChain, Error> {
+    let children = direct_children(source, span, limits.max_object_children, limits)?;
+    let name = optional_child_string(source, &children, "name")?.unwrap_or_default();
+    let mut members = Vec::new();
+    let mut terminal_pads = Vec::new();
+    for item in &children {
+        match item.head.as_deref() {
+            Some("members") => {
+                for entry in direct_children(source, item, limits.max_members, limits)? {
+                    collect_net_chain_member(source, &entry, net_resolver, limits, &mut members)?;
+                }
+            }
+            Some("terminal_pad") => {
+                if let Some(uuid) = first_string(source, item)? {
+                    terminal_pads.push(uuid);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(PcbNetChain {
+        name,
+        members,
+        terminal_pads,
+        source_range: span.range.clone(),
+    })
+}
+
+fn collect_net_chain_member(
+    source: &str,
+    entry: &FormSpan,
+    net_resolver: &NetResolver,
+    limits: PcbLimits,
+    members: &mut Vec<String>,
+) -> Result<(), Error> {
+    match entry.head.as_deref() {
+        Some("net") => {
+            if let Some(name) = decode_net_chain_net_ref(source, entry, net_resolver)? {
+                members.push(name);
+            }
+        }
+        Some("member") => {
+            for sub in direct_children(source, entry, limits.max_object_children, limits)? {
+                if sub.head.as_deref() == Some("net")
+                    && let Some(name) = decode_net_chain_net_ref(source, &sub, net_resolver)?
+                {
+                    members.push(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn decode_net_chain_net_ref(
+    source: &str,
+    span: &FormSpan,
+    net_resolver: &NetResolver,
+) -> Result<Option<String>, Error> {
+    let values = bounded_scalar_values(source, span, 2)?;
+    let Some(first) = values.first() else {
+        return Ok(None);
+    };
+    if first.kind == TokenKind::Integer {
+        let ordinal = parse_i64(first, span)?;
+        if let Some(second) = values.get(1) {
+            return Ok(Some(token_string(second)));
+        }
+        let resolved = net_resolver.resolve(PcbNetRef {
+            ordinal: Some(ordinal),
+            name: None,
+        });
+        return Ok(Some(resolved.name.unwrap_or_else(|| ordinal.to_string())));
+    }
+    Ok(Some(token_string(first)))
+}
+
 fn image_from_span(source: &str, span: &FormSpan, limits: PcbLimits) -> Result<PcbImage, Error> {
     let children = direct_children(source, span, limits.max_object_children, limits)?;
     let at = optional_point(source, &children, "at")?.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
@@ -523,6 +745,7 @@ fn image_from_span(source: &str, span: &FormSpan, limits: PcbLimits) -> Result<P
         locked: nested_bool(source, Some(span), "locked", limits)?,
         encoded_data_bytes: joined_data_bytes(source, &children, limits)?,
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -560,6 +783,7 @@ fn barcode_from_span(
             y: margins[1],
         },
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -570,10 +794,30 @@ fn table_from_span(
     limits: PcbLimits,
 ) -> Result<PcbTable, Error> {
     let span = &indexed.span;
+    let kind = match span.head.as_deref() {
+        Some("stackup_table") => PcbTableKind::StackupTable,
+        Some("drill_chart") => PcbTableKind::DrillChart,
+        _ => PcbTableKind::Table,
+    };
     let children = direct_children(source, span, limits.max_object_children, limits)?;
     let border = child(&children, "border");
     let separators = child(&children, "separators");
+    let locked = nested_bool(source, Some(span), "locked", limits)?;
+    let generated = if kind != PcbTableKind::Table {
+        Some(generated_table_meta_from_children(
+            source, &children, limits,
+        )?)
+    } else {
+        None
+    };
+    let drill_chart = if kind == PcbTableKind::DrillChart {
+        Some(drill_chart_meta_from_children(source, &children, limits)?)
+    } else {
+        None
+    };
     Ok(PcbTable {
+        kind,
+        locked,
         column_count: optional_child_i64(source, &children, "column_count")?.unwrap_or(1),
         layer: optional_child_string(source, &children, "layer")?
             .unwrap_or_else(|| "F.Cu".to_owned()),
@@ -585,6 +829,158 @@ fn table_from_span(
         row_heights: numeric_list(source, &children, "row_heights", limits)?,
         cell_count: indexed.cell_range.len(),
         uuid: optional_uuid(source, &children)?,
+        generated,
+        drill_chart,
+        custom_properties: custom_properties_from_children(source, &children)?,
+        source_range: span.range.clone(),
+    })
+}
+
+fn generated_table_meta_from_children(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<PcbGeneratedTableMeta, Error> {
+    let units = optional_child_string(source, children, "units")?;
+    let precision = optional_child_i64(source, children, "precision")?;
+    let mut columns = Vec::new();
+    for col_span in children
+        .iter()
+        .filter(|c| c.head.as_deref() == Some("column"))
+    {
+        let c_children = direct_children(source, col_span, limits.max_object_children, limits)?;
+        columns.push(PcbGeneratedTableColumn {
+            id: optional_child_string(source, &c_children, "id")?.unwrap_or_default(),
+            name: optional_child_string(source, &c_children, "name")?,
+            justify: optional_child_string(source, &c_children, "justify")?,
+            width: optional_child_f64(source, &c_children, "width")?,
+            hide: nested_bool(source, Some(col_span), "hide", limits)?,
+        });
+    }
+    let mut row_keys = Vec::new();
+    if let Some(rk_span) = child(children, "row_keys") {
+        for key_span in direct_children(source, rk_span, limits.max_object_children, limits)?
+            .into_iter()
+            .filter(|c| c.head.as_deref() == Some("key"))
+        {
+            let vals = scalar_values(source, &key_span)?;
+            if vals.len() >= 2
+                && let Ok(row) = token_string(&vals[0]).parse::<i64>()
+            {
+                row_keys.push((row, token_string(&vals[1])));
+            }
+        }
+    }
+    Ok(PcbGeneratedTableMeta {
+        units,
+        precision,
+        columns,
+        row_keys,
+    })
+}
+
+fn drill_chart_meta_from_children(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<PcbDrillChartMeta, Error> {
+    let filter = if let Some(f_span) = child(children, "filter") {
+        Some(PcbDrillChartFilter {
+            plated: nested_named_bool(source, Some(f_span), "plated", true, limits)?,
+            npth: nested_named_bool(source, Some(f_span), "npth", true, limits)?,
+            vias: nested_named_bool(source, Some(f_span), "vias", true, limits)?,
+            slots: nested_named_bool(source, Some(f_span), "slots", true, limits)?,
+            backdrill: nested_named_bool(source, Some(f_span), "backdrill", true, limits)?,
+            castellated: nested_named_bool(source, Some(f_span), "castellated", true, limits)?,
+        })
+    } else {
+        None
+    };
+    let totals = child(children, "totals")
+        .map(|t| {
+            Ok::<_, Error>(
+                scalar_values(source, t)?
+                    .first()
+                    .map(token_string)
+                    .is_none_or(|v| v != "no" && v != "false"),
+            )
+        })
+        .transpose()?;
+    let mut symbol_column = None;
+    let mut row_shapes = Vec::new();
+    if let Some(rs_span) = child(children, "row_shapes") {
+        let rs_children = direct_children(source, rs_span, limits.max_object_children, limits)?;
+        symbol_column = optional_child_i64(source, &rs_children, "column")?;
+        for shape_span in rs_children
+            .iter()
+            .filter(|c| c.head.as_deref() == Some("shape"))
+        {
+            let vals = scalar_values(source, shape_span)?;
+            if vals.len() >= 2
+                && let (Ok(row), Ok(idx)) = (
+                    token_string(&vals[0]).parse::<i64>(),
+                    token_string(&vals[1]).parse::<i64>(),
+                )
+            {
+                row_shapes.push((row, idx));
+            }
+        }
+    }
+    Ok(PcbDrillChartMeta {
+        filter,
+        totals,
+        symbol_column,
+        row_shapes,
+    })
+}
+
+fn drill_map_from_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<PcbDrillMap, Error> {
+    let children = direct_children(source, span, limits.max_object_children, limits)?;
+    let offset =
+        optional_point(source, &children, "offset")?.unwrap_or(PcbPoint { x: 0.0, y: 0.0 });
+    let mut span_all = true;
+    let mut span_start = None;
+    let mut span_end = None;
+    let mut span_backdrill = false;
+    let mut span_npth = false;
+    if let Some(span_form) = child(&children, "span") {
+        let tokens: Vec<String> = scalar_values(source, span_form)?
+            .iter()
+            .map(token_string)
+            .collect();
+        if tokens.as_slice() != ["all"] && !tokens.is_empty() {
+            span_all = false;
+            let mut layers = Vec::new();
+            for tok in &tokens {
+                match tok.as_str() {
+                    "backdrill" => span_backdrill = true,
+                    "npth" => span_npth = true,
+                    other => layers.push(other.to_owned()),
+                }
+            }
+            span_start = layers.first().cloned();
+            span_end = layers.get(1).cloned();
+        }
+    }
+    Ok(PcbDrillMap {
+        uuid: optional_uuid(source, &children)?,
+        locked: nested_bool(source, Some(span), "locked", limits)?,
+        layer: optional_child_string(source, &children, "layer")?
+            .unwrap_or_else(|| "F.Fab".to_owned()),
+        offset,
+        size: optional_child_f64(source, &children, "size")?.unwrap_or(1.5),
+        span_all,
+        span_start,
+        span_end,
+        span_backdrill,
+        span_npth,
+        outline_slots: nested_named_bool(source, Some(span), "outline_slots", true, limits)?,
+        guide_cross: nested_named_bool(source, Some(span), "guide_cross", false, limits)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -612,6 +1008,7 @@ fn table_cell_from_span(
         locked: nested_bool(source, Some(&indexed.span), "locked", limits)?,
         knockout: nested_bool(source, Some(&indexed.span), "knockout", limits)?,
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: indexed.span.range.clone(),
     })
 }

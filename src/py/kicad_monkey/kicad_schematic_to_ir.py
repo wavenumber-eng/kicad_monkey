@@ -3083,10 +3083,27 @@ def _image_bytes_from_b64(data_b64: str) -> bytes:
         return b""
 
 
+def _kicad_kiround_pos(value: float) -> int:
+    """Match KiCad's ``KiROUND`` half-away-from-zero rounding for non-negative values."""
+    return int(math.floor(value + 0.5))
+
+
 def _kicad_ppi_from_ppm(pixels_per_meter: int | float | None) -> int | None:
+    if pixels_per_meter is None or pixels_per_meter <= 100:
+        return None
+    ppi = _kicad_kiround_pos(float(pixels_per_meter) * 0.0254)
+    return ppi if ppi > 1 else None
+
+
+def _kicad_legacy_png_ppi_from_ppm(pixels_per_meter: int | None) -> int | None:
+    """Pre-20260623 PNG PPI via wx integer pixels/cm truncation (``BITMAP_BASE::GetLegacyPPI``)."""
     if pixels_per_meter is None or pixels_per_meter <= 0:
         return None
-    return int(round(float(pixels_per_meter) * 0.0254)) or None
+    pixels_per_cm = int(pixels_per_meter // 100)
+    if pixels_per_cm <= 1:
+        return None
+    ppi = _kicad_kiround_pos(float(pixels_per_cm) * 2.54)
+    return ppi if ppi > 1 else None
 
 
 def _kicad_bmp_ppi_from_ppm(pixels_per_meter: int | None) -> int | None:
@@ -3095,7 +3112,10 @@ def _kicad_bmp_ppi_from_ppm(pixels_per_meter: int | None) -> int | None:
     # wx's BMP loader exposes resolution as an integer pixels-per-cm option.
     # KiCad then multiplies that truncated value by 2.54 and rounds.
     pixels_per_cm = int(pixels_per_meter // 100)
-    return int(round(float(pixels_per_cm) * 2.54)) or None
+    if pixels_per_cm <= 1:
+        return None
+    ppi = _kicad_kiround_pos(float(pixels_per_cm) * 2.54)
+    return ppi if ppi > 1 else None
 
 
 def _jpeg_metadata(data: bytes) -> tuple[int, int, int | None, int | None] | None:
@@ -3121,13 +3141,12 @@ def _jpeg_metadata(data: bytes) -> tuple[int, int, int | None, int | None] | Non
             units = segment[7]
             density_x = int.from_bytes(segment[8:10], "big")
             density_y = int.from_bytes(segment[10:12], "big")
-            if density_x > 0 and density_y > 0:
-                if units == 1:  # pixels per inch
-                    ppi_x = int(round(float(density_x))) or None
-                    ppi_y = int(round(float(density_y))) or None
-                elif units == 2:  # pixels per centimeter
-                    ppi_x = int(round(float(density_x) * 2.54)) or None
-                    ppi_y = int(round(float(density_y) * 2.54)) or None
+            if units == 1:  # pixels per inch
+                ppi_x = density_x if density_x > 1 else None
+                ppi_y = density_y if density_y > 1 else None
+            elif units == 2:  # pixels per centimeter
+                ppi_x = _kicad_kiround_pos(float(density_x) * 2.54) if density_x > 1 else None
+                ppi_y = _kicad_kiround_pos(float(density_y) * 2.54) if density_y > 1 else None
         if marker in {
             0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
             0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
@@ -3188,7 +3207,9 @@ def _bmp_metadata(data: bytes) -> tuple[int, int, int | None, int | None] | None
     )
 
 
-def _image_metadata(data: bytes) -> tuple[str, int, int, int | None, int | None]:
+def _image_metadata(
+    data: bytes,
+) -> tuple[str, int, int, int | None, int | None, int | None]:
     if len(data) >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n"):
         width, height, ppm_x, ppm_y = _png_metadata(data)
         return (
@@ -3197,16 +3218,38 @@ def _image_metadata(data: bytes) -> tuple[str, int, int, int | None, int | None]
             height,
             _kicad_ppi_from_ppm(ppm_x),
             _kicad_ppi_from_ppm(ppm_y),
+            _kicad_legacy_png_ppi_from_ppm(ppm_x),
         )
     if len(data) >= 4 and data.startswith(b"\xFF\xD8"):
         meta = _jpeg_metadata(data)
         if meta is not None:
-            return "jpeg", meta[0], meta[1], meta[2], meta[3]
+            return "jpeg", meta[0], meta[1], meta[2], meta[3], None
     if len(data) >= 26 and data.startswith(b"BM"):
         meta = _bmp_metadata(data)
         if meta is not None:
-            return "bmp", meta[0], meta[1], meta[2], meta[3]
-    return "png", 0, 0, None, None
+            return "bmp", meta[0], meta[1], meta[2], meta[3], None
+    return "png", 0, 0, None, None, None
+
+
+def _migrated_schematic_image_scale(
+    scale: float,
+    file_version: int | None,
+    ppi_x: int | None,
+    legacy_ppi_x: int | None,
+) -> float:
+    """Apply KiCad's 3-era schematic image scale migration (``sch_io_kicad_sexpr_parser.cpp:4306-4320``)."""
+    if file_version is None:
+        return scale
+    effective_ppi = ppi_x if (ppi_x is not None and ppi_x > 1) else int(_SCHEMATIC_IMAGE_DPI)
+    if file_version <= 20230121:
+        return scale * float(effective_ppi) / _SCHEMATIC_IMAGE_DPI
+    if file_version < 20260623:
+        effective_legacy = (
+            legacy_ppi_x if (legacy_ppi_x is not None and legacy_ppi_x > 1) else effective_ppi
+        )
+        if effective_legacy > 0 and effective_ppi != effective_legacy:
+            return scale * float(effective_ppi) / float(effective_legacy)
+    return scale
 
 
 def _image_extent_nm(
@@ -3214,16 +3257,20 @@ def _image_extent_nm(
     scale: float,
     ppi: int | None = None,
 ) -> int:
-    if ppi and ppi > 0:
+    if ppi and ppi > 1:
         size_mm = float(size_px) * float(scale) * 25.4 / float(ppi)
     else:
         size_mm = float(size_px) * float(scale) * 25.4 / _SCHEMATIC_IMAGE_DPI
     return mm_to_nm(size_mm)
 
 
-def schematic_image_to_op(img: "SchImage") -> KiCadPlotterOp:
+def schematic_image_to_op(
+    img: "SchImage",
+    *,
+    file_version: int | None = None,
+) -> KiCadPlotterOp:
     data_b64 = _image_data_b64(img)
-    image_format, width_px, height_px, ppi_x, ppi_y = _image_metadata(
+    image_format, width_px, height_px, ppi_x, _ppi_y, legacy_ppi_x = _image_metadata(
         _image_bytes_from_b64(data_b64)
     )
     if width_px <= 0 or height_px <= 0:
@@ -3232,20 +3279,27 @@ def schematic_image_to_op(img: "SchImage") -> KiCadPlotterOp:
         # itself refuses the whole file (eeschema/sch_io/kicad_sexpr/
         # sch_io_kicad_sexpr_parser.cpp:4223-4224).
         raise ValueError("Unsupported or malformed schematic image")
-    scale = float(img.scale) if img.scale is not None else 1.0
+    raw_scale = float(img.scale) if img.scale is not None else 1.0
+    scale = _migrated_schematic_image_scale(raw_scale, file_version, ppi_x, legacy_ppi_x)
+    effective_ppi = ppi_x if (ppi_x is not None and ppi_x > 1) else int(_SCHEMATIC_IMAGE_DPI)
+    rotate_deg = float(img.rotate) if img.rotate is not None else 0.0
+    raw_opacity = float(img.opacity) if img.opacity is not None else 1.0
+    opacity = max(0.0, min(1.0, raw_opacity))
     return styled_plotter_op(
         KiCadPlotterOp.plot_image(
             x=mm_to_nm(img.at_x),
             y=mm_to_nm(img.at_y),
             width_nm=(
-                _image_extent_nm(width_px, scale, ppi_x) if width_px > 0 else 0
+                _image_extent_nm(width_px, scale, effective_ppi) if width_px > 0 else 0
             ),
             height_nm=(
-                _image_extent_nm(height_px, scale, ppi_y) if height_px > 0 else 0
+                _image_extent_nm(height_px, scale, effective_ppi) if height_px > 0 else 0
             ),
             scale=scale,
             image_data_b64=data_b64,
             image_format=image_format,
+            rotate_deg=rotate_deg,
+            opacity=opacity,
         ),
         stroke_color=LAYER_NOTES,
     )
@@ -3511,8 +3565,12 @@ def _rule_area_record(area: "SchRuleArea") -> Optional[KiCadPlotterRecord]:
     )
 
 
-def _image_record(img: "SchImage") -> KiCadPlotterRecord:
-    op = schematic_image_to_op(img)
+def _image_record(
+    img: "SchImage",
+    *,
+    file_version: int | None = None,
+) -> KiCadPlotterRecord:
+    op = schematic_image_to_op(img, file_version=file_version)
     return KiCadPlotterRecord(
         uuid=img.uuid or "",
         kind="image",
@@ -3711,14 +3769,34 @@ def _placed_pin_to_ops_kicad_plot(
     midpoint_y = (root_y + pos_y) // 2
     draws_name = bool(name and name != "~" and not pin_names_hide)
 
-    if getattr(pin, "number", "") and not pin_numbers_hide:
+    from .kicad_pin_maps import (
+        _measure_stroke_text_width_nm,
+        format_stacked_pin_display,
+        is_stacked_pin_notation,
+        layout_stacked_pin_summary_nm,
+        stacked_pin_icon_bars_nm,
+        stacked_pin_icon_size_nm,
+        summarize_stacked_pin_for_display,
+    )
+
+    pin_number = str(getattr(pin, "number", "") or "")
+    number_display = getattr(pin, "number_display", None)
+    summary = (
+        summarize_stacked_pin_for_display(pin_number, number_display)
+        if not pin_numbers_hide
+        else None
+    )
+    pin_length_nm = max(abs(root_x - pos_x), abs(root_y - pos_y))
+
+    if not pin_numbers_hide and (summary is not None or pin_number):
         kwargs = _pin_number_text_kwargs(
             pin.number_effects,
             default_line_width_nm=default_line_width_nm,
         )
         kwargs["h_align"] = KiCadHorizAlign.CENTER
         kwargs["v_align"] = KiCadVertAlign.BOTTOM
-        if _text_kwargs_have_visible_size(kwargs):
+        has_visible_num_size = _text_kwargs_have_visible_size(kwargs)
+        if has_visible_num_size or summary is not None:
             text_clearance_nm = _pin_text_clearance_nm(kwargs) + pin_text_offset_nm
 
             if pin_names_offset > 0 or not draws_name:
@@ -3733,17 +3811,99 @@ def _placed_pin_to_ops_kicad_plot(
                 num_y = midpoint_y
                 kwargs["v_align"] = KiCadVertAlign.TOP
 
-            from .kicad_pin_maps import format_stacked_pin_display
-
-            ops.append(
-                KiCadPlotterOp.text(
-                    x=num_x,
-                    y=num_y,
-                    text=format_stacked_pin_display(pin.number),
-                    orient_deg=text_orient,
-                    **kwargs,
+            if summary is not None:
+                head, tail = summary
+                num_size_nm = int(kwargs.get("size_y_nm", 0)) if has_visible_num_size else 0
+                name_kw_probe = apply_default_text_style(
+                    _effects_to_text_kwargs(pin.name_effects),
+                    LAYER_PINNAM,
+                    clamp_pen_width=False,
                 )
-            )
+                name_size_nm = (
+                    int(name_kw_probe.get("size_y_nm", 0))
+                    if _text_kwargs_have_visible_size(name_kw_probe)
+                    else 0
+                )
+                icon_size_nm = stacked_pin_icon_size_nm(num_size_nm, name_size_nm)
+                layout = layout_stacked_pin_summary_nm(
+                    head, tail, num_size_nm, icon_size_nm, pin_length_nm
+                )
+                vertical = not horizontal
+                v_align = kwargs["v_align"]
+                if v_align == KiCadVertAlign.BOTTOM:
+                    across = -(layout.extents_y // 2)
+                elif v_align == KiCadVertAlign.TOP:
+                    across = layout.extents_y // 2
+                else:
+                    across = 0
+                free_end_ahead = (horizontal and not pin_right) or (vertical and pin_down)
+                shift = layout.outward_shift if free_end_ahead else -layout.outward_shift
+
+                def _place(along: int, drop: int = 0) -> tuple[int, int]:
+                    a = along + shift
+                    if vertical:
+                        return num_x + across + drop, num_y - a
+                    return num_x + a, num_y + across + drop
+
+                if num_size_nm > 0 and head:
+                    hx, hy = _place(layout.head_start)
+                    head_kw = dict(kwargs)
+                    head_kw["h_align"] = KiCadHorizAlign.LEFT
+                    head_kw["v_align"] = KiCadVertAlign.CENTER
+                    ops.append(
+                        KiCadPlotterOp.text(
+                            x=hx,
+                            y=hy,
+                            text=head,
+                            orient_deg=text_orient,
+                            **head_kw,
+                        )
+                    )
+                if num_size_nm > 0 and tail and layout.tail_size > 0:
+                    tx, ty = _place(layout.tail_start, layout.tail_drop)
+                    tail_kw = dict(kwargs)
+                    tail_kw["h_align"] = KiCadHorizAlign.LEFT
+                    tail_kw["v_align"] = KiCadVertAlign.CENTER
+                    tail_kw["size_x_nm"] = layout.tail_size
+                    tail_kw["size_y_nm"] = layout.tail_size
+                    ops.append(
+                        KiCadPlotterOp.text(
+                            x=tx,
+                            y=ty,
+                            text=tail,
+                            orient_deg=text_orient,
+                            **tail_kw,
+                        )
+                    )
+                icx, icy = _place(layout.icon_center)
+                num_color = str(kwargs.get("color") or LAYER_PINNUM)
+                for bx1, by1, bx2, by2 in stacked_pin_icon_bars_nm(
+                    icx, icy, icon_size_nm, vertical=vertical
+                ):
+                    ops.append(
+                        styled_plotter_op(
+                            KiCadPlotterOp.rect(
+                                x1=bx1,
+                                y1=by1,
+                                x2=bx2,
+                                y2=by2,
+                                fill=KiCadFillType.FILLED_SHAPE,
+                                width_nm=0,
+                            ),
+                            stroke_color=num_color,
+                            fill_color=num_color,
+                        )
+                    )
+            else:
+                ops.append(
+                    KiCadPlotterOp.text(
+                        x=num_x,
+                        y=num_y,
+                        text=format_stacked_pin_display(pin_number, number_display),
+                        orient_deg=text_orient,
+                        **kwargs,
+                    )
+                )
 
     if draws_name:
         kwargs = apply_default_text_style(
@@ -3782,6 +3942,49 @@ def _placed_pin_to_ops_kicad_plot(
             name_y = midpoint_y
             kwargs["h_align"] = KiCadHorizAlign.CENTER
             kwargs["v_align"] = KiCadVertAlign.BOTTOM
+
+        if getattr(pin, "stack_icon_on_name", False) and is_stacked_pin_notation(pin_number):
+            name_size_nm = int(kwargs.get("size_y_nm", 1_270_000))
+            icon_size_nm = min(name_size_nm, 1_500_000)
+            reach = (icon_size_nm * 3) // 4
+            name_w = _measure_stroke_text_width_nm(name, int(kwargs.get("size_x_nm", name_size_nm)))
+            name_h = name_size_nm
+            vertical = not horizontal
+            if pin_names_offset > 0:
+                offset_nm = mm_to_nm(pin_names_offset)
+                step = offset_nm + name_w + reach
+                if horizontal:
+                    icx = root_x + (step if pin_right else -step)
+                    icy = root_y
+                else:
+                    icx = root_x
+                    icy = root_y + (step if pin_down else -step)
+            elif horizontal:
+                side = 1 if not pin_right else -1
+                icx = midpoint_x + side * (name_w // 2 + reach)
+                icy = root_y - pin_text_offset_nm - name_h // 2
+            else:
+                side = 1 if not pin_down else -1
+                icx = root_x - pin_text_offset_nm - name_h // 2
+                icy = midpoint_y + side * (name_w // 2 + reach)
+            name_color = str(kwargs.get("color") or LAYER_PINNAM)
+            for bx1, by1, bx2, by2 in stacked_pin_icon_bars_nm(
+                icx, icy, icon_size_nm, vertical=vertical
+            ):
+                ops.append(
+                    styled_plotter_op(
+                        KiCadPlotterOp.rect(
+                            x1=bx1,
+                            y1=by1,
+                            x2=bx2,
+                            y2=by2,
+                            fill=KiCadFillType.FILLED_SHAPE,
+                            width_nm=0,
+                        ),
+                        stroke_color=name_color,
+                        fill_color=name_color,
+                    )
+                )
 
         ops.append(
             KiCadPlotterOp.text(
@@ -5441,8 +5644,14 @@ def _append_schematic_graphics_records(
         )
     for area in getattr(schematic, "rule_areas", ()) or ():
         catch.keep(records, "rule_area", area, lambda: _rule_area_record(area))
+    file_version = getattr(schematic, "version", None)
     for img in getattr(schematic, "images", ()) or ():
-        catch.keep(records, "image", img, lambda: _image_record(img))
+        catch.keep(
+            records,
+            "image",
+            img,
+            lambda: _image_record(img, file_version=file_version),
+        )
     for table in getattr(schematic, "tables", ()) or ():
         catch.keep(
             records, "table", table, lambda: _table_record(table, project_vars=project_vars)

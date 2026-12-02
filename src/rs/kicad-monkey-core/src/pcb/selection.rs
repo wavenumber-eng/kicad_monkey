@@ -35,15 +35,19 @@ pub enum PcbFamily {
     FootprintEmbeddedFiles,
     /// Zones and rule areas owned by board footprints.
     FootprintZones,
+    /// Board-level net chains (`(net_chains (net_chain ...))`, KiCad v11 `20260512`).
+    NetChains,
+    /// Board-level live drill maps (`(drill_map ...)`, KiCad v11 `20260901`).
+    DrillMaps,
 }
 
 /// A compact, allocation-free set of requested PCB families.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PcbSelection(u32);
+pub struct PcbSelection(u64);
 
 impl PcbSelection {
-    const FAMILY_COUNT: u32 = PcbFamily::FootprintZones as u32 + 1;
-    const ALL_MASK: u32 = (1 << Self::FAMILY_COUNT) - 1;
+    const FAMILY_COUNT: u32 = PcbFamily::DrillMaps as u32 + 1;
+    const ALL_MASK: u64 = (1u64 << Self::FAMILY_COUNT) - 1;
 
     pub const fn none() -> Self {
         Self(0)
@@ -103,7 +107,8 @@ impl PcbSelection {
             | family_mask(PcbFamily::Vias)
             | family_mask(PcbFamily::Zones)
             | family_mask(PcbFamily::FootprintZones)
-            | family_mask(PcbFamily::Arcs),
+            | family_mask(PcbFamily::Arcs)
+            | family_mask(PcbFamily::NetChains),
     );
 
     const fn intersects(self, other: Self) -> bool {
@@ -117,6 +122,6 @@ impl Default for PcbSelection {
     }
 }
 
-const fn family_mask(family: PcbFamily) -> u32 {
-    1 << family as u32
+const fn family_mask(family: PcbFamily) -> u64 {
+    1u64 << family as u32
 }

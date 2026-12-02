@@ -8,7 +8,7 @@ from typing import Any, List, Optional, TYPE_CHECKING
 from .kicad_ellipse_math import ellipse_bounds_mm
 from .kicad_line_ending import LineEnding, append_line_endings, parse_line_endings
 from .kicad_primitives import Stroke
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_sexpr import SexpList
 from .kicad_sym_rectangle import SymFill
 
@@ -30,6 +30,7 @@ class SymEllipse:
     private: bool = False
     uuid: Optional[str] = None
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -59,6 +60,7 @@ class SymEllipse:
             private=private,
             uuid=uuid or None,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -75,6 +77,7 @@ class SymEllipse:
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', self.uuid or ''])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -106,6 +109,7 @@ class SymEllipseArc:
     end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
     uuid: Optional[str] = None
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -145,6 +149,7 @@ class SymEllipseArc:
             end_shape=end_shape,
             uuid=uuid or None,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
         )
@@ -164,6 +169,7 @@ class SymEllipseArc:
         result.append(self.fill.to_sexp())
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', self.uuid or ''])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

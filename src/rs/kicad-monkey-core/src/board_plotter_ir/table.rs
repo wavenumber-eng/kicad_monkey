@@ -14,7 +14,7 @@ use super::{
     BoardPlotLimits, BoardPlotRecord, BoardTableOperation, BoardTableRecord, BoardTextVariables,
     BudgetTracker, input_point_limit_error, layerless_segment, limit_error,
 };
-use crate::pcb::{PcbTable, PcbTableCell, PcbView};
+use crate::pcb::{PcbDrillSymbolProfile, PcbTable, PcbTableCell, PcbView};
 use crate::plotter_ir::{child, mm_to_nm};
 use crate::plotter_text_cache::{PlotterTextCacheSession, PlotterTextLayout};
 use crate::plotter_types::PlotterOperation;
@@ -49,10 +49,15 @@ pub(super) fn decoded_tables(
     Ok((tables, cells, points))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "board table lowering carries source, tables, cells, drill profile, variables, budget, cache, and limits"
+)]
 pub(super) fn table_records(
     source: &str,
     tables: &[PcbTable],
     cells: &[PcbTableCell],
+    drill_profile: Option<&PcbDrillSymbolProfile>,
     variables: &BoardTextVariables,
     budget: &mut BudgetTracker,
     text_cache: Option<&PlotterTextCacheSession<'_>>,
@@ -78,6 +83,7 @@ pub(super) fn table_records(
             source,
             table,
             table_cells,
+            drill_profile,
             variables,
             budget,
             text_cache,
@@ -91,10 +97,15 @@ pub(super) fn table_records(
     Ok(records)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "table record lowering mirrors table_records inputs"
+)]
 fn table_record(
     source: &str,
     table: &PcbTable,
     cells: &[PcbTableCell],
+    drill_profile: Option<&PcbDrillSymbolProfile>,
     variables: &BoardTextVariables,
     budget: &mut BudgetTracker,
     text_cache: Option<&PlotterTextCacheSession<'_>>,
@@ -118,6 +129,9 @@ fn table_record(
         border_width,
     )?;
     budget.charge(geometry_count, 0)?;
+
+    // KiCad v11 drill_chart row_shapes curated markers (Phase 1 before cell texts)
+    append_drill_chart_markers(&mut operations, table, cells, drill_profile, budget)?;
 
     for (cell_index, cell) in cells.iter().enumerate() {
         let context = TableCellContext {
@@ -257,6 +271,124 @@ fn append_geometry(
             ([min_x, max_y], [min_x, min_y]),
         ] {
             push_segment(operations, start, end, border_width, &table.layer)?;
+        }
+    }
+    Ok(())
+}
+
+/// KiCad `DRILL_MARKERS::curated[]` (`common/plotters/drill_markers.cpp:108`).
+const DRILL_MARKER_CURATED: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 16];
+
+fn drill_marker_pattern(shape_index: i64) -> u8 {
+    let shape_id = usize::try_from(shape_index)
+        .ok()
+        .and_then(|idx| DRILL_MARKER_CURATED.get(idx).copied())
+        .unwrap_or(DRILL_MARKER_CURATED[0]);
+    match shape_id {
+        0 => 0o003,  // X
+        1 => 0o100,  // O
+        2 => 0o014,  // +
+        3 => 0o040,  // Sq
+        4 => 0o020,  // Lz
+        5 => 0o103,  // X O
+        6 => 0o017,  // X +
+        8 => 0o023,  // X Lz
+        9 => 0o114,  // O +
+        10 => 0o140, // O Sq
+        12 => 0o054, // + Sq
+        16 => 0o143, // X O Sq
+        _ => 0o100,
+    }
+}
+
+fn append_drill_chart_markers(
+    operations: &mut Vec<BoardTableOperation>,
+    table: &PcbTable,
+    cells: &[PcbTableCell],
+    drill_profile: Option<&PcbDrillSymbolProfile>,
+    budget: &mut BudgetTracker,
+) -> Result<(), Error> {
+    let Some(chart) = &table.drill_chart else {
+        return Ok(());
+    };
+    let Some(sym_col) = chart.symbol_column.filter(|&c| c >= 0) else {
+        return Ok(());
+    };
+    if chart.row_shapes.is_empty() || table.column_count <= 0 {
+        return Ok(());
+    }
+    let sym_size = drill_profile.map_or(1.5, |p| p.size);
+    let sym_width = drill_profile.map_or(0.15, |p| p.width);
+    for &(row_idx, shape_idx) in &chart.row_shapes {
+        let Some(cell_idx) = row_idx
+            .checked_mul(table.column_count)
+            .and_then(|base| base.checked_add(sym_col))
+            .and_then(|idx| usize::try_from(idx).ok())
+        else {
+            continue;
+        };
+        let Some(cell) = cells.get(cell_idx) else {
+            continue;
+        };
+        let box_w = (cell.end.x - cell.start.x).abs();
+        let box_h = (cell.end.y - cell.start.y).abs();
+        let radius = (sym_size / 2.0).min(box_w.min(box_h) / 3.0);
+        if !radius.is_finite() || radius <= 0.0 {
+            continue;
+        }
+        let cx = (cell.start.x + cell.end.x) / 2.0;
+        let cy = (cell.start.y + cell.end.y) / 2.0;
+        let pat = drill_marker_pattern(shape_idx);
+        let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        if pat & 0o001 != 0 {
+            segs.push(([cx - radius, cy - radius], [cx + radius, cy + radius]));
+        }
+        if pat & 0o002 != 0 {
+            segs.push(([cx + radius, cy - radius], [cx - radius, cy + radius]));
+        }
+        if pat & 0o004 != 0 {
+            segs.push(([cx, cy - radius], [cx, cy + radius]));
+        }
+        if pat & 0o010 != 0 {
+            segs.push(([cx - radius, cy], [cx + radius, cy]));
+        }
+        if pat & 0o020 != 0 {
+            let pts = [
+                [cx, cy + radius],
+                [cx + radius, cy],
+                [cx, cy - radius],
+                [cx - radius, cy],
+            ];
+            for i in 0..4 {
+                segs.push((pts[i], pts[(i + 1) % 4]));
+            }
+        }
+        if pat & 0o040 != 0 {
+            let s = radius / std::f64::consts::SQRT_2;
+            let pts = [
+                [cx + s, cy + s],
+                [cx + s, cy - s],
+                [cx - s, cy - s],
+                [cx - s, cy + s],
+            ];
+            for i in 0..4 {
+                segs.push((pts[i], pts[(i + 1) % 4]));
+            }
+        }
+        if pat & 0o100 != 0 {
+            const STEPS: usize = 16;
+            let pts: [[f64; 2]; STEPS] = std::array::from_fn(|i| {
+                let theta = 2.0 * std::f64::consts::PI * (i as f64) / (STEPS as f64);
+                [cx + radius * theta.cos(), cy + radius * theta.sin()]
+            });
+            for i in 0..STEPS {
+                segs.push((pts[i], pts[(i + 1) % STEPS]));
+            }
+        }
+        budget.ensure_capacity(segs.len(), 0)?;
+        for (start, end) in segs {
+            push_segment(operations, start, end, sym_width, &table.layer)?;
+            budget.charge(1, 0)?;
         }
     }
     Ok(())

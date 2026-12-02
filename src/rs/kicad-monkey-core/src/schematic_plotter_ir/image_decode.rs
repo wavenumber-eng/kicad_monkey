@@ -28,6 +28,39 @@ pub(crate) struct ImageMetadata {
     pub height: u32,
     pub ppi_x: Option<u32>,
     pub ppi_y: Option<u32>,
+    /// Pre-20260623 PNG PPI computed via integer-truncated pixels/cm (`BITMAP_BASE::GetLegacyPPI`).
+    pub legacy_ppi_x: Option<u32>,
+}
+
+impl ImageMetadata {
+    /// Effective horizontal PPI used for both axes (`BITMAP_BASE::m_ppi`, fallback 300).
+    pub(crate) fn effective_ppi(&self) -> u32 {
+        self.ppi_x.filter(|&ppi| ppi > 1).unwrap_or(300)
+    }
+
+    /// Legacy truncated horizontal PPI (`BITMAP_BASE::GetLegacyPPI`).
+    pub(crate) fn effective_legacy_ppi(&self) -> u32 {
+        self.legacy_ppi_x
+            .filter(|&ppi| ppi > 1)
+            .unwrap_or_else(|| self.effective_ppi())
+    }
+}
+
+/// Apply KiCad's 3-era schematic image scale migration (`sch_io_kicad_sexpr_parser.cpp:4306-4320`).
+pub(crate) fn migrated_schematic_scale(scale: f64, version: i64, metadata: &ImageMetadata) -> f64 {
+    let ppi = metadata.effective_ppi();
+    if version <= 20_230_121 {
+        scale * f64::from(ppi) / 300.0
+    } else if version < 20_260_623 {
+        let legacy = metadata.effective_legacy_ppi();
+        if legacy > 0 && ppi != legacy {
+            scale * f64::from(ppi) / f64::from(legacy)
+        } else {
+            scale
+        }
+    } else {
+        scale
+    }
 }
 
 pub(crate) fn decode_base64(value: &str) -> Result<Vec<u8>, Error> {
@@ -144,6 +177,7 @@ fn png_metadata(data: &[u8]) -> Result<ImageMetadata, Error> {
         height,
         ppi_x: ppm_x.and_then(ppm_to_ppi),
         ppi_y: ppm_y.and_then(ppm_to_ppi),
+        legacy_ppi_x: ppm_x.and_then(legacy_png_ppm_to_ppi),
     })
 }
 
@@ -177,12 +211,12 @@ fn jpeg_metadata(data: &[u8]) -> Result<ImageMetadata, Error> {
             if x > 0 && y > 0 {
                 match segment[7] {
                     1 => {
-                        ppi_x = Some(x);
-                        ppi_y = Some(y);
+                        ppi_x = (x > 1).then_some(x);
+                        ppi_y = (y > 1).then_some(y);
                     }
                     2 => {
-                        ppi_x = nonzero((x as f64 * 2.54).round_ties_even() as u32);
-                        ppi_y = nonzero((y as f64 * 2.54).round_ties_even() as u32);
+                        ppi_x = (x > 1).then(|| kiround_u32(x as f64 * 2.54)).flatten();
+                        ppi_y = (y > 1).then(|| kiround_u32(y as f64 * 2.54)).flatten();
                     }
                     _ => {}
                 }
@@ -217,6 +251,7 @@ fn jpeg_metadata(data: &[u8]) -> Result<ImageMetadata, Error> {
                 height,
                 ppi_x,
                 ppi_y,
+                legacy_ppi_x: None,
             });
         }
         offset = end;
@@ -254,11 +289,30 @@ fn bmp_metadata(data: &[u8]) -> Result<ImageMetadata, Error> {
         height,
         ppi_x,
         ppi_y,
+        legacy_ppi_x: None,
     })
 }
 
+fn kiround_u32(value: f64) -> Option<u32> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    nonzero((value + 0.5).floor() as u32)
+}
+
 fn ppm_to_ppi(ppm: u32) -> Option<u32> {
-    nonzero((ppm as f64 * 0.0254).round_ties_even() as u32)
+    if ppm <= 100 {
+        return None;
+    }
+    kiround_u32(ppm as f64 * 0.0254)
+}
+
+fn legacy_png_ppm_to_ppi(ppm: u32) -> Option<u32> {
+    let px_per_cm = ppm / 100;
+    if px_per_cm <= 1 {
+        return None;
+    }
+    kiround_u32(px_per_cm as f64 * 2.54)
 }
 
 fn bmp_ppm_to_ppi(ppm: i32) -> Option<u32> {
@@ -266,7 +320,10 @@ fn bmp_ppm_to_ppi(ppm: i32) -> Option<u32> {
         return None;
     }
     let pixels_per_cm = ppm as u32 / 100;
-    nonzero((pixels_per_cm as f64 * 2.54).round_ties_even() as u32)
+    if pixels_per_cm <= 1 {
+        return None;
+    }
+    kiround_u32(pixels_per_cm as f64 * 2.54)
 }
 
 fn nonzero(value: u32) -> Option<u32> {

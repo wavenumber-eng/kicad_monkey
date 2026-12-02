@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 from ._api_markers import public_api
 from .kicad_defaults import KICAD_DEFAULT_TEXT_SIZE_MM
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, append_custom_properties, take_custom_properties
 from .kicad_base import unquote_string
 from .kicad_primitives import Effects
 from .kicad_sch_enums import PropertyId
@@ -56,6 +56,7 @@ class SymProperty:
     _do_not_autoplace_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -114,6 +115,7 @@ class SymProperty:
             _do_not_autoplace_explicit_no=do_not_autoplace_explicit_no,
             _hide_on_self=hide_on_self,
             _hide_explicit_no=hide_explicit_no,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -171,6 +173,7 @@ class SymProperty:
                 effects_emit = self.effects.to_sexp()
             result.append(effects_emit)
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

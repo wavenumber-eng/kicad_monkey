@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from .kicad_footprint import KiCadFootprint
     from .kicad_geometry import BoundingBox, SvgRenderContext, TextParams
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import (
     FRONT_SILKSCREEN_LAYER,
     find_element,
@@ -59,6 +59,7 @@ class FpText:
     _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -112,6 +113,7 @@ class FpText:
             _hide_on_self=hide_on_self,
             _hide_explicit_no=hide_explicit_no,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -295,5 +297,6 @@ class FpText:
         elif self.render_cache_error and self._raw_sexp is not None:
             result.append(find_element(self._raw_sexp, 'render_cache'))
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result

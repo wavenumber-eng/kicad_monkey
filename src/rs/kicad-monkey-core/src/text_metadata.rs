@@ -7,7 +7,7 @@ use crate::sexpr::{Error, ErrorKind, ErrorPhase, Position, Sexp};
 const DEFAULT_TEXT_SIZE_MM: f64 = 1.27;
 
 /// An optional RGBA color authored in a KiCad font or stroke block.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KiCadColor {
     pub red: i64,
     pub green: i64,

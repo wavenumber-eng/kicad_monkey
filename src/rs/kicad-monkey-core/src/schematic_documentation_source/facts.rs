@@ -687,3 +687,26 @@ pub(super) fn group(
         locked: bool_field(fields, "locked", budget)?,
     })
 }
+pub(super) fn custom_properties(
+    fields: &Fields<'_>,
+    budget: &mut Budget<'_>,
+) -> Result<BTreeMap<String, String>, SourceBundleError> {
+    let mut props = BTreeMap::new();
+    for span in fields
+        .spans
+        .iter()
+        .filter(|span| span.head.as_deref() == Some("custom_property"))
+    {
+        let slice = &fields.source[span.range.clone()];
+        budget.preflight(slice)?;
+        budget.scan(slice.len())?;
+        let form = parse(slice).map_err(|error| sexpr_error(fields.path, error))?;
+        let items = list(&form);
+        if items.len() >= 3
+            && let (Some(key), Some(val)) = (text(&items[1]), text(&items[2]))
+        {
+            props.insert(key.to_owned(), val.to_owned());
+        }
+    }
+    Ok(props)
+}

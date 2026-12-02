@@ -1141,7 +1141,14 @@ fn append_annotation_scope(
             profile.graphics_and_rule_areas_ns = elapsed_ns(graphics_started);
         }
         let images_started = profile.is_some().then(Instant::now);
-        append_image_records(build.source, graphic_spans, budget, records)?;
+        let header_version = records
+            .first()
+            .and_then(|record| match record {
+                SchematicPlotRecord::SheetHeader(header) => Some(header.version),
+                _ => None,
+            })
+            .unwrap_or(DEFAULT_VERSION);
+        append_image_records(build.source, header_version, graphic_spans, budget, records)?;
         if let Some(profile) = profile.as_deref_mut() {
             profile.images_ns = elapsed_ns(images_started);
         }

@@ -16,7 +16,14 @@ if TYPE_CHECKING:
     from .kicad_geometry import TextParams
 
 from .kicad_sexpr import QuotedString, SexpList, _RoundTripFloat
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import (
+    SexpReader,
+    append_custom_properties,
+    append_unclaimed,
+    parse_custom_properties,
+    parse_uuid_field,
+    take_custom_properties,
+)
 from .kicad_base import (
     FRONT_COPPER_LAYER,
     FRONT_SILKSCREEN_LAYER,
@@ -417,6 +424,7 @@ class Barcode:
     knockout: bool = False
     margins: BarcodeMargins = field(default_factory=BarcodeMargins)
     uuid: Optional[str] = None
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -437,6 +445,7 @@ class Barcode:
         ecc_raw = reader.take_value("ecc_level")
         ecc_level = unquote_string(ecc_raw) or None if ecc_raw is not None else None
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value("uuid"))
+        custom_properties = take_custom_properties(reader)
         return cls(
             at_x=float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0,
             at_y=float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0,
@@ -453,6 +462,7 @@ class Barcode:
             knockout=_parse_yes_no_bool(knockout_elem, False),
             margins=BarcodeMargins.from_sexp(margins_elem),
             uuid=uuid or None,
+            custom_properties=custom_properties,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -478,6 +488,7 @@ class Barcode:
             result.append(margins_elem)
         if self.uuid or self._has_empty_uuid:
             result.append(["uuid", QuotedString(self.uuid or "")])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -566,6 +577,7 @@ class FootprintVariant:
     exclude_from_bom: Optional[bool] = None
     exclude_from_pos_files: Optional[bool] = None
     fields: List[FootprintVariantField] = field(default_factory=list)
+    exclude_from_sim: Optional[bool] = field(default=None, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -576,6 +588,7 @@ class FootprintVariant:
         dnp_elem = reader.take_last("dnp")
         bom_elem = reader.take_last("exclude_from_bom")
         pos_elem = reader.take_last("exclude_from_pos_files")
+        sim_elem = reader.take_last("exclude_from_sim")
         fields = [
             FootprintVariantField.from_sexp(field_elem)
             for field_elem in reader.take_all("field")
@@ -585,6 +598,7 @@ class FootprintVariant:
             dnp=_parse_yes_no_bool(dnp_elem, False) if dnp_elem is not None else None,
             exclude_from_bom=_parse_yes_no_bool(bom_elem, False) if bom_elem is not None else None,
             exclude_from_pos_files=_parse_yes_no_bool(pos_elem, False) if pos_elem is not None else None,
+            exclude_from_sim=_parse_yes_no_bool(sim_elem, False) if sim_elem is not None else None,
             fields=fields,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp,
@@ -605,8 +619,105 @@ class FootprintVariant:
                     "yes" if self.exclude_from_pos_files else "no",
                 ]
             )
+        if self.exclude_from_sim is not None:
+            result.append(
+                ["exclude_from_sim", "yes" if self.exclude_from_sim else "no"]
+            )
         for field_override in self.fields:
             result.append(field_override.to_sexp())
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class NetChain:
+    """KiCad v11 (20260512) board-level ``(net_chain ...)`` entry under ``(net_chains ...)``."""
+
+    name: str
+    members: List[str] = field(default_factory=list)
+    terminal_pads: List[str] = field(default_factory=list)
+    _member_ordinals: List[Optional[int]] = field(
+        default_factory=list, repr=False, compare=False, kw_only=True
+    )
+    _unknown_sexp: List[Any] = field(
+        default_factory=list, repr=False, compare=False, kw_only=True
+    )
+    _raw_sexp: Optional[list] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+
+    @classmethod
+    def _parse_net_entry(cls, elem: list) -> Optional[tuple[str, Optional[int]]]:
+        if len(elem) < 2:
+            return None
+        first = elem[1]
+        if isinstance(first, int):
+            if len(elem) >= 3:
+                return (unquote_string(elem[2]), first)
+            return (str(first), first)
+        if isinstance(first, str) and not isinstance(first, QuotedString):
+            try:
+                ordinal = int(first)
+            except ValueError:
+                return (first, None)
+            if len(elem) >= 3:
+                return (unquote_string(elem[2]), ordinal)
+            return (first, ordinal)
+        return (unquote_string(first), None)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> "NetChain":
+        reader = SexpReader(sexp, start_index=1)
+        name = unquote_string(reader.take_value("name", ""))
+        members: List[str] = []
+        member_ordinals: List[Optional[int]] = []
+        for members_elem in reader.take_all("members"):
+            for entry in members_elem[1:]:
+                if not isinstance(entry, list) or not entry:
+                    continue
+                if entry[0] == "net":
+                    parsed = cls._parse_net_entry(entry)
+                    if parsed is not None:
+                        members.append(parsed[0])
+                        member_ordinals.append(parsed[1])
+                elif entry[0] == "member":
+                    for sub in entry[1:]:
+                        if isinstance(sub, list) and sub and sub[0] == "net":
+                            parsed = cls._parse_net_entry(sub)
+                            if parsed is not None:
+                                members.append(parsed[0])
+                                member_ordinals.append(parsed[1])
+        terminal_pads: List[str] = []
+        for tp in reader.take_all("terminal_pad"):
+            if len(tp) >= 2:
+                terminal_pads.append(unquote_string(tp[1]))
+        return cls(
+            name=name,
+            members=members,
+            terminal_pads=terminal_pads,
+            _member_ordinals=member_ordinals,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def resolve_member_ordinals(self, net_name_by_id: dict[int, str]) -> None:
+        if not self._member_ordinals:
+            return
+        for idx, ordinal in enumerate(self._member_ordinals):
+            if ordinal is not None and idx < len(self.members):
+                resolved = net_name_by_id.get(ordinal)
+                if resolved:
+                    self.members[idx] = resolved
+
+    def to_sexp(self) -> list:
+        result: list = ["net_chain", ["name", QuotedString(self.name)]]
+        if self.members:
+            members_elem: list = ["members"]
+            for member in self.members:
+                members_elem.append(["net", QuotedString(member)])
+            result.append(members_elem)
+        for pad_uuid in self.terminal_pads:
+            result.append(["terminal_pad", QuotedString(pad_uuid)])
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -686,6 +797,7 @@ class GeneratedObject:
     locked: bool = False
     properties: List[GeneratedProperty] = field(default_factory=list)
     members: List[str] = field(default_factory=list)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_members: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_atoms: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -703,8 +815,9 @@ class GeneratedObject:
         members_elem = find_element(sexp, "members")
         has_members = members_elem is not None
         members = [unquote_string(token) for token in members_elem[1:]] if members_elem else []
+        custom_properties = parse_custom_properties(find_all_elements(sexp, "custom_property"))
 
-        known_elements = {"id", "type", "name", "layer", "locked", "members"}
+        known_elements = {"id", "type", "name", "layer", "locked", "members", "custom_property"}
         properties = [
             GeneratedProperty.from_sexp(elem)
             for elem in sexp[1:]
@@ -723,6 +836,7 @@ class GeneratedObject:
             locked=locked,
             properties=properties,
             members=members,
+            custom_properties=custom_properties,
             _has_members=has_members,
             _unknown_atoms=unknown_atoms,
             _raw_sexp=sexp,
@@ -748,6 +862,7 @@ class GeneratedObject:
             result.append(prop.to_sexp())
         if self.members or self._has_members:
             result.append(["members"] + list(self.members))
+        append_custom_properties(result, self.custom_properties)
         for atom in self._unknown_atoms:
             result.append(atom)
         return result
@@ -1110,6 +1225,7 @@ class Dimension:
     format: DimensionFormat = field(default_factory=DimensionFormat)
     style: DimensionStyle = field(default_factory=DimensionStyle)
     gr_text: Optional[GrText] = None
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -1379,6 +1495,7 @@ class Dimension:
         gr_text = GrText.from_sexp(gr_text_elem) if gr_text_elem else None
         locked_present, locked_val, _ = reader.take_flag('locked')
         locked = bool(locked_val) if locked_present else False
+        custom_properties = take_custom_properties(reader)
 
         return cls(
             dimension_type=dimension_type,
@@ -1392,6 +1509,7 @@ class Dimension:
             format=format_obj,
             style=style_obj,
             gr_text=gr_text,
+            custom_properties=custom_properties,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
@@ -1422,6 +1540,7 @@ class Dimension:
         if self.gr_text:
             result.append(self.gr_text.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -1447,6 +1566,7 @@ class Image:
     locked: bool = False
     data: str = ""  # Base64 encoded image data
     uuid: Optional[str] = None
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -1474,6 +1594,7 @@ class Image:
             data = "".join(unquote_string(s) for s in data_elem[1:])
 
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        custom_properties = take_custom_properties(reader)
 
         return cls(
             at_x=at_x, at_y=at_y,
@@ -1484,6 +1605,7 @@ class Image:
             locked=locked,
             data=data,
             uuid=uuid,
+            custom_properties=custom_properties,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
@@ -1508,6 +1630,7 @@ class Image:
             result.append(data_elem)
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -1586,6 +1709,7 @@ class TableCell:
     effects: Optional[Effects] = None
     render_cache: Optional[RenderCache] = None
     uuid: Optional[str] = None
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
@@ -1625,6 +1749,7 @@ class TableCell:
         ko_present, ko_val, _ = reader.take_flag('knockout')
         knockout = bool(ko_val) if ko_present else False
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        custom_properties = take_custom_properties(reader)
 
         return cls(
             text=text,
@@ -1639,6 +1764,7 @@ class TableCell:
             effects=effects,
             render_cache=render_cache,
             uuid=uuid,
+            custom_properties=custom_properties,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
@@ -1667,6 +1793,7 @@ class TableCell:
             result.append(self.effects.to_sexp())
         if self.render_cache:
             result.append(self.render_cache.to_sexp())
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -1736,6 +1863,8 @@ class Table:
     row_heights: List[float] = field(default_factory=list)
     cells: List[TableCell] = field(default_factory=list)
     uuid: Optional[str] = None
+    locked: bool = False
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _border_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _separators_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
@@ -1797,6 +1926,9 @@ class Table:
                 cells.append(TableCell.from_sexp(cell_elem))
 
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
+        custom_properties = take_custom_properties(reader)
 
         return cls(
             column_count=column_count,
@@ -1811,6 +1943,8 @@ class Table:
             row_heights=row_heights,
             cells=cells,
             uuid=uuid,
+            locked=locked,
+            custom_properties=custom_properties,
             _has_empty_uuid=has_empty_uuid,
             _border_unknown=border_unknown,
             _separators_unknown=separators_unknown,
@@ -1818,12 +1952,8 @@ class Table:
             _raw_sexp=sexp
         )
 
-    def to_sexp(self) -> list:
-        result = ['table',
-                  ['column_count', self.column_count],
-                  ['layer', QuotedString(self.layer)]]
-
-        # Border
+    def _append_table_body_sexp(self, result: SexpList) -> None:
+        result.append(['column_count', self.column_count])
         border: SexpList = ['border']
         border.append(['external', 'yes' if self.border_external else 'no'])
         border.append(['header', 'yes' if self.border_header else 'no'])
@@ -1832,7 +1962,6 @@ class Table:
         append_unclaimed(border, self._border_unknown)
         result.append(border)
 
-        # Separators
         sep: SexpList = ['separators']
         sep.append(['rows', 'yes' if self.separators_rows else 'no'])
         sep.append(['cols', 'yes' if self.separators_cols else 'no'])
@@ -1841,21 +1970,498 @@ class Table:
         append_unclaimed(sep, self._separators_unknown)
         result.append(sep)
 
-        # Widths and heights
         if self.column_widths:
             result.append(['column_widths'] + self.column_widths)
         if self.row_heights:
             result.append(['row_heights'] + self.row_heights)
 
-        # Cells
         if self.cells:
             cells_elem: SexpList = ['cells']
             for cell in self.cells:
                 cells_elem.append(cell.to_sexp())
             result.append(cells_elem)
 
+        append_custom_properties(result, self.custom_properties)
+        append_unclaimed(result, self._unknown_sexp)
+
+    def to_sexp(self) -> list:
+        result: SexpList = ['table']
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid or '')])
+        if self.locked:
+            result.append(['locked', 'yes'])
+        result.append(['layer', QuotedString(self.layer)])
+        self._append_table_body_sexp(result)
+        return result
+
+
+# -----------------------------------------------------------------------------
+# KiCad v11 Live Tables, Drill Symbol Profile, and Drill Map (20260901 / 20261030)
+# -----------------------------------------------------------------------------
+
+
+@dataclass
+class DrillSymbolAssignment:
+    """One ``(assignment (key "...") (mark shape <idx>|letter "<c>"|none) [(descr "...")])`` entry."""
+
+    key: str = ""
+    mark_mode: str = "shape"  # shape | letter | none
+    shape_index: Optional[int] = None
+    letter: Optional[str] = None
+    descr: Optional[str] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'DrillSymbolAssignment':
+        reader = SexpReader(sexp, start_index=1)
+        key = unquote_string(reader.take_value('key', ''))
+        mark_mode = 'shape'
+        shape_index: Optional[int] = None
+        letter: Optional[str] = None
+        mark_elem = reader.take_last('mark')
+        if mark_elem and len(mark_elem) > 1:
+            mark_mode = unquote_string(mark_elem[1])
+            if len(mark_elem) > 2:
+                if mark_mode == 'shape':
+                    shape_index = int(mark_elem[2])
+                elif mark_mode == 'letter':
+                    letter = unquote_string(mark_elem[2])
+        descr_val = reader.take_value('descr', None)
+        descr = unquote_string(descr_val) if descr_val is not None else None
+        return cls(
+            key=key,
+            mark_mode=mark_mode,
+            shape_index=shape_index,
+            letter=letter,
+            descr=descr,
+            _unknown_sexp=reader.remaining(),
+        )
+
+    def to_sexp(self) -> list:
+        mark: SexpList = ['mark', self.mark_mode]
+        if self.mark_mode == 'shape' and self.shape_index is not None:
+            mark.append(int(self.shape_index))
+        elif self.mark_mode == 'letter' and self.letter is not None:
+            mark.append(QuotedString(self.letter))
+        result: SexpList = ['assignment', ['key', QuotedString(self.key)], mark]
+        if self.descr:
+            result.append(['descr', QuotedString(self.descr)])
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class DrillSymbolProfile:
+    """Board setup ``(drill_symbol_profile ...)`` configuration (KiCad v11 ``20260901``)."""
+
+    name: str = ""
+    group_by: List[str] = field(
+        default_factory=lambda: [
+            "size", "slot", "plating", "span", "operation", "post_machining",
+        ]
+    )
+    default_marks: str = "shapes_then_letters"
+    size: float = 1.5
+    width: float = 0.15
+    freeze_assignments: bool = True
+    assignments: List[DrillSymbolAssignment] = field(default_factory=list)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _raw_sexp: Optional[list] = field(default=None, repr=False)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'DrillSymbolProfile':
+        reader = SexpReader(sexp, start_index=1)
+        name_val = reader.take_value('name', None)
+        name = unquote_string(name_val) if name_val is not None else ''
+        group_elem = reader.take_last('group_by')
+        group_by = [unquote_string(v) for v in group_elem[1:]] if group_elem else []
+        default_marks = unquote_string(reader.take_value('default_marks', 'shapes_then_letters'))
+        size = float(reader.take_value('size', 1.5))
+        width = float(reader.take_value('width', 0.15))
+        freeze_present, freeze_val, _ = reader.take_flag('freeze_assignments')
+        freeze_assignments = bool(freeze_val) if freeze_present else True
+        assignments = [
+            DrillSymbolAssignment.from_sexp(a) for a in reader.take_all('assignment')
+        ]
+        return cls(
+            name=name,
+            group_by=group_by,
+            default_marks=default_marks,
+            size=size,
+            width=width,
+            freeze_assignments=freeze_assignments,
+            assignments=assignments,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = ['drill_symbol_profile']
+        if self.name:
+            result.append(['name', QuotedString(self.name)])
+        result.append(['group_by', *self.group_by])
+        result.append(['default_marks', self.default_marks])
+        result.append(['size', self.size])
+        result.append(['width', self.width])
+        result.append(['freeze_assignments', 'yes' if self.freeze_assignments else 'no'])
+        for assignment in self.assignments:
+            result.append(assignment.to_sexp())
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class GeneratedTableColumn:
+    """One ``(column (id ...) [(name "...")] [(justify ...)] [(width ...)] [(hide yes)])`` spec."""
+
+    id: str = ""
+    name: Optional[str] = None
+    justify: Optional[str] = None
+    width: Optional[float] = None
+    hide: bool = False
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'GeneratedTableColumn':
+        reader = SexpReader(sexp, start_index=1)
+        col_id = unquote_string(reader.take_value('id', ''))
+        name_val = reader.take_value('name', None)
+        name = unquote_string(name_val) if name_val is not None else None
+        justify_val = reader.take_value('justify', None)
+        justify = unquote_string(justify_val) if justify_val is not None else None
+        width_val = reader.take_value('width', None)
+        width = float(width_val) if width_val is not None else None
+        hide_present, hide_val, _ = reader.take_flag('hide')
+        hide = bool(hide_val) if hide_present else False
+        return cls(
+            id=col_id,
+            name=name,
+            justify=justify,
+            width=width,
+            hide=hide,
+            _unknown_sexp=reader.remaining(),
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = ['column', ['id', self.id]]
+        if self.name is not None:
+            result.append(['name', QuotedString(self.name)])
+        if self.justify is not None:
+            result.append(['justify', self.justify])
+        if self.width is not None:
+            result.append(['width', self.width])
+        if self.hide:
+            result.append(['hide', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class DrillChartFilter:
+    """``(filter (plated ...) (npth ...) (vias ...) (slots ...) (backdrill ...) (castellated ...))``."""
+
+    plated: bool = True
+    npth: bool = True
+    vias: bool = True
+    slots: bool = True
+    backdrill: bool = True
+    castellated: bool = True
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'DrillChartFilter':
+        reader = SexpReader(sexp, start_index=1)
+
+        def _flag(name: str, default: bool = True) -> bool:
+            present, val, _ = reader.take_flag(name)
+            return bool(val) if present else default
+
+        return cls(
+            plated=_flag('plated', True),
+            npth=_flag('npth', True),
+            vias=_flag('vias', True),
+            slots=_flag('slots', True),
+            backdrill=_flag('backdrill', True),
+            castellated=_flag('castellated', True),
+            _unknown_sexp=reader.remaining(),
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = [
+            'filter',
+            ['plated', 'yes' if self.plated else 'no'],
+            ['npth', 'yes' if self.npth else 'no'],
+            ['vias', 'yes' if self.vias else 'no'],
+            ['slots', 'yes' if self.slots else 'no'],
+            ['backdrill', 'yes' if self.backdrill else 'no'],
+            ['castellated', 'yes' if self.castellated else 'no'],
+        ]
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+def _parse_generated_table_fields(reader: SexpReader) -> tuple[
+    Optional[str], Optional[int], List[GeneratedTableColumn], List[Tuple[int, str]]
+]:
+    units_val = reader.take_value('units', None)
+    units = unquote_string(units_val) if units_val is not None else None
+    prec_val = reader.take_value('precision', None)
+    precision = int(prec_val) if prec_val is not None else None
+    columns = [GeneratedTableColumn.from_sexp(c) for c in reader.take_all('column')]
+    row_keys: List[Tuple[int, str]] = []
+    rk_elem = reader.take_last('row_keys')
+    if rk_elem:
+        for key_elem in find_all_elements(rk_elem, 'key'):
+            if len(key_elem) >= 3:
+                row_keys.append((int(key_elem[1]), unquote_string(key_elem[2])))
+    return units, precision, columns, row_keys
+
+
+@dataclass
+class StackupTable(Table):
+    """KiCad v11 live ``(stackup_table ...)`` board item (``20261030``)."""
+
+    units: Optional[str] = None
+    precision: Optional[int] = None
+    columns: List[GeneratedTableColumn] = field(default_factory=list)
+    row_keys: List[Tuple[int, str]] = field(default_factory=list)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'StackupTable':
+        base = Table.from_sexp(sexp)
+        # Re-read unclaimed generated-table metadata cleanly from base._unknown_sexp
+        reader = SexpReader(['_'] + list(base._unknown_sexp), start_index=1)
+        units, precision, columns, row_keys = _parse_generated_table_fields(reader)
+        return cls(
+            column_count=base.column_count,
+            layer=base.layer,
+            border_external=base.border_external,
+            border_header=base.border_header,
+            border_stroke=base.border_stroke,
+            separators_rows=base.separators_rows,
+            separators_cols=base.separators_cols,
+            separators_stroke=base.separators_stroke,
+            column_widths=base.column_widths,
+            row_heights=base.row_heights,
+            cells=base.cells,
+            uuid=base.uuid,
+            locked=base.locked,
+            units=units,
+            precision=precision,
+            columns=columns,
+            row_keys=row_keys,
+            custom_properties=base.custom_properties,
+            _has_empty_uuid=base._has_empty_uuid,
+            _border_unknown=base._border_unknown,
+            _separators_unknown=base._separators_unknown,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def _append_generated_header_sexp(self, result: SexpList) -> None:
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
+        if self.locked:
+            result.append(['locked', 'yes'])
+        result.append(['layer', QuotedString(self.layer)])
+        if self.units is not None:
+            result.append(['units', self.units])
+        if self.precision is not None:
+            result.append(['precision', int(self.precision)])
+        for col in self.columns:
+            result.append(col.to_sexp())
+        if self.row_keys:
+            rk: SexpList = ['row_keys']
+            for row_idx, key in self.row_keys:
+                rk.append(['key', int(row_idx), QuotedString(key)])
+            result.append(rk)
+
+    def to_sexp(self) -> list:
+        result: SexpList = ['stackup_table']
+        self._append_generated_header_sexp(result)
+        self._append_table_body_sexp(result)
+        return result
+
+
+@dataclass
+class DrillChart(StackupTable):
+    """KiCad v11 live ``(drill_chart ...)`` board item (``20260901``)."""
+
+    filter: Optional[DrillChartFilter] = None
+    totals: Optional[bool] = None
+    symbol_column: Optional[int] = None
+    row_shapes: List[Tuple[int, int]] = field(default_factory=list)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'DrillChart':
+        base = StackupTable.from_sexp(sexp)
+        reader = SexpReader(['_'] + list(base._unknown_sexp), start_index=1)
+        filter_elem = reader.take_last('filter')
+        chart_filter = DrillChartFilter.from_sexp(filter_elem) if filter_elem is not None else None
+        totals_present, totals_val, _ = reader.take_flag('totals')
+        totals = bool(totals_val) if totals_present else None
+        symbol_column: Optional[int] = None
+        row_shapes: List[Tuple[int, int]] = []
+        rs_elem = reader.take_last('row_shapes')
+        if rs_elem:
+            rs_reader = SexpReader(rs_elem, start_index=1)
+            col_val = rs_reader.take_value('column', None)
+            if col_val is not None:
+                symbol_column = int(col_val)
+            for shape_elem in rs_reader.take_all('shape'):
+                if len(shape_elem) >= 3:
+                    row_shapes.append((int(shape_elem[1]), int(shape_elem[2])))
+        return cls(
+            column_count=base.column_count,
+            layer=base.layer,
+            border_external=base.border_external,
+            border_header=base.border_header,
+            border_stroke=base.border_stroke,
+            separators_rows=base.separators_rows,
+            separators_cols=base.separators_cols,
+            separators_stroke=base.separators_stroke,
+            column_widths=base.column_widths,
+            row_heights=base.row_heights,
+            cells=base.cells,
+            uuid=base.uuid,
+            locked=base.locked,
+            units=base.units,
+            precision=base.precision,
+            columns=base.columns,
+            row_keys=base.row_keys,
+            filter=chart_filter,
+            totals=totals,
+            symbol_column=symbol_column,
+            row_shapes=row_shapes,
+            custom_properties=base.custom_properties,
+            _has_empty_uuid=base._has_empty_uuid,
+            _border_unknown=base._border_unknown,
+            _separators_unknown=base._separators_unknown,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = ['drill_chart']
+        self._append_generated_header_sexp(result)
+        if self.filter is not None:
+            result.append(self.filter.to_sexp())
+        if self.totals is not None:
+            result.append(['totals', 'yes' if self.totals else 'no'])
+        if self.symbol_column is not None and self.symbol_column >= 0 and self.row_shapes:
+            rs: SexpList = ['row_shapes', ['column', int(self.symbol_column)]]
+            for row_idx, shape_idx in self.row_shapes:
+                rs.append(['shape', int(row_idx), int(shape_idx)])
+            result.append(rs)
+        self._append_table_body_sexp(result)
+        return result
+
+
+@dataclass
+class DrillMap:
+    """KiCad v11 ``(drill_map ...)`` board item (``20260901``; typed object model only)."""
+
+    uuid: Optional[str] = None
+    locked: bool = False
+    layer: str = "F.Fab"
+    offset_x: float = 0.0
+    offset_y: float = 0.0
+    size: float = 1.5
+    span_all: bool = True
+    span_start: Optional[str] = None
+    span_end: Optional[str] = None
+    span_backdrill: bool = False
+    span_npth: bool = False
+    outline_slots: bool = True
+    guide_cross: bool = False
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _raw_sexp: Optional[list] = field(default=None, repr=False)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'DrillMap':
+        reader = SexpReader(sexp, start_index=1)
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
+        layer = unquote_string(reader.take_value('layer', 'F.Fab'))
+        offset_elem = reader.take_last('offset')
+        offset_x = float(offset_elem[1]) if offset_elem and len(offset_elem) > 1 else 0.0
+        offset_y = float(offset_elem[2]) if offset_elem and len(offset_elem) > 2 else 0.0
+        size = float(reader.take_value('size', 1.5))
+
+        span_all = True
+        span_start: Optional[str] = None
+        span_end: Optional[str] = None
+        span_backdrill = False
+        span_npth = False
+        span_elem = reader.take_last('span')
+        if span_elem and len(span_elem) > 1:
+            tokens = [unquote_string(t) for t in span_elem[1:]]
+            if tokens == ['all']:
+                span_all = True
+            else:
+                span_all = False
+                layer_tokens = [t for t in tokens if t not in ('backdrill', 'npth')]
+                if len(layer_tokens) >= 1:
+                    span_start = layer_tokens[0]
+                if len(layer_tokens) >= 2:
+                    span_end = layer_tokens[1]
+                span_backdrill = 'backdrill' in tokens
+                span_npth = 'npth' in tokens
+
+        os_present, os_val, _ = reader.take_flag('outline_slots')
+        outline_slots = bool(os_val) if os_present else True
+        gc_present, gc_val, _ = reader.take_flag('guide_cross')
+        guide_cross = bool(gc_val) if gc_present else False
+        custom_properties = take_custom_properties(reader)
+
+        return cls(
+            uuid=uuid,
+            locked=locked,
+            layer=layer,
+            offset_x=offset_x,
+            offset_y=offset_y,
+            size=size,
+            span_all=span_all,
+            span_start=span_start,
+            span_end=span_end,
+            span_backdrill=span_backdrill,
+            span_npth=span_npth,
+            outline_slots=outline_slots,
+            guide_cross=guide_cross,
+            custom_properties=custom_properties,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = ['drill_map']
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid or '')])
+        if self.locked:
+            result.append(['locked', 'yes'])
+        result.append(['layer', QuotedString(self.layer)])
+        result.append(['offset', self.offset_x, self.offset_y])
+        result.append(['size', self.size])
+        if self.span_all:
+            result.append(['span', 'all'])
+        else:
+            span: SexpList = ['span']
+            if self.span_start is not None:
+                span.append(QuotedString(self.span_start))
+            if self.span_end is not None:
+                span.append(QuotedString(self.span_end))
+            if self.span_backdrill:
+                span.append('backdrill')
+            if self.span_npth:
+                span.append('npth')
+            result.append(span)
+        result.append(['outline_slots', 'yes' if self.outline_slots else 'no'])
+        result.append(['guide_cross', 'yes' if self.guide_cross else 'no'])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -1871,6 +2477,7 @@ class Group:
     uuid: Optional[str] = None
     locked: bool = False
     members: List[str] = field(default_factory=list)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_members: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
@@ -1892,12 +2499,14 @@ class Group:
         members_elem = reader.take_last('members')
         has_members = members_elem is not None
         members = [unquote_string(m) for m in members_elem[1:]] if members_elem else []
+        custom_properties = take_custom_properties(reader)
 
         return cls(
             name=name,
             uuid=uuid,
             locked=locked,
             members=members,
+            custom_properties=custom_properties,
             _has_empty_uuid=has_empty_uuid,
             _has_members=has_members,
             _unknown_sexp=reader.remaining(),
@@ -1912,6 +2521,7 @@ class Group:
             result.append(['locked', 'yes'])
         if self.members or self._has_members:
             result.append(['members'] + [QuotedString(m) for m in self.members])
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -1940,6 +2550,7 @@ __all__ = [
     'Net',
     'NetRef',
     'NetTable',
+    'NetChain',
     'OutlineCarrier',
     'BarcodeMargins',
     'Barcode',
@@ -1961,6 +2572,13 @@ __all__ = [
     'TitleBlock',
     'TableCell',
     'Table',
+    'DrillSymbolAssignment',
+    'DrillSymbolProfile',
+    'GeneratedTableColumn',
+    'DrillChartFilter',
+    'StackupTable',
+    'DrillChart',
+    'DrillMap',
     'Group',
     'UnknownElement',
 ]

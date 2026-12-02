@@ -172,7 +172,7 @@ pub(crate) fn parse_variant(
         }
         let slot = match (pcb, head) {
             (_, "dnp") => Some(&mut variant.flags.dnp),
-            (false, "exclude_from_sim") => Some(&mut variant.flags.exclude_from_sim),
+            (_, "exclude_from_sim") => Some(&mut variant.flags.exclude_from_sim),
             (false, "in_bom") => Some(&mut variant.flags.in_bom),
             (false, "on_board") => Some(&mut variant.flags.on_board),
             (false, "in_pos_files") => Some(&mut variant.flags.in_pos_files),

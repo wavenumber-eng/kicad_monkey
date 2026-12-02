@@ -78,7 +78,9 @@ fn container_family(head: &str) -> Option<PcbFamily> {
         "variants" => Some(PcbFamily::Variants),
         "image" => Some(PcbFamily::Images),
         "barcode" => Some(PcbFamily::Barcodes),
-        "table" => Some(PcbFamily::Tables),
+        "table" | "stackup_table" | "drill_chart" => Some(PcbFamily::Tables),
+        "drill_map" => Some(PcbFamily::DrillMaps),
+        "net_chains" => Some(PcbFamily::NetChains),
         _ => None,
     }
 }
@@ -191,7 +193,16 @@ fn index_container_family(
             limits.max_barcodes,
             &mut index.counts.barcodes,
         )?,
-        "table" => extended::index_table(source, span, limits, index)?,
+        "table" | "stackup_table" | "drill_chart" => {
+            extended::index_table(source, span, limits, index)?
+        }
+        "drill_map" => push_counted(
+            &mut index.drill_maps,
+            span,
+            limits.max_tables,
+            &mut index.counts.drill_maps,
+        )?,
+        "net_chains" => extended::index_net_chains(source, span, limits, index)?,
         _ => return Ok(false),
     }
     Ok(true)

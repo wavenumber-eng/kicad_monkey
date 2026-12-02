@@ -219,6 +219,7 @@ pub(super) fn append_rule_area_records(
 
 pub(super) fn append_image_records(
     source: &str,
+    version: i64,
     spans: &GraphicSpans,
     budget: &mut PlotBudget,
     records: &mut Vec<SchematicPlotRecord>,
@@ -228,12 +229,22 @@ pub(super) fn append_image_records(
         let result = (|| -> Result<(), Error> {
             let form = parse_span(source, span)?;
             let [x, y] = child(&form, "at").map_or(Ok([0, 0]), parse_point)?;
-            let scale = child(&form, "scale").map_or(Ok(1.0), |value| number_at(value, 1))?;
-            if !scale.is_finite() || scale <= 0.0 {
+            let raw_scale = child(&form, "scale").map_or(Ok(1.0), |value| number_at(value, 1))?;
+            if !raw_scale.is_finite() || raw_scale <= 0.0 {
                 return Err(model_error(
                     "Schematic image scale must be finite and positive",
                 ));
             }
+            let rotate = child(&form, "rotate").map_or(Ok(0.0), |value| number_at(value, 1))?;
+            if !rotate.is_finite() {
+                return Err(model_error("Schematic image rotate must be finite"));
+            }
+            let raw_opacity =
+                child(&form, "opacity").map_or(Ok(1.0), |value| number_at(value, 1))?;
+            if !raw_opacity.is_finite() {
+                return Err(model_error("Schematic image opacity must be finite"));
+            }
+            let opacity = raw_opacity.clamp(0.0, 1.0);
             let data_values = child(&form, "data").and_then(list).unwrap_or(&[]);
             let encoded = data_values
                 .iter()
@@ -243,13 +254,17 @@ pub(super) fn append_image_records(
                 .collect::<String>();
             let decoded = image_decode::decode_base64(&encoded)?;
             let metadata = image_decode::image_metadata(&decoded)?;
-            let width_nm = image_decode::extent_nm(metadata.width, scale, metadata.ppi_x)?;
-            let height_nm = image_decode::extent_nm(metadata.height, scale, metadata.ppi_y)?;
+            let scale = image_decode::migrated_schematic_scale(raw_scale, version, &metadata);
+            let ppi = Some(metadata.effective_ppi());
+            let width_nm = image_decode::extent_nm(metadata.width, scale, ppi)?;
+            let height_nm = image_decode::extent_nm(metadata.height, scale, ppi)?;
             if width_nm < 0 || height_nm < 0 {
                 return Err(model_error("Schematic image extents must be non-negative"));
             }
             let uuid = child_string(&form, "uuid").unwrap_or_default();
             let image_format = metadata.format.as_str().to_owned();
+            let rotate_deg = (rotate.abs() > 1e-9).then_some(rotate);
+            let opacity_opt = (opacity < 1.0 - 1e-9).then_some(opacity);
             records.push(SchematicPlotRecord::Image(SchematicImageRecord {
                 uuid,
                 scale,
@@ -265,6 +280,8 @@ pub(super) fn append_image_records(
                     image_data_b64: encoded,
                     image_format,
                     stroke_color: Some(NOTES_COLOR.to_owned()),
+                    rotate_deg,
+                    opacity: opacity_opt,
                 })],
             }));
             Ok(())

@@ -20,6 +20,31 @@ pub struct PcbSetup {
     pub capping: bool,
     pub filling: bool,
     pub stackup: Option<PcbStackup>,
+    pub drill_symbol_profile: Option<PcbDrillSymbolProfile>,
+    pub source_range: Range<usize>,
+}
+
+/// One `(assignment (key "...") (mark shape <idx>|letter "<c>"|none) [(descr "...")])`
+/// inside `(setup (drill_symbol_profile ...))` (KiCad v11 `20260901`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PcbDrillSymbolAssignment {
+    pub key: String,
+    pub mark_mode: String,
+    pub shape_index: Option<i64>,
+    pub letter: Option<String>,
+    pub descr: Option<String>,
+}
+
+/// Board setup `(drill_symbol_profile ...)` configuration (KiCad v11 `20260901`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbDrillSymbolProfile {
+    pub name: String,
+    pub group_by: Vec<String>,
+    pub default_marks: String,
+    pub size: f64,
+    pub width: f64,
+    pub freeze_assignments: bool,
+    pub assignments: Vec<PcbDrillSymbolAssignment>,
     pub source_range: Range<usize>,
 }
 
@@ -285,6 +310,7 @@ impl PcbSetup {
             capping: false,
             filling: false,
             stackup: None,
+            drill_symbol_profile: None,
             source_range: 0..0,
         }
     }
@@ -321,6 +347,87 @@ fn setup_from_span(source: &str, span: &FormSpan, limits: PcbLimits) -> Result<P
         stackup: child(&children, "stackup")
             .map(|stackup| stackup_from_span(source, stackup, limits))
             .transpose()?,
+        drill_symbol_profile: child(&children, "drill_symbol_profile")
+            .map(|profile| drill_symbol_profile_from_span(source, profile, limits))
+            .transpose()?,
+        source_range: span.range.clone(),
+    })
+}
+
+fn drill_symbol_profile_from_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<PcbDrillSymbolProfile, Error> {
+    let children = direct_children(source, span, limits.max_setup_children, limits)?;
+    let name = optional_child_string(source, &children, "name")?.unwrap_or_default();
+    let group_by = child(&children, "group_by")
+        .map(|g| {
+            Ok::<_, Error>(
+                scalar_values(source, g)?
+                    .iter()
+                    .map(token_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let default_marks = optional_child_string(source, &children, "default_marks")?
+        .unwrap_or_else(|| "shapes_then_letters".to_owned());
+    let size = optional_child_f64(source, &children, "size")?.unwrap_or(1.5);
+    let width = optional_child_f64(source, &children, "width")?.unwrap_or(0.15);
+    let freeze_assignments = child(&children, "freeze_assignments")
+        .map(|f| {
+            Ok::<_, Error>(
+                scalar_values(source, f)?
+                    .first()
+                    .map(token_string)
+                    .is_none_or(|v| v != "no" && v != "false"),
+            )
+        })
+        .transpose()?
+        .unwrap_or(true);
+    let mut assignments = Vec::new();
+    for a_span in children
+        .iter()
+        .filter(|c| c.head.as_deref() == Some("assignment"))
+    {
+        let a_children = direct_children(source, a_span, limits.max_object_children, limits)?;
+        let key = optional_child_string(source, &a_children, "key")?.unwrap_or_default();
+        let mut mark_mode = "shape".to_owned();
+        let mut shape_index = None;
+        let mut letter = None;
+        if let Some(m_span) = child(&a_children, "mark") {
+            let vals = scalar_values(source, m_span)?;
+            if let Some(first) = vals.first() {
+                mark_mode = token_string(first);
+            }
+            if let Some(second) = vals.get(1) {
+                let s = token_string(second);
+                if mark_mode == "shape" {
+                    shape_index = s.parse::<i64>().ok();
+                } else if mark_mode == "letter" {
+                    letter = Some(s);
+                }
+            }
+        }
+        let descr = optional_child_string(source, &a_children, "descr")?;
+        assignments.push(PcbDrillSymbolAssignment {
+            key,
+            mark_mode,
+            shape_index,
+            letter,
+            descr,
+        });
+    }
+    Ok(PcbDrillSymbolProfile {
+        name,
+        group_by,
+        default_marks,
+        size,
+        width,
+        freeze_assignments,
+        assignments,
         source_range: span.range.clone(),
     })
 }

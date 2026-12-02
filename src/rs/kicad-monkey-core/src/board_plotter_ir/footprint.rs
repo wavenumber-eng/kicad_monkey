@@ -317,6 +317,7 @@ fn decode_inputs(
                         uuid: row.uuid,
                         effects: row.effects,
                         render_cache_range: row.render_cache_range,
+                        custom_properties: row.custom_properties,
                         source_range: row.source_range,
                     });
                 }

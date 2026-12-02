@@ -112,6 +112,7 @@ _SCHEMATIC_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "buses",
     "bus_entries",
     "bus_aliases",
+    "net_chains",
     "junctions",
     "no_connects",
     "labels",
@@ -141,6 +142,7 @@ _SCHEMATIC_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "SchBus": "buses",
     "SchBusEntry": "bus_entries",
     "SchBusAlias": "bus_aliases",
+    "SchNetChain": "net_chains",
     "SchJunction": "junctions",
     "SchNoConnect": "no_connects",
     "SchLabel": "labels",
@@ -254,6 +256,7 @@ class KiCadSchematic:
         self.buses: list = []
         self.bus_entries: list = []
         self.bus_aliases: list = []
+        self.net_chains: list = []
         self.junctions: list = []
         self.no_connects: list = []
 
@@ -522,6 +525,7 @@ class KiCadSchematic:
         )
         from .kicad_sch_group import SchGroup
         from .kicad_sch_image import SchImage
+        from .kicad_sch_net_chain import SchNetChain
         from .kicad_sch_rule_area import SchRuleArea
         from .kicad_sch_table import SchTable
 
@@ -557,6 +561,7 @@ class KiCadSchematic:
         buses = [SchBus.from_sexp(e) for e in reader.take_all('bus')]
         bus_entries = [SchBusEntry.from_sexp(e) for e in reader.take_all('bus_entry')]
         bus_aliases = [SchBusAlias.from_sexp(e) for e in reader.take_all('bus_alias')]
+        net_chains = [SchNetChain.from_sexp(e) for e in reader.take_all('net_chain')]
         junctions = [SchJunction.from_sexp(e) for e in reader.take_all('junction')]
         no_connects = [SchNoConnect.from_sexp(e) for e in reader.take_all('no_connect')]
 
@@ -643,6 +648,7 @@ class KiCadSchematic:
         sch.buses = buses
         sch.bus_entries = bus_entries
         sch.bus_aliases = bus_aliases
+        sch.net_chains = net_chains
         sch.junctions = junctions
         sch.no_connects = no_connects
         sch.labels = labels
@@ -748,8 +754,9 @@ class KiCadSchematic:
         append_unclaimed(lib_syms, self._lib_symbols_unknown)
         result.append(lib_syms)
 
-        # Bus aliases
+        # Bus aliases & net chains
         _append_serialized_items(result, self.bus_aliases)
+        _append_serialized_items(result, self.net_chains)
 
         # Junctions (placed before wires in KiCad output)
         _append_serialized_items(result, self.junctions)

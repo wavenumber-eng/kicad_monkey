@@ -15,7 +15,7 @@ from .kicad_defaults import (
     KICAD_DEFAULT_SHEET_WIDTH_MM,
 )
 from .kicad_sexpr import QuotedString
-from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field
+from .kicad_sexp_preserve import SexpReader, append_unclaimed, parse_uuid_field, append_custom_properties, take_custom_properties
 from .kicad_base import (
     find_all_elements,
     unquote_string,
@@ -37,6 +37,7 @@ class SchSheetPin:
     uuid: str = ""
 
     _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -68,6 +69,7 @@ class SchSheetPin:
             at_x=at_x, at_y=at_y, at_angle=at_angle,
             effects=effects, uuid=uuid,
             _has_empty_uuid=has_empty_uuid,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -84,6 +86,7 @@ class SchSheetPin:
         if self.effects:
             result.append(self.effects.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -106,6 +109,7 @@ class SchSheetProperty:
     _do_not_autoplace_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _hide_on_self: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -152,6 +156,7 @@ class SchSheetProperty:
             _do_not_autoplace_explicit_no=do_not_autoplace_explicit_no,
             _hide_on_self=hide_on_self,
             _hide_explicit_no=hide_explicit_no,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -195,6 +200,7 @@ class SchSheetProperty:
             else:
                 result.append(self.effects.to_sexp())
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -259,6 +265,7 @@ class SchSheet:
     _fill_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _has_instances: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _instances_unknown: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
@@ -347,6 +354,7 @@ class SchSheet:
             _fill_unknown=fill_unknown,
             _has_instances=has_instances,
             _instances_unknown=instances_unknown,
+            custom_properties=take_custom_properties(reader),
             _unknown_sexp=reader.remaining(),
             _raw_sexp=sexp
         )
@@ -404,6 +412,7 @@ class SchSheet:
             append_unclaimed(instances_elem, self._instances_unknown)
             result.append(instances_elem)
 
+        append_custom_properties(result, self.custom_properties)
         append_unclaimed(result, self._unknown_sexp)
         return result
 

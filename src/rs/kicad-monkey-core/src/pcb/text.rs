@@ -17,6 +17,7 @@ pub struct PcbBoardText {
     pub effects: KiCadTextEffects,
     pub render_cache_range: Option<Range<usize>>,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -108,6 +109,7 @@ fn board_text_box_from_span(
         knockout: typed.knockout,
         render_cache_range: typed.render_cache_range,
         uuid: typed.uuid,
+        custom_properties: typed.custom_properties,
         source_range: typed.source_range,
     })
 }
@@ -401,6 +403,7 @@ pub struct PcbBoardTextBox {
     pub knockout: Option<bool>,
     pub render_cache_range: Option<Range<usize>>,
     pub uuid: Option<String>,
+    pub custom_properties: BTreeMap<String, String>,
     pub source_range: Range<usize>,
 }
 
@@ -436,6 +439,7 @@ fn board_text_from_span(
         effects,
         render_cache_range: child(&children, "render_cache").map(|span| span.range.clone()),
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }

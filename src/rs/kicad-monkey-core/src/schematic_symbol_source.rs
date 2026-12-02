@@ -501,10 +501,21 @@ fn parse_pin(form: &Sexp, path: &str) -> Result<SchematicSymbolPin, SourceBundle
         .and_then(text)
         .ok_or_else(|| failure(path, "pin number is missing"))?
         .to_owned();
+    let mut custom_properties = std::collections::BTreeMap::new();
+    for item in list(form).iter().skip(1) {
+        let parts = list(item);
+        if parts.first().and_then(text) == Some("custom_property")
+            && parts.len() >= 3
+            && let (Some(key), Some(val)) = (text(&parts[1]), text(&parts[2]))
+        {
+            custom_properties.insert(key.to_owned(), val.to_owned());
+        }
+    }
     Ok(SchematicSymbolPin {
         number,
         uuid: pin_scalar(form, "uuid", path)?.unwrap_or_default(),
         alternate: pin_scalar(form, "alternate", path)?,
+        custom_properties,
     })
 }
 

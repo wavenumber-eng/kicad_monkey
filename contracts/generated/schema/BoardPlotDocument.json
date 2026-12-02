@@ -1456,6 +1456,12 @@
                 },
                 "stroke_color": {
                     "type": "string"
+                },
+                "rotate_deg": {
+                    "type": "number"
+                },
+                "opacity": {
+                    "type": "number"
                 }
             },
             "required": [

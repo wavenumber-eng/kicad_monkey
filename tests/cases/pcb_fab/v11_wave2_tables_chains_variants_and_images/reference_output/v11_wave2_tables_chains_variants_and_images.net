@@ -1,0 +1,212 @@
+(export
+	(version "E")
+	(design
+		(source "C:\\eli\\agent-worktrees\\kicad-v11-wave2-20261202\\cad\\kicad_monkey\\tests\\cases\\pcb_fab\\v11_wave2_tables_chains_variants_and_images\\input\\v11_wave2_tables_chains_variants_and_images.kicad_sch")
+		(date "2026-12-02T16:11:29")
+		(tool "Eeschema 10.99.0-7077-g1501ef4a4b")
+		(sheet
+			(number "1")
+			(name "/")
+			(tstamps "/")
+			(title_block
+				(title)
+				(company)
+				(rev)
+				(date)
+				(source "v11_wave2_tables_chains_variants_and_images.kicad_sch")
+				(comment
+					(number "1")
+					(value "")
+				)
+				(comment
+					(number "2")
+					(value "")
+				)
+				(comment
+					(number "3")
+					(value "")
+				)
+				(comment
+					(number "4")
+					(value "")
+				)
+				(comment
+					(number "5")
+					(value "")
+				)
+				(comment
+					(number "6")
+					(value "")
+				)
+				(comment
+					(number "7")
+					(value "")
+				)
+				(comment
+					(number "8")
+					(value "")
+				)
+				(comment
+					(number "9")
+					(value "")
+				)
+			)
+		)
+	)
+	(components
+		(comp
+			(ref "R1")
+			(value "10k")
+			(footprint "TestLib:R_0603")
+			(fields
+				(field
+					(name "Footprint") "TestLib:R_0603")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "TestLib")
+				(part "StackedR")
+				(description "")
+			)
+			(property
+				(name "Sheetname")
+				(value "v11_wave2_tables_chains_variants_and_images")
+			)
+			(property
+				(name "Sheetfile")
+				(value "v11_wave2_tables_chains_variants_and_images.kicad_sch")
+			)
+			(variants
+				(variant
+					(name "NO_RF")
+					(property
+						(name "dnp")
+						(value "1")
+					)
+					(property
+						(name "exclude_from_bom")
+						(value "1")
+					)
+					(property
+						(name "exclude_from_sim")
+						(value "1")
+					)
+				)
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "3")
+						)
+						(pin
+							(num "5")
+						)
+						(pin
+							(num "2")
+						)
+					)
+				)
+			)
+		)
+	)
+	(groups)
+	(variants
+		(variant
+			(name "NO_RF")
+		)
+	)
+	(libparts
+		(libpart
+			(lib "TestLib")
+			(part "StackedR")
+			(fields
+				(field
+					(name "Reference") "R")
+				(field
+					(name "Value") "10k")
+				(field
+					(name "Footprint") "TestLib:R_0603")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(pins
+				(pin
+					(num "2")
+					(name "OUT")
+					(type "passive")
+				)
+				(pin
+					(num "1")
+					(name "IN")
+					(type "passive")
+				)
+				(pin
+					(num "3")
+					(name "IN")
+					(type "passive")
+				)
+				(pin
+					(num "5")
+					(name "IN")
+					(type "passive")
+				)
+			)
+		)
+	)
+	(libraries)
+	(nets
+		(net
+			(code "1")
+			(name "/CLK_A")
+			(class "Default")
+			(node
+				(ref "R1")
+				(pin "1")
+				(pinfunction "IN_1")
+				(pintype "passive")
+			)
+			(node
+				(ref "R1")
+				(pin "3")
+				(pinfunction "IN_3")
+				(pintype "passive")
+			)
+			(node
+				(ref "R1")
+				(pin "5")
+				(pinfunction "IN_5")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "2")
+			(name "/CLK_B")
+			(class "Default")
+			(node
+				(ref "R1")
+				(pin "2")
+				(pinfunction "OUT_2")
+				(pintype "passive")
+			)
+		)
+	)
+)

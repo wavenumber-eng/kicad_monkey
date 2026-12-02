@@ -1,11 +1,11 @@
 use super::{
     SchematicPoint, carrier_form_spans, child_point, child_scalar, direct_scalars, limit_error,
-    parse_iu, source_error,
+    parse_custom_properties, parse_custom_properties_in_form, parse_iu, source_error,
 };
 use crate::sexpr::{Lexer, Token, TokenKind, decode_quoted_with_limit};
 use crate::sexpr_projection::{FormSpan, Selector, scan_form_spans};
 use crate::source_bundle::SourceBundleError;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::SchematicSymbolProperty;
 
@@ -55,6 +55,8 @@ pub struct SchematicLibraryPin {
     #[serde(default)]
     pub stack_icon_on_name: Option<bool>,
     pub uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 pub(crate) fn parse_embedded_library_symbols(
@@ -258,6 +260,7 @@ fn parse_library_properties(
         properties.push(SchematicSymbolProperty {
             key: values.first().cloned().unwrap_or_default(),
             value: values.get(1).cloned().unwrap_or_default(),
+            custom_properties: parse_custom_properties_in_form(source, property, source_path)?,
         });
     }
     Ok(properties)
@@ -423,6 +426,7 @@ fn parse_library_pin(
             "number_display",
             "stack_icon_on_name",
             "uuid",
+            "custom_property",
         ],
         source_path,
     )?;
@@ -479,6 +483,7 @@ fn parse_library_pin(
         number_display,
         stack_icon_on_name,
         uuid: child_scalar(text, &selected, "uuid", source_path)?,
+        custom_properties: parse_custom_properties(text, &selected, source_path)?,
     })
 }
 

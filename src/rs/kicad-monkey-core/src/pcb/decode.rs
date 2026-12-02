@@ -130,6 +130,7 @@ fn empty_footprint(
         uuid: None,
         description: String::new(),
         tags: String::new(),
+        height: None,
         attributes: Vec::new(),
         component_classes: Vec::new(),
         private_layers: Vec::new(),
@@ -151,6 +152,7 @@ fn empty_footprint(
         pad_count: indexed.pad_count,
         model_count: indexed.model_count,
         embedded_file_count: indexed.embedded_file_count,
+        custom_properties: BTreeMap::new(),
         source_range: indexed.span.range.clone(),
     }
 }
@@ -256,6 +258,15 @@ fn apply_footprint_metadata(
     match child.head.as_deref() {
         Some("descr") => result.description = first_string(source, child)?.unwrap_or_default(),
         Some("tags") => result.tags = first_string(source, child)?.unwrap_or_default(),
+        Some("height") => result.height = first_f64(source, child)?,
+        Some("custom_property") => {
+            let values = first_two_scalar_values(source, child)?;
+            if values.len() >= 2 {
+                result
+                    .custom_properties
+                    .insert(token_string(&values[0]), token_string(&values[1]));
+            }
+        }
         Some("attr") => {
             // Flags accumulate across declarations. Charge the existing bound
             // before growing the complete acquired attribute list.
@@ -593,6 +604,7 @@ pub(super) fn segment_from_span(
         locked: routing_locked(source, span, &header, &children, limits)?,
         net: child_net_ref_or_zero(source, &children)?,
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -765,7 +777,8 @@ pub(super) fn graphic_from_span(
                 "start" | "mid" | "end" | "center" | "pts" | "width" | "fill" | "layer" | "layers"
                 | "uuid" | "tstamp" | "locked" | "net" | "at" | "border" | "text" | "radius"
                 | "major_radius" | "minor_radius" | "rotation_angle" | "start_angle" | "end_angle"
-                | "solder_mask_margin" | "render_cache" | "hide" | "start_shape" | "end_shape",
+                | "solder_mask_margin" | "render_cache" | "hide" | "start_shape" | "end_shape"
+                | "custom_property",
             ) => {}
             Some("stroke") => {
                 for field in
@@ -833,6 +846,7 @@ pub(super) fn graphic_from_span(
             graphic_locked(source, span, &header, &children, limits)?
         },
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -1052,6 +1066,7 @@ pub(super) fn routing_arc_from_span(
         locked: routing_locked(source, span, &header, &children, limits)?,
         net: child_net_ref_or_zero(source, &children)?,
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -1088,6 +1103,7 @@ pub(super) fn dimension_from_span(
         text,
         locked: dimension_bool(source, &children, "locked", false)?,
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -1289,6 +1305,7 @@ fn dimension_text_from_span(
         border: None,
         locked: has_flag(&header, "locked") || child_bool(source, &children, "locked")?,
         uuid: optional_uuid(source, &children)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -1340,6 +1357,7 @@ pub(super) fn group_from_span(
         uuid: optional_uuid_or_id(source, &children)?,
         locked: has_flag(&header, "locked") || child_bool(source, &children, "locked")?,
         members: child_strings(source, &children, "members", limits.max_members)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
@@ -1351,7 +1369,15 @@ pub(super) fn generated_from_span(
 ) -> Result<PcbGeneratedItem, Error> {
     let header = scalar_values(source, span)?;
     let children = direct_children(source, span, limits.max_generated_children, limits)?;
-    let known = ["id", "type", "name", "layer", "locked", "members"];
+    let known = [
+        "id",
+        "type",
+        "name",
+        "layer",
+        "locked",
+        "members",
+        "custom_property",
+    ];
     let property_heads = children
         .iter()
         .filter_map(|child| child.head.as_ref())
@@ -1366,6 +1392,7 @@ pub(super) fn generated_from_span(
         locked: has_flag(&header, "locked") || child_bool(source, &children, "locked")?,
         members: child_strings(source, &children, "members", limits.max_members)?,
         property_heads,
+        custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })
 }
