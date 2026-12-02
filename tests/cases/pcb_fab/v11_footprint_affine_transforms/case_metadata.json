@@ -35,10 +35,6 @@
       "sha256": "d7d41d01bd7774d25d07ed221d7b28889ff3a77bf2690571a960a52f90ed2a6e"
     },
     {
-      "path": "input/v11_footprint_affine_transforms.kicad_prl",
-      "sha256": "9874551f2f6dbe9838827556a04d8ff8c00a8ce7d516530664b997be989f51f4"
-    },
-    {
       "path": "input/v11_footprint_affine_transforms.kicad_pro",
       "sha256": "c5c66ae63bc16414e1eea4b1ea35dd10bcaa86def589c6f1558c155f6b348e63"
     },

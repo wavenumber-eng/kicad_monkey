@@ -31,10 +31,6 @@
       "sha256": "cb0adeb94bf25cb61020542e5844937cab78515699731acdb161824f141eb1b4"
     },
     {
-      "path": "input/v11_line_endings_copper_and_silk.kicad_prl",
-      "sha256": "fa54b945866f435a1a9a7ff46063a17f920bb4f04622297f20141b8c9978ecfb"
-    },
-    {
       "path": "input/v11_line_endings_copper_and_silk.kicad_pro",
       "sha256": "a31b71602b14a1ddf285d6158bf141b050147222fab9cb5747bcb953edf8dbde"
     },
