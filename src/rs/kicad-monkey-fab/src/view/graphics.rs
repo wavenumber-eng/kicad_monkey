@@ -8,7 +8,7 @@ use crate::layer_map::LayerMap;
 use crate::view::pads::swept_arc_path;
 use kicad_monkey_core::line_ending::{
     LineEnding, arc_tangents_and_shortened, bezier_tangents_and_shortened, has_active_endings,
-    segment_tangents, shorten_segment_mm,
+    polyline_tangents, segment_tangents, shorten_polyline_mm, shorten_segment_mm,
 };
 use kicad_monkey_core::pcb::{PcbFootprint, PcbGraphic, PcbGraphicKind, PcbPolygonPoint};
 use std::collections::HashMap;
@@ -348,30 +348,16 @@ fn emit_arc(
             circle_from_3pts((start.x, start.y), (mid.x, mid.y), (end.x, end.y))
         && r > 1e-6
     {
-        let a0 = (start.y - cy).atan2(start.x - cx);
-        let a1 = (end.y - cy).atan2(end.x - cx);
-        let mut sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU);
-        if !ccw {
-            sweep -= std::f64::consts::TAU;
-        }
-        let segs = ((sweep.abs() / std::f64::consts::TAU) * 48.0)
-            .ceil()
-            .clamp(12.0, 48.0) as usize;
-        let pts: Vec<CoordNm> = (0..=segs)
-            .map(|idx| {
-                let theta = a0 + sweep * (idx as f64) / (segs as f64);
-                let (sin, cos) = theta.sin_cos();
-                xform(cx + r * cos, cy + r * sin)
-            })
-            .collect();
-        for kl in klayers {
-            let Some(fk) = layer_map.fab_key(kl) else {
-                continue;
-            };
-            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
-            let bucket = buckets.entry(fk.to_owned()).or_default();
-            push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
-        }
+        emit_elliptical_arc(
+            graphic,
+            fp,
+            (cx, cy, r, ccw),
+            klayers,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        );
         return;
     }
     let path = swept_arc_path(
@@ -395,6 +381,93 @@ fn emit_arc(
                 component: comp_id.map(str::to_owned),
                 source: graphic.uuid.clone(),
             });
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
+fn emit_elliptical_arc(
+    graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
+    (cx, cy, r, ccw): (f64, f64, f64, bool),
+    klayers: &[String],
+    width_scale: f64,
+    comp_id: Option<&str>,
+    layer_map: &LayerMap,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    let (Some(start), Some(end)) = (graphic.start, graphic.end) else {
+        return;
+    };
+    let a0 = (start.y - cy).atan2(start.x - cx);
+    let a1 = (end.y - cy).atan2(end.x - cx);
+    let mut sweep = (a1 - a0).rem_euclid(std::f64::consts::TAU);
+    if !ccw {
+        sweep -= std::f64::consts::TAU;
+    }
+    let segs = ((sweep.abs() / std::f64::consts::TAU) * 64.0)
+        .ceil()
+        .clamp(16.0, 64.0) as usize;
+    let pts_board: Vec<[f64; 2]> = (0..=segs)
+        .map(|idx| {
+            let theta = a0 + sweep * (idx as f64) / (segs as f64);
+            let (sin, cos) = theta.sin_cos();
+            board_mm(fp, cx + r * cos, cy + r * sin)
+        })
+        .collect();
+    let has_endings = has_active_endings(graphic.start_shape.as_ref(), graphic.end_shape.as_ref());
+    let tangents = if has_endings {
+        polyline_tangents(&pts_board)
+    } else {
+        None
+    };
+    let pts_nm: Vec<CoordNm> = pts_board.iter().map(|[x, y]| pt_up(*x, *y)).collect();
+    for kl in klayers {
+        let Some(fk) = layer_map.fab_key(kl) else {
+            continue;
+        };
+        let lw_mm = (graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0.0);
+        let w = mm_to_nm(lw_mm).max(0);
+        if has_endings {
+            if let Some(short) = shorten_polyline_mm(
+                &pts_board,
+                graphic.start_shape.as_ref(),
+                graphic.end_shape.as_ref(),
+                lw_mm,
+            ) && short.len() >= 2
+            {
+                let s_nm: Vec<CoordNm> = short.iter().map(|[x, y]| pt_up(*x, *y)).collect();
+                let bucket = buckets.entry(fk.to_owned()).or_default();
+                push_polyline_strokes(bucket, &s_nm, w, comp_id, graphic.uuid.as_deref(), false);
+            }
+            if let Some((st, et)) = tangents {
+                emit_ending_fab(
+                    pts_board[0],
+                    st,
+                    graphic.start_shape.as_ref(),
+                    lw_mm,
+                    fk,
+                    comp_id,
+                    graphic.uuid.as_deref(),
+                    buckets,
+                );
+                emit_ending_fab(
+                    pts_board[pts_board.len() - 1],
+                    et,
+                    graphic.end_shape.as_ref(),
+                    lw_mm,
+                    fk,
+                    comp_id,
+                    graphic.uuid.as_deref(),
+                    buckets,
+                );
+            }
+        } else {
+            let bucket = buckets.entry(fk.to_owned()).or_default();
+            push_polyline_strokes(bucket, &pts_nm, w, comp_id, graphic.uuid.as_deref(), false);
+        }
     }
 }
 

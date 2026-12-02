@@ -342,6 +342,7 @@ pub fn build_pad_shape(
             pad.offset.y,
         ),
     };
+    let lib_min_mm = sx_mm.min(sy_mm);
     if !fp.is_unit_scale() {
         let rel_orient = pad.angle - fp.angle.unwrap_or(0.0);
         let (lsx, lsy) = fp.conjugate_pad_scale(rel_orient);
@@ -408,7 +409,12 @@ pub fn build_pad_shape(
             let rratio = resolved
                 .map_or(pad.roundrect_rratio.unwrap_or(0.25), |r| r.roundrect_rratio)
                 .clamp(0.0, 0.5);
-            let radius = ((w_nm.min(h_nm) as f64) * rratio).round() as i64;
+            let radius = if !fp.is_unit_scale() {
+                let base_r = ((mm_to_nm(lib_min_mm) as f64) * rratio).round() as i64;
+                (base_r + margin_nm).clamp(0, w_nm.min(h_nm) / 2)
+            } else {
+                ((w_nm.min(h_nm) as f64) * rratio).round() as i64
+            };
             if radius <= 0 {
                 (
                     AreaShape::Rect {

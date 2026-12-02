@@ -2744,7 +2744,8 @@ def _scale_footprint_ops(
             p["size_x_nm"] = max(0, _scale_nm(p["size_x_nm"], lsx))
             p["size_y_nm"] = max(0, _scale_nm(p["size_y_nm"], lsy))
             if kind == "FlashPadRoundRect" and "corner_radius_nm" in p:
-                p["corner_radius_nm"] = max(0, _scale_nm(p["corner_radius_nm"], min(lsx, lsy)))
+                max_r = min(p["size_x_nm"], p["size_y_nm"]) // 2
+                p["corner_radius_nm"] = max(0, min(int(p["corner_radius_nm"]), max_r))
             elif kind == "FlashPadCustom":
                 p["polygons"] = [
                     [[_scale_nm(pt[0], lsx), _scale_nm(pt[1], lsy)] for pt in poly]

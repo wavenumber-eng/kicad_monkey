@@ -1,0 +1,65 @@
+%TF.GenerationSoftware,KiCad,Pcbnew,10.99.0-7077-g1501ef4a4b*%
+%TF.CreationDate,2026-12-01T20:18:44-05:00*%
+%TF.ProjectId,v11_footprint_affine_transforms,7631315f-666f-46f7-9470-72696e745f61,rev?*%
+%TF.SameCoordinates,Original*%
+%TF.FileFunction,Paste,Top*%
+%TF.FilePolarity,Positive*%
+%FSLAX46Y46*%
+G04 Gerber Fmt 4.6, Leading zero omitted, Abs format (unit mm)*
+G04 Created by KiCad (PCBNEW 10.99.0-7077-g1501ef4a4b) date 2026-12-01 20:18:44*
+%MOMM*%
+%LPD*%
+G01*
+G04 APERTURE LIST*
+G04 Aperture macros list*
+%AMRoundRect*
+0 Rectangle with rounded corners*
+0 $1 Rounding radius*
+0 $2 $3 $4 $5 $6 $7 $8 $9 X,Y pos of 4 corners*
+0 Add a 4 corners polygon primitive as box body*
+4,1,4,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,0*
+0 Add four circle primitives for the rounded corners*
+1,1,$1+$1,$2,$3*
+1,1,$1+$1,$4,$5*
+1,1,$1+$1,$6,$7*
+1,1,$1+$1,$8,$9*
+0 Add four rect primitives between the rounded corners*
+20,1,$1+$1,$2,$3,$4,$5,0*
+20,1,$1+$1,$4,$5,$6,$7,0*
+20,1,$1+$1,$6,$7,$8,$9,0*
+20,1,$1+$1,$8,$9,$2,$3,0*%
+%AMRotRect*
+0 Rectangle, with rotation*
+0 The origin of the aperture is its center*
+0 $1 length*
+0 $2 width*
+0 $3 Rotation angle, in degrees counterclockwise*
+0 Add horizontal line*
+21,1,$1,$2,0,0,$3*%
+G04 Aperture macros list end*
+%ADD10RoundRect,0.200000X-0.400000X-0.200000X0.400000X-0.200000X0.400000X0.200000X-0.400000X0.200000X0*%
+%ADD11RoundRect,0.185000X-0.265165X-0.901561X0.901561X0.265165X0.265165X0.901561X-0.901561X-0.265165X0*%
+%ADD12C,2.175001*%
+%ADD13RoundRect,0.175000X-0.935432X-0.929784X1.272932X0.345216X0.935432X0.929784X-1.272932X-0.345216X0*%
+%ADD14RotRect,2.600000X1.300000X75.000000*%
+%ADD15RotRect,2.000000X1.600000X120.000000*%
+G04 APERTURE END LIST*
+D10*
+%TO.C,R1*%
+X13000000Y-15000000D03*
+%TD*%
+D11*
+%TO.C,U1*%
+X18818019Y-53181981D03*
+%TD*%
+D12*
+%TO.C,U2*%
+X52714746Y-31917468D03*
+D13*
+X57910898Y-28917468D03*
+D14*
+X63107051Y-25917468D03*
+D15*
+X68303203Y-22917468D03*
+%TD*%
+M02*

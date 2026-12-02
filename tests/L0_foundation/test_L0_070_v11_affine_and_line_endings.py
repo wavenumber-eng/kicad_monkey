@@ -415,10 +415,11 @@ def test_pcb_plotter_ir_scaled_footprint_matches_kicad_1099_oracle() -> None:
     assert c_cap[0] == pytest.approx((56.9282, 26.0000), abs=1e-3)
     assert c_cap[1] == pytest.approx((56.5758, 27.0177), abs=1e-3)
 
-    # Pad sizes scaled via conjugation (pad 1: 1.2*2=2.4, 0.8*1.25=1.0)
+    # Pad sizes scaled via conjugation (pad 1: 1.2*2=2.4, 0.8*1.25=1.0; unscaled corner radius 0.2mm)
     pads = [op.payload for op in scaled.operations if (op.kind.value if hasattr(op.kind, "value") else op.kind) in ("FlashPadRoundRect", "FlashPadOval")]
     assert pads[0]["size_x_nm"] == 2_400_000
     assert pads[0]["size_y_nm"] == 1_000_000
+    assert pads[0]["corner_radius_nm"] == 200_000
     assert pads[1]["size_x_nm"] == 3_200_000
     assert pads[1]["size_y_nm"] == 1_500_000
 
@@ -484,3 +485,91 @@ def test_v11_sexp_roundtrip_and_schematic_symbol_ir_line_endings() -> None:
     ]
     # polyline body + circle + arrow + arrow_open + square = at least 5 PlotPoly ops
     assert len(poly_ops) >= 5
+
+
+def _parse_excellon_hits(text: str) -> tuple[list[float], list[tuple[float, float]], list[tuple[float, float, float, float]]]:
+    import re
+
+    tools: list[float] = []
+    rounds: list[tuple[float, float]] = []
+    slots: list[tuple[float, float, float, float]] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if m := re.match(r"^T\d+C([0-9.]+)$", line):
+            tools.append(float(m.group(1)))
+        elif m := re.match(r"^X(-?[0-9.]+)Y(-?[0-9.]+)G85X(-?[0-9.]+)Y(-?[0-9.]+)$", line):
+            slots.append(tuple(float(g) for g in m.groups()))  # type: ignore[arg-type]
+        elif m := re.match(r"^X(-?[0-9.]+)Y(-?[0-9.]+)$", line):
+            rounds.append((float(m.group(1)), float(m.group(2))))
+    return sorted(tools), sorted(rounds), sorted(slots)
+
+
+def test_v11_line_endings_synthetic_case_gerbers_and_schematic() -> None:
+    from kicad_monkey.testing import synthetics
+
+    case_dir = synthetics.synthetic_case("pcb_fab", "v11_line_endings_copper_and_silk")
+    pcb = KiCadPcb.from_file(case_dir / "input" / "v11_line_endings_copper_and_silk.kicad_pcb")
+    gerbers = pcb.fab(stem="v11_le").to_gerbers()
+
+    # Copper F.Cu & B.Cu, Solder Mask F.Mask, and Silkscreen F.SilkS & B.SilkS must emit filled G36 line-ending regions
+    by_ext = {name.rsplit(".", 1)[-1].upper(): fobj.text for name, fobj in gerbers.items()}
+    assert by_ext["GTL"].count("G36*") >= 8  # copper arrows/squares/circles + zone flood
+    assert by_ext["GBL"].count("G36*") >= 3  # B.Cu gr_arc caps + B.Cu fp_line arrow
+    assert by_ext["GTS"].count("G36*") >= 1  # F.Mask arrowhead opening
+    assert by_ext["GTO"].count("G36*") >= 5  # F.SilkS line/curve/fp_arc arrows & caps
+    assert by_ext["GBO"].count("G36*") >= 3  # B.SilkS gr_line + fp_line caps
+
+    # Verify matching golden kicad-cli 10.99.0 reference_output also has G36 regions on copper & mask
+    ref_gtl = (case_dir / "reference_output" / "v11_line_endings_copper_and_silk-F_Cu.gtl").read_text(encoding="utf-8")
+    ref_gts = (case_dir / "reference_output" / "v11_line_endings_copper_and_silk-F_Mask.gts").read_text(encoding="utf-8")
+    assert "G36*" in ref_gtl and "G36*" in ref_gts
+
+    # Verify the companion v11 schematic in the same synthetic project lowers all 3 line-ending shapes
+    sch = KiCadSchematic.from_text(
+        (case_dir / "input" / "v11_line_endings_copper_and_silk.kicad_sch").read_text(encoding="utf-8")
+    )
+    ir_sch = schematic_to_ir(sch)
+    by_uuid = {r.uuid: r for r in ir_sch.records}
+    assert len(by_uuid["20000000-0000-0000-0000-000000000001"].operations) == 3
+    assert len(by_uuid["20000000-0000-0000-0000-000000000002"].operations) == 2
+    assert len(by_uuid["20000000-0000-0000-0000-000000000003"].operations) == 3
+
+
+def test_v11_footprint_affine_synthetic_case_gerbers_and_drills() -> None:
+    from kicad_monkey.testing import synthetics
+
+    case_dir = synthetics.synthetic_case("pcb_fab", "v11_footprint_affine_transforms")
+    pcb = KiCadPcb.from_file(case_dir / "input" / "v11_footprint_affine_transforms.kicad_pcb")
+    fab = pcb.fab(stem="v11_aff")
+    gerbers = fab.to_gerbers()
+    by_ext = {name.rsplit(".", 1)[-1].upper(): fobj.text for name, fobj in gerbers.items()}
+
+    # Back-flipped U3 roundrect paste pad preserves unscaled corner radius 0.225 - 0.04 = 0.185 mm (185000 nm)
+    assert "I0J185000D01*" in by_ext["GBP"]
+    ref_gbp = (case_dir / "reference_output" / "v11_footprint_affine_transforms-B_Paste.gbp").read_text(encoding="utf-8")
+    assert "RoundRect,0.185000X" in ref_gbp
+
+    # Front non-uniform U2 emits 3 filled silkscreen arrowheads (fp_line, elliptical fp_arc, fp_curve)
+    assert by_ext["GTO"].count("G36*") >= 3
+    # Non-uniform elliptical fp_arc arrowhead tip matches KiCad 10.99.0 to 1 nm
+    ref_gto = (case_dir / "reference_output" / "v11_footprint_affine_transforms-F_Silkscreen.gto").read_text(encoding="utf-8")
+    assert "X73160254Y-27330127" in ref_gto
+    assert "X73160254Y-27330127" in by_ext["GTO"]
+
+    # Compare every PTH & NPTH drill diameter, round hit, and G85 routed slot against kicad-cli 10.99.0 golden drills
+    ref_pth = (case_dir / "reference_output" / "v11_footprint_affine_transforms-PTH.drl").read_text(encoding="utf-8")
+    ref_npth = (case_dir / "reference_output" / "v11_footprint_affine_transforms-NPTH.drl").read_text(encoding="utf-8")
+    k_tools, k_rounds, k_slots = _parse_excellon_hits(ref_pth + "\n" + ref_npth)
+
+    py_drills_all = "\n".join(fobj.text for fobj in fab.to_nc_drill().values())
+    p_tools, p_rounds, p_slots = _parse_excellon_hits(py_drills_all)
+
+    assert len(p_tools) == len(k_tools) == 5
+    for pt, kt in zip(p_tools, k_tools, strict=True):
+        assert pt == pytest.approx(kt, abs=0.002)
+    assert len(p_rounds) == len(k_rounds) == 3
+    for pr, kr in zip(p_rounds, k_rounds, strict=True):
+        assert pr == pytest.approx(kr, abs=0.002)
+    assert len(p_slots) == len(k_slots) == 2
+    for ps, ks in zip(p_slots, k_slots, strict=True):
+        assert ps == pytest.approx(ks, abs=0.002)

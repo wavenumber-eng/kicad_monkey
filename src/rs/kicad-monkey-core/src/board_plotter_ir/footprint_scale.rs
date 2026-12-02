@@ -238,7 +238,6 @@ pub(super) fn scale_pad_operation(
     let sy = footprint.effective_scale_y();
     let lin = footprint.linear_scale();
     let (lsx, lsy) = footprint.conjugate_pad_scale(rel_orient_deg);
-    let lmin = lsx.min(lsy);
     match operation {
         PlotterOperation::FlashPadCircle(mut pad) => {
             pad.x = scale_nm(pad.x, sx);
@@ -265,7 +264,11 @@ pub(super) fn scale_pad_operation(
             pad.y = scale_nm(pad.y, sy);
             pad.size_x_nm = scale_nm(pad.size_x_nm, lsx).max(0);
             pad.size_y_nm = scale_nm(pad.size_y_nm, lsy).max(0);
-            pad.corner_radius_nm = scale_nm(pad.corner_radius_nm, lmin).max(0);
+            // KiCad PAD::GetRoundRectCornerRadius keeps unscaled lib radius (clamped to half min side).
+            pad.corner_radius_nm = pad
+                .corner_radius_nm
+                .min(pad.size_x_nm.min(pad.size_y_nm) / 2)
+                .max(0);
             PlotterOperation::FlashPadRoundRect(pad)
         }
         PlotterOperation::FlashPadCustom(mut pad) => {

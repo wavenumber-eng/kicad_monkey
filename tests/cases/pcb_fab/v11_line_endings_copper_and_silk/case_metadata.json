@@ -1,0 +1,95 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "v11_line_endings_copper_and_silk",
+  "origin": "authored_synthetic_project",
+  "root_project": "v11_line_endings_copper_and_silk.kicad_pro",
+  "purpose": "KiCad v11 stroke line endings (arrow, arrow_open, circle, square, auto-sized, custom stroke, near-collapsed short segment, dual-end) across copper (F.Cu, B.Cu), copper zone flood clearance, solder mask (F.Mask), silkscreen (F.SilkS, B.SilkS), board & footprint lines/arcs/beziers/polygons, and matching v11 schematic primitives.",
+  "min_kicad_version": "kicad11",
+  "feature_tags": [
+    "v11_line_endings",
+    "copper_line_endings",
+    "mask_line_endings",
+    "silkscreen_line_endings",
+    "footprint_line_endings",
+    "copper_zone_clearance"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "F.Mask",
+    "F.SilkS",
+    "B.SilkS",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/v11_line_endings_copper_and_silk.kicad_pcb",
+      "sha256": "cb0adeb94bf25cb61020542e5844937cab78515699731acdb161824f141eb1b4"
+    },
+    {
+      "path": "input/v11_line_endings_copper_and_silk.kicad_prl",
+      "sha256": "fa54b945866f435a1a9a7ff46063a17f920bb4f04622297f20141b8c9978ecfb"
+    },
+    {
+      "path": "input/v11_line_endings_copper_and_silk.kicad_pro",
+      "sha256": "a31b71602b14a1ddf285d6158bf141b050147222fab9cb5747bcb953edf8dbde"
+    },
+    {
+      "path": "input/v11_line_endings_copper_and_silk.kicad_sch",
+      "sha256": "f12d43216d843c03dfe455c32a0b313b45dc382c7d1dcb03e62b460cdd393107"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/v11_line_endings_copper_and_silk-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "kicad-cli pcb export gerbers --layers F.Cu --output reference_output v11_line_endings_copper_and_silk.kicad_pcb",
+        "sha256": "e981976bf7b6665caf44793c66a7c72e371e5c05fd80439ec3c37ba50a351ed6"
+      },
+      {
+        "path": "reference_output/v11_line_endings_copper_and_silk-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "kicad-cli pcb export gerbers --layers B.Cu --output reference_output v11_line_endings_copper_and_silk.kicad_pcb",
+        "sha256": "cef133683ee253551af570a90ffa653edb76f1097f91187e86c266ddc4e8c58f"
+      },
+      {
+        "path": "reference_output/v11_line_endings_copper_and_silk-F_Mask.gts",
+        "kind": "pcb_gerber",
+        "layer": "F.Mask",
+        "command": "kicad-cli pcb export gerbers --layers F.Mask --output reference_output v11_line_endings_copper_and_silk.kicad_pcb",
+        "sha256": "1ecb1b99e04bd144a17080061f26b4a3bd3d13ddd5d3e293282bb4e854cc6efe"
+      },
+      {
+        "path": "reference_output/v11_line_endings_copper_and_silk-F_Silkscreen.gto",
+        "kind": "pcb_gerber",
+        "layer": "F.SilkS",
+        "command": "kicad-cli pcb export gerbers --layers F.SilkS --output reference_output v11_line_endings_copper_and_silk.kicad_pcb",
+        "sha256": "5beaf876b153ad4fe587f66d006585a421e76150eba874a5bb2794dfe6baf246"
+      },
+      {
+        "path": "reference_output/v11_line_endings_copper_and_silk-B_Silkscreen.gbo",
+        "kind": "pcb_gerber",
+        "layer": "B.SilkS",
+        "command": "kicad-cli pcb export gerbers --layers B.SilkS --output reference_output v11_line_endings_copper_and_silk.kicad_pcb",
+        "sha256": "bf922ff79892e0b358bfbb9deb90093a3a67f4d48b657b11c99583d7101a652c"
+      },
+      {
+        "path": "reference_output/v11_line_endings_copper_and_silk-Edge_Cuts.gm1",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "kicad-cli pcb export gerbers --layers Edge.Cuts --output reference_output v11_line_endings_copper_and_silk.kicad_pcb",
+        "sha256": "d27f0d46e0c2f7541d9efca85b94710aa6f481fb506a95682479c3f93ab15c56"
+      }
+    ],
+    "kicad_cli_version": "10.99.0",
+    "kicad_cli_about_version": "10.99.0-7077-g1501ef4a4b, release build",
+    "captured": "2026-12-01"
+  }
+}

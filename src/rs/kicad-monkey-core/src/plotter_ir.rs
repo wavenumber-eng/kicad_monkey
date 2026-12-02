@@ -573,6 +573,101 @@ fn fp_arc_body_operations(
         .collect())
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "elliptical arc lowering forwards arc endpoints, non-uniform scale, and endings"
+)]
+fn elliptical_fp_arc_with_endings(
+    s_mm: [f64; 2],
+    m_mm: [f64; 2],
+    e_mm: [f64; 2],
+    scale: [f64; 2],
+    width_nm: i64,
+    layer: &str,
+    start_shape: Option<&crate::line_ending::LineEnding>,
+    end_shape: Option<&crate::line_ending::LineEnding>,
+) -> Result<Option<Vec<PlotterOperation>>, Error> {
+    let d = 2.0
+        * (s_mm[0] * (m_mm[1] - e_mm[1])
+            + m_mm[0] * (e_mm[1] - s_mm[1])
+            + e_mm[0] * (s_mm[1] - m_mm[1]));
+    if d.abs() < 1e-9 {
+        return Ok(None);
+    }
+    let a2 = s_mm[0] * s_mm[0] + s_mm[1] * s_mm[1];
+    let b2 = m_mm[0] * m_mm[0] + m_mm[1] * m_mm[1];
+    let c2 = e_mm[0] * e_mm[0] + e_mm[1] * e_mm[1];
+    let ux = (a2 * (m_mm[1] - e_mm[1]) + b2 * (e_mm[1] - s_mm[1]) + c2 * (s_mm[1] - m_mm[1])) / d;
+    let uy = (a2 * (e_mm[0] - m_mm[0]) + b2 * (s_mm[0] - e_mm[0]) + c2 * (m_mm[0] - s_mm[0])) / d;
+    let rad = (s_mm[0] - ux).hypot(s_mm[1] - uy);
+    if !rad.is_finite() || rad < 1e-6 {
+        return Ok(None);
+    }
+    let a0 = (s_mm[1] - uy).atan2(s_mm[0] - ux);
+    let am = (m_mm[1] - uy).atan2(m_mm[0] - ux);
+    let a1 = (e_mm[1] - uy).atan2(e_mm[0] - ux);
+    let ccw_m = (am - a0).rem_euclid(std::f64::consts::TAU);
+    let ccw_1 = (a1 - a0).rem_euclid(std::f64::consts::TAU);
+    let sweep = if ccw_m <= ccw_1 {
+        ccw_1
+    } else {
+        ccw_1 - std::f64::consts::TAU
+    };
+    let segs = ((sweep.abs() / std::f64::consts::TAU) * 64.0)
+        .ceil()
+        .clamp(16.0, 64.0) as usize;
+    let pts: Vec<[f64; 2]> = (0..=segs)
+        .map(|i| {
+            let th = a0 + sweep * (i as f64) / (segs as f64);
+            let (sn, cs) = th.sin_cos();
+            [(ux + rad * cs) * scale[0], (uy + rad * sn) * scale[1]]
+        })
+        .collect();
+    let lw_mm = width_nm as f64 / 1_000_000.0;
+    let mut ops = Vec::new();
+    if let Some(short) =
+        crate::line_ending::shorten_polyline_mm(&pts, start_shape, end_shape, lw_mm)
+        && short.len() >= 2
+    {
+        let nm_pts = short
+            .into_iter()
+            .map(|[x, y]| Ok([mm_to_nm(x)?, mm_to_nm(y)?]))
+            .collect::<Result<Vec<_>, Error>>()?;
+        ops.push(PlotterOperation::PlotPoly(PlotterPoly {
+            points: nm_pts,
+            fill: PlotterFill::NoFill,
+            width_nm,
+            layer: Some(layer.to_owned()),
+            stroke_color: None,
+            fill_color: None,
+            line_style: None,
+        }));
+    }
+    if let Some((st, et)) = crate::line_ending::polyline_tangents(&pts) {
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            pts[0],
+            st,
+            start_shape,
+            lw_mm,
+            Some(layer.to_owned()),
+            None,
+        ) {
+            ops.push(op);
+        }
+        if let Some(op) = crate::line_ending::ending_plot_poly_op(
+            pts[pts.len() - 1],
+            et,
+            end_shape,
+            lw_mm,
+            Some(layer.to_owned()),
+            None,
+        ) {
+            ops.push(op);
+        }
+    }
+    Ok(Some(ops))
+}
+
 fn parse_arc(
     source: &str,
     span: &FormSpan,
@@ -602,6 +697,20 @@ fn parse_arc(
     if crate::line_ending::has_active_endings(start_shape.as_ref(), end_shape.as_ref()) {
         let lin = 0.5 * (scale[0].abs() + scale[1].abs());
         stroke.width_nm = ((stroke.width_nm as f64) * lin).round().max(0.0) as i64;
+        if (scale[0] - scale[1]).abs() > 1e-9
+            && let Some(ops) = elliptical_fp_arc_with_endings(
+                s_mm,
+                m_mm,
+                e_mm,
+                scale,
+                stroke.width_nm,
+                &layer,
+                start_shape.as_ref(),
+                end_shape.as_ref(),
+            )?
+        {
+            return Ok(ops);
+        }
         let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
         let s_sc = [s_mm[0] * scale[0], s_mm[1] * scale[1]];
         let m_sc = [m_mm[0] * scale[0], m_mm[1] * scale[1]];

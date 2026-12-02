@@ -1,0 +1,132 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "v11_footprint_affine_transforms",
+  "origin": "authored_synthetic_project",
+  "root_project": "v11_footprint_affine_transforms.kicad_pro",
+  "purpose": "KiCad v11 footprint affine transforms (unit control, uniform scale, front & back-flipped non-uniform scale + rotation) covering circle/rect/roundrect/oval pads, oblique pad conjugation, explicit mask/paste margins, scaled round & oval PTH/NPTH drills, non-uniform fp_circle/fp_arc/fp_curve/fp_line with arrowheads, and footprint copper zone.",
+  "min_kicad_version": "kicad11",
+  "feature_tags": [
+    "v11_footprint_affine",
+    "non_uniform_scale",
+    "back_flipped_affine",
+    "oblique_pad_conjugation",
+    "scaled_roundrect_radius",
+    "scaled_drill_slots",
+    "elliptical_fp_arc_arrow"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "F.Mask",
+    "B.Mask",
+    "F.Paste",
+    "B.Paste",
+    "F.SilkS",
+    "B.SilkS",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/v11_footprint_affine_transforms.kicad_pcb",
+      "sha256": "d7d41d01bd7774d25d07ed221d7b28889ff3a77bf2690571a960a52f90ed2a6e"
+    },
+    {
+      "path": "input/v11_footprint_affine_transforms.kicad_prl",
+      "sha256": "9874551f2f6dbe9838827556a04d8ff8c00a8ce7d516530664b997be989f51f4"
+    },
+    {
+      "path": "input/v11_footprint_affine_transforms.kicad_pro",
+      "sha256": "c5c66ae63bc16414e1eea4b1ea35dd10bcaa86def589c6f1558c155f6b348e63"
+    },
+    {
+      "path": "input/v11_footprint_affine_transforms.kicad_sch",
+      "sha256": "886da52d9e2e2766a0a7cee4df6e0552ce75d724096cbdab530e2a95b08fba7b"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "kicad-cli pcb export gerbers --layers F.Cu --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "38265f43ea8a6278a8545690b9e14424429259f3fc208f2de91c7ddead92319e"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "kicad-cli pcb export gerbers --layers B.Cu --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "54cd514267cc43692b08048cfc28e2a751122d7c9e9e30b63e2dc1cfe5448491"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-F_Mask.gts",
+        "kind": "pcb_gerber",
+        "layer": "F.Mask",
+        "command": "kicad-cli pcb export gerbers --layers F.Mask --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "b3fc2ae0818834743cf3a1d367bd691b2cb91f5b2473e1f27e525b3abe26f033"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-B_Mask.gbs",
+        "kind": "pcb_gerber",
+        "layer": "B.Mask",
+        "command": "kicad-cli pcb export gerbers --layers B.Mask --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "f6deb7c15ac51a3d43712b0bf75c3b49bb65ce944f3cada20bd6b711715e1238"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-F_Paste.gtp",
+        "kind": "pcb_gerber",
+        "layer": "F.Paste",
+        "command": "kicad-cli pcb export gerbers --layers F.Paste --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "f4f03139689eab90619e34db4dd1e8f072da0e5300e7c920046b58e108b70554"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-B_Paste.gbp",
+        "kind": "pcb_gerber",
+        "layer": "B.Paste",
+        "command": "kicad-cli pcb export gerbers --layers B.Paste --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "87029e72fe98c5188f7fda4f62168a900c166a31b6db1f2e6a2bab33f5115aa5"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-F_Silkscreen.gto",
+        "kind": "pcb_gerber",
+        "layer": "F.SilkS",
+        "command": "kicad-cli pcb export gerbers --layers F.SilkS --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "abee4dcdd82944da6fa4957a087b78fd2ce35875fc2da9ebf429b5cd6e5e2038"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-B_Silkscreen.gbo",
+        "kind": "pcb_gerber",
+        "layer": "B.SilkS",
+        "command": "kicad-cli pcb export gerbers --layers B.SilkS --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "6e1d56f691921951723a618e359ecafad63e67663c33921f3732d41460dc1a46"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-Edge_Cuts.gm1",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "kicad-cli pcb export gerbers --layers Edge.Cuts --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "0113656e7a81254bac63af445d265faeb553b74e3584969248d192f1288fe82e"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-NPTH.drl",
+        "kind": "pcb_drill",
+        "command": "kicad-cli pcb export drill --excellon-separate-th --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "f5e20a99485d0d23118535ff33b9c37b22591a23628c260069f29a6015acf9fb"
+      },
+      {
+        "path": "reference_output/v11_footprint_affine_transforms-PTH.drl",
+        "kind": "pcb_drill",
+        "command": "kicad-cli pcb export drill --excellon-separate-th --output reference_output v11_footprint_affine_transforms.kicad_pcb",
+        "sha256": "80312e93b5bbabcd81d5c9fdf0061a58e6c9a0c3faa76fb59c59804162561fcd"
+      }
+    ],
+    "kicad_cli_version": "10.99.0",
+    "kicad_cli_about_version": "10.99.0-7077-g1501ef4a4b, release build",
+    "captured": "2026-12-01"
+  }
+}

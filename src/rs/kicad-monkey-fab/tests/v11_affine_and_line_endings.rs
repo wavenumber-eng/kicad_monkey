@@ -1,6 +1,7 @@
 //! KiCad v11 affine footprint transforms & stroke line endings tests for `kicad-monkey-fab`.
 
-use kicad_monkey_fab::{GerberOptions, KiCadFab, SvgOptions};
+use kicad_monkey_core::testing::synthetics::synthetic_case;
+use kicad_monkey_fab::{AreaShape, DrillOptions, GerberOptions, KiCadFab, SvgOptions};
 
 const V11_PCB: &str = r#"(kicad_pcb
   (version 20260818)
@@ -131,4 +132,106 @@ fn rust_fab_view_lowers_v11_scaled_footprint_and_line_endings() {
     );
     let svg = fab.to_svg(&SvgOptions::default());
     assert!(svg.contains("<svg"));
+}
+
+#[test]
+fn rust_fab_v11_line_endings_synthetic_case_copper_mask_and_silk() {
+    let case_dir = synthetic_case("pcb_fab", "v11_line_endings_copper_and_silk")
+        .expect("v11_line_endings_copper_and_silk case");
+    let pcb_path = case_dir
+        .join("input")
+        .join("v11_line_endings_copper_and_silk.kicad_pcb");
+    let fab = KiCadFab::from_pcb_file(&pcb_path).expect("parse v11_line_endings_copper_and_silk");
+    let gerbers = fab.to_gerbers(&GerberOptions {
+        stem: "v11_le".to_owned(),
+        ..GerberOptions::default()
+    });
+    let by_ext = |ext: &str| -> String {
+        let g = gerbers
+            .iter()
+            .find(|g| g.name.to_ascii_uppercase().ends_with(ext))
+            .unwrap_or_else(|| panic!("missing gerber {ext}"));
+        std::str::from_utf8(&g.data).expect("utf-8").to_owned()
+    };
+
+    assert!(by_ext(".GTL").matches("G36*").count() >= 8);
+    assert!(by_ext(".GBL").matches("G36*").count() >= 3);
+    assert!(by_ext(".GTS").matches("G36*").count() >= 1);
+    assert!(by_ext(".GTO").matches("G36*").count() >= 5);
+    assert!(by_ext(".GBO").matches("G36*").count() >= 3);
+}
+
+#[test]
+fn rust_fab_v11_footprint_affine_synthetic_case_gerbers_and_drills() {
+    let case_dir = synthetic_case("pcb_fab", "v11_footprint_affine_transforms")
+        .expect("v11_footprint_affine_transforms case");
+    let pcb_path = case_dir
+        .join("input")
+        .join("v11_footprint_affine_transforms.kicad_pcb");
+    let fab = KiCadFab::from_pcb_file(&pcb_path).expect("parse v11_footprint_affine_transforms");
+    let gerbers = fab.to_gerbers(&GerberOptions {
+        stem: "v11_aff".to_owned(),
+        ..GerberOptions::default()
+    });
+    let by_ext = |ext: &str| -> String {
+        let g = gerbers
+            .iter()
+            .find(|g| g.name.to_ascii_uppercase().ends_with(ext))
+            .unwrap_or_else(|| panic!("missing gerber {ext}"));
+        std::str::from_utf8(&g.data).expect("utf-8").to_owned()
+    };
+
+    // Unscaled roundrect corner radius minus paste margin (0.225 - 0.04 = 0.185 mm) on back-flipped U3
+    let bot_paste = fab
+        .view()
+        .layers_items
+        .get("BOTTOMPASTE")
+        .expect("BOTTOMPASTE");
+    assert!(
+        bot_paste.lands.iter().any(|l| matches!(
+            l.shape,
+            AreaShape::RoundedRect {
+                width: 2_440_000,
+                height: 640_000,
+                radius: 185_000,
+            }
+        )),
+        "expected exact 2.44x0.64 mm r=0.185 mm RoundedRect on U3 BOTTOMPASTE, got {:?}",
+        bot_paste.lands
+    );
+    assert!(by_ext(".GBP").contains("G36*"));
+    // Elliptical fp_arc arrowhead tip on F.SilkS matches KiCad 10.99.0 to 1 nm
+    let gto = by_ext(".GTO");
+    assert!(gto.matches("G36*").count() >= 3);
+    assert!(
+        gto.contains("X73160254Y-27330127"),
+        "expected elliptical fp_arc arrowhead tip (73.160254, -27.330127) in Rust .GTO"
+    );
+
+    // NC drills: scaled round holes (0.8000, 1.4625, 1.8000) and G85 oval slots (0.4000, 0.6250)
+    let drills = fab.to_nc_drill(&DrillOptions {
+        stem: "v11_aff".to_owned(),
+        ..DrillOptions::default()
+    });
+    let all_drills: String = drills
+        .iter()
+        .map(|d| std::str::from_utf8(&d.data).expect("drill utf-8"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "C0.8000",
+        "C1.4625",
+        "C1.8000",
+        "C0.4000",
+        "C0.6250",
+        "X25.1820Y-46.8180",
+        "X68.7587Y-27.7063",
+        "X95.3870Y-59.3870G85X96.2497Y-60.2497",
+        "X57.9442Y-33.9501G85X58.7885Y-33.4626",
+    ] {
+        assert!(
+            all_drills.contains(expected),
+            "missing expected drill entry {expected} in Rust NC drill output:\n{all_drills}"
+        );
+    }
 }

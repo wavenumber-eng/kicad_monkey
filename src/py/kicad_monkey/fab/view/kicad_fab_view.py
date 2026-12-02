@@ -408,6 +408,7 @@ def _pad_shape_and_placement(
         sy_mm = float(pad.size_y or 0.0)
         ox_mm = float(getattr(pad, "drill_offset_x", 0.0) or 0.0)
         oy_mm = float(getattr(pad, "drill_offset_y", 0.0) or 0.0)
+    lib_min_mm = min(sx_mm, sy_mm)
     tf = fp.transform
     pad_angle = float(pad.at_angle or 0.0)
     if not tf.is_unit_scale:
@@ -459,7 +460,13 @@ def _pad_shape_and_placement(
             if resolved is not None
             else float(getattr(pad, "roundrect_rratio", 0.25) or 0.0)
         )
-        radius = int(round(min(w_nm, h_nm) * max(0.0, min(0.5, rratio))))
+        rratio_clamped = max(0.0, min(0.5, rratio))
+        if not tf.is_unit_scale:
+            # KiCad PAD::GetRoundRectCornerRadius keeps unscaled lib radius (+ mask/paste margin).
+            base_r = int(round(_nm(lib_min_mm) * rratio_clamped))
+            radius = max(0, min(min(w_nm, h_nm) // 2, base_r + margin_nm))
+        else:
+            radius = int(round(min(w_nm, h_nm) * rratio_clamped))
         if radius <= 0:
             return GeomRectangle2D(center=zero, width=w_nm, height=h_nm), placement
         return (
@@ -1786,7 +1793,9 @@ class KiCadFabView(FabView):
             arc_tangents_and_shortened,
             bezier_tangents_and_shortened,
             has_active_endings,
+            polyline_tangents,
             segment_tangents,
+            shorten_polyline_mm,
             shorten_segment_mm,
         )
 
@@ -1908,20 +1917,37 @@ class KiCadFabView(FabView):
                     ccw_m = (am - a0) % (2.0 * math.pi)
                     ccw_1 = (a1 - a0) % (2.0 * math.pi)
                     sweep = ccw_1 if ccw_m <= ccw_1 else ccw_1 - 2.0 * math.pi
-                    segs = max(12, min(48, int(math.ceil(abs(sweep) / (2.0 * math.pi) * 48.0))))
-                    pts_arc = [
-                        xform(
+                    segs = max(16, min(64, int(math.ceil(abs(sweep) / (2.0 * math.pi) * 64.0))))
+                    pts_board = [
+                        board_mm(
                             ux + rad * math.cos(a0 + sweep * i / segs),
                             uy + rad * math.sin(a0 + sweep * i / segs),
                         )
                         for i in range(segs + 1)
                     ]
-                    edges = [_swept_line(pts_arc[i], pts_arc[i + 1], w_nm) for i in range(segs)]
-                    for fab_key in fab_keys:
-                        for edge in edges:
-                            self._append_stroke_or_dot(
-                                fab_key, edge, kind="route", component=comp_val, source=src_uid
-                            )
+                    if has_active_endings(s_sh, e_sh):
+                        lw_mm = w_nm / 1_000_000.0
+                        short_pts = shorten_polyline_mm(pts_board, s_sh, e_sh, lw_mm)
+                        if short_pts is not None and len(short_pts) >= 2:
+                            s_nm = [_pt_up(*p) for p in short_pts]
+                            edges = [_swept_line(s_nm[i], s_nm[i + 1], w_nm) for i in range(len(s_nm) - 1)]
+                            for fab_key in fab_keys:
+                                for edge in edges:
+                                    self._append_stroke_or_dot(
+                                        fab_key, edge, kind="route", component=comp_val, source=src_uid
+                                    )
+                        tangents = polyline_tangents(pts_board)
+                        if tangents is not None:
+                            emit_ending_fab(pts_board[0], tangents[0], s_sh, lw_mm, fab_keys, src_uid)
+                            emit_ending_fab(pts_board[-1], tangents[1], e_sh, lw_mm, fab_keys, src_uid)
+                    else:
+                        pts_arc = [_pt_up(*p) for p in pts_board]
+                        edges = [_swept_line(pts_arc[i], pts_arc[i + 1], w_nm) for i in range(segs)]
+                        for fab_key in fab_keys:
+                            for edge in edges:
+                                self._append_stroke_or_dot(
+                                    fab_key, edge, kind="route", component=comp_val, source=src_uid
+                                )
                     continue
             p0 = xform(float(item.start_x), float(item.start_y))
             pm = xform(float(item.mid_x), float(item.mid_y))
