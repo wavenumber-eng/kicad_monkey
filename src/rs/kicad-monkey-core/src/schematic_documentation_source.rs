@@ -80,6 +80,8 @@ pub enum SchematicDocumentationKind {
     Circle,
     Arc,
     Bezier,
+    Ellipse,
+    EllipseArc,
     Image,
     Group,
     Table,
@@ -95,6 +97,8 @@ impl SchematicDocumentationKind {
             Self::Circle => "circle",
             Self::Arc => "arc",
             Self::Bezier => "bezier",
+            Self::Ellipse => "ellipse",
+            Self::EllipseArc => "ellipse_arc",
             Self::Image => "image",
             Self::Group => "group",
             Self::Table => "table",
@@ -110,6 +114,8 @@ impl SchematicDocumentationKind {
             "circle" => Self::Circle,
             "arc" => Self::Arc,
             "bezier" => Self::Bezier,
+            "ellipse" => Self::Ellipse,
+            "ellipse_arc" => Self::EllipseArc,
             "image" => Self::Image,
             "group" => Self::Group,
             "table" => Self::Table,
@@ -120,7 +126,13 @@ impl SchematicDocumentationKind {
     fn shape(self) -> bool {
         matches!(
             self,
-            Self::Polyline | Self::Rectangle | Self::Circle | Self::Arc | Self::Bezier
+            Self::Polyline
+                | Self::Rectangle
+                | Self::Circle
+                | Self::Arc
+                | Self::Bezier
+                | Self::Ellipse
+                | Self::EllipseArc
         )
     }
 }
@@ -142,6 +154,8 @@ pub struct SchematicDocumentationRecord<'a> {
     pub effects: Result<Option<KiCadTextEffects>, SourceBundleError>,
     pub stroke: Result<Option<SchematicDocumentationStroke>, SourceBundleError>,
     pub fill: Result<Option<SchematicDocumentationFill>, SourceBundleError>,
+    pub start_shape: Result<Option<crate::line_ending::LineEnding>, SourceBundleError>,
+    pub end_shape: Result<Option<crate::line_ending::LineEnding>, SourceBundleError>,
     pub group: Result<Option<SchematicDocumentationGroup>, SourceBundleError>,
     pub flags: Result<SchematicDocumentationFlags, SourceBundleError>,
     /// Borrowed original form only. No decoded bytes or placement authority yet.
@@ -232,6 +246,8 @@ impl SchematicDocument {
                         "circle",
                         "arc",
                         "bezier",
+                        "ellipse",
+                        "ellipse_arc",
                         "image",
                         "group",
                         "table",
@@ -416,6 +432,20 @@ impl<'a> SchematicDocumentationReader<'_, 'a> {
                 .map_err(Clone::clone)
                 .and_then(|(_, fields)| facts::fill(fields, &mut self.budget)),
         )?;
+        let start_shape = facet(
+            effective
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|(_, fields)| {
+                    facts::line_ending(fields, "start_shape", &mut self.budget)
+                }),
+        )?;
+        let end_shape = facet(
+            effective
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|(_, fields)| facts::line_ending(fields, "end_shape", &mut self.budget)),
+        )?;
         let text = facet(
             if matches!(
                 kind,
@@ -446,6 +476,8 @@ impl<'a> SchematicDocumentationReader<'_, 'a> {
             effects,
             stroke,
             fill,
+            start_shape,
+            end_shape,
             group,
             flags,
             image: (kind == SchematicDocumentationKind::Image).then(|| {

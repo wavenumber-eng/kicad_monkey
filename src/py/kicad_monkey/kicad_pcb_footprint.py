@@ -56,7 +56,8 @@ from .kicad_fp_circle import FpCircle
 from .kicad_fp_rect import FpRect
 from .kicad_fp_poly import FpPoly
 from .kicad_fp_curve import FpCurve
-from .kicad_model import Model, EmbeddedFile
+from .kicad_fp_ellipse import FpEllipse, FpEllipseArc
+from .kicad_model import ExtrudedModel, Model, EmbeddedFile
 from .kicad_footprint_transform import FootprintTransform
 
 
@@ -78,6 +79,8 @@ _PCB_FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "fp_rects",
     "fp_polys",
     "fp_curves",
+    "fp_ellipses",
+    "fp_ellipse_arcs",
     "images",
     "tables",
     "barcodes",
@@ -86,6 +89,7 @@ _PCB_FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "groups",
     "variants",
     "models",
+    "extruded_models",
     "embedded_files",
     "net_tie_pad_groups",
     "jumper_pad_groups",
@@ -104,6 +108,8 @@ _PCB_FOOTPRINT_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "FpRect": "fp_rects",
     "FpPoly": "fp_polys",
     "FpCurve": "fp_curves",
+    "FpEllipse": "fp_ellipses",
+    "FpEllipseArc": "fp_ellipse_arcs",
     "Image": "images",
     "Table": "tables",
     "Barcode": "barcodes",
@@ -112,6 +118,7 @@ _PCB_FOOTPRINT_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "Group": "groups",
     "FootprintVariant": "variants",
     "Model": "models",
+    "ExtrudedModel": "extruded_models",
     "EmbeddedFile": "embedded_files",
     "PadNameGroup": "net_tie_pad_groups",
     "UnknownElement": "unknown_elements",
@@ -130,11 +137,14 @@ _FOOTPRINT_TO_SEXP_COLLECTIONS: tuple[str, ...] = (
     "fp_rects",
     "fp_polys",
     "fp_curves",
+    "fp_ellipses",
+    "fp_ellipse_arcs",
     "zones",
     "groups",
     "variants",
     "pads",
     "models",
+    "extruded_models",
 )
 
 
@@ -243,6 +253,8 @@ class Footprint:
     fp_rects: List[FpRect] = field(default_factory=list)
     fp_polys: List[FpPoly] = field(default_factory=list)
     fp_curves: List[FpCurve] = field(default_factory=list)
+    fp_ellipses: List[FpEllipse] = field(default_factory=list)
+    fp_ellipse_arcs: List[FpEllipseArc] = field(default_factory=list)
     fp_texts: List[FpText] = field(default_factory=list)
     fp_text_boxes: List[FpTextBox] = field(default_factory=list)
     images: List[Image] = field(default_factory=list)
@@ -253,6 +265,7 @@ class Footprint:
     groups: List[Group] = field(default_factory=list)
     variants: List[FootprintVariant] = field(default_factory=list)
     models: List[Model] = field(default_factory=list)
+    extruded_models: List[ExtrudedModel] = field(default_factory=list)
     embedded_fonts: bool = False
     embedded_files: List[EmbeddedFile] = field(default_factory=list)
     net_tie_pad_groups: List[PadNameGroup] = field(default_factory=list)
@@ -309,6 +322,8 @@ class Footprint:
         fp_rects = [FpRect.from_sexp(r) for r in find_all_elements(sexp, 'fp_rect')]
         fp_polys = [FpPoly.from_sexp(p) for p in find_all_elements(sexp, 'fp_poly')]
         fp_curves = [FpCurve.from_sexp(c) for c in find_all_elements(sexp, 'fp_curve')]
+        fp_ellipses = [FpEllipse.from_sexp(e) for e in find_all_elements(sexp, 'fp_ellipse')]
+        fp_ellipse_arcs = [FpEllipseArc.from_sexp(e) for e in find_all_elements(sexp, 'fp_ellipse_arc')]
         fp_texts = [FpText.from_sexp(t) for t in find_all_elements(sexp, 'fp_text')]
         fp_text_boxes = [FpTextBox.from_sexp(t) for t in find_all_elements(sexp, 'fp_text_box')]
         images = [Image.from_sexp(i) for i in find_all_elements(sexp, 'image')]
@@ -318,7 +333,9 @@ class Footprint:
         zones = [Zone.from_sexp(z) for z in find_all_elements(sexp, 'zone')]
         groups = [Group.from_sexp(g) for g in find_all_elements(sexp, 'group')]
         variants = [FootprintVariant.from_sexp(v) for v in find_all_elements(sexp, 'variant')]
-        models = [Model.from_sexp(m) for m in find_all_elements(sexp, 'model')]
+        raw_models = find_all_elements(sexp, 'model')
+        models = [Model.from_sexp(m) for m in raw_models if not Model.is_extruded_sexp(m)]
+        extruded_models = [ExtrudedModel.from_sexp(m) for m in raw_models if Model.is_extruded_sexp(m)]
 
         embedded_fonts = get_value(sexp, 'embedded_fonts') == 'yes'
 
@@ -371,6 +388,7 @@ class Footprint:
             "footprint", "layer", "at", "transform", "locked", "uuid", "descr", "tags", "attr",
             "path", "sheetname", "sheetfile", "component_classes",
             "property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
+            "fp_ellipse", "fp_ellipse_arc",
             "fp_text", "fp_text_box", "image", "table", "barcode", "dimension", "zone", "group",
             "variant", "model", "embedded_fonts", "embedded_files", "net_tie_pad_groups",
             "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups", "solder_mask_margin",
@@ -403,6 +421,8 @@ class Footprint:
             fp_rects=fp_rects,
             fp_polys=fp_polys,
             fp_curves=fp_curves,
+            fp_ellipses=fp_ellipses,
+            fp_ellipse_arcs=fp_ellipse_arcs,
             fp_texts=fp_texts,
             fp_text_boxes=fp_text_boxes,
             images=images,
@@ -413,6 +433,7 @@ class Footprint:
             groups=groups,
             variants=variants,
             models=models,
+            extruded_models=extruded_models,
             embedded_fonts=embedded_fonts,
             embedded_files=embedded_files,
             net_tie_pad_groups=net_tie_pad_groups,

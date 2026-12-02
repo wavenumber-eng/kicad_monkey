@@ -27,6 +27,80 @@ from .kicad_pcb_other import NetRef
 
 
 @dataclass
+class ZonePlacementLink:
+    """KiCad v11 (20261018) linked placement rule-area settings: ``(link "<uuid>" ...)``."""
+
+    uuid: str
+    placement: Optional[bool] = None
+    routing: Optional[bool] = None
+    connected_routing: Optional[bool] = None
+    other_items: Optional[bool] = None
+    group_items: Optional[bool] = None
+    locked_items: Optional[bool] = None
+    anchor: Optional[str] = None
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'ZonePlacementLink':
+        if not isinstance(sexp, list) or len(sexp) < 2 or sexp[0] != 'link':
+            raise ValueError("Expected '(link \"<uuid>\" ...)'")
+        if not isinstance(sexp[1], str):
+            raise ValueError("zone placement link requires a UUID string")
+        link_uuid = unquote_string(sexp[1])
+        bool_keys = {
+            'placement', 'routing', 'connected_routing',
+            'other_items', 'group_items', 'locked_items',
+        }
+        flags: dict[str, Optional[bool]] = {k: None for k in bool_keys}
+        anchor: Optional[str] = None
+        unknown: List[Any] = []
+        for row in sexp[2:]:
+            if not isinstance(row, list) or len(row) != 2:
+                unknown.append(row)
+                continue
+            key, val = row
+            if not isinstance(key, str) or isinstance(key, QuotedString):
+                unknown.append(row)
+                continue
+            if key in bool_keys:
+                if not isinstance(val, str) or isinstance(val, QuotedString) or val not in {'yes', 'no'}:
+                    raise ValueError(f"zone placement link {key} requires unquoted yes or no")
+                flags[key] = val == 'yes'
+            elif key == 'anchor':
+                if not isinstance(val, str):
+                    raise ValueError("zone placement link anchor requires a string")
+                anchor = unquote_string(val)
+            else:
+                unknown.append(row)
+        return cls(
+            uuid=link_uuid,
+            placement=flags['placement'],
+            routing=flags['routing'],
+            connected_routing=flags['connected_routing'],
+            other_items=flags['other_items'],
+            group_items=flags['group_items'],
+            locked_items=flags['locked_items'],
+            anchor=anchor,
+            _unknown_sexp=unknown,
+        )
+
+    def to_sexp(self) -> list:
+        result: list = ['link', QuotedString(self.uuid)]
+        for key in (
+            'placement', 'routing', 'connected_routing',
+            'other_items', 'group_items', 'locked_items',
+        ):
+            val = getattr(self, key)
+            if val is not None:
+                result.append([key, 'yes' if val else 'no'])
+        if self.anchor is not None:
+            result.append(['anchor', QuotedString(self.anchor)])
+        for extra in self._unknown_sexp:
+            result.append(extra)
+        return result
+
+
+@dataclass
 class ZonePlacement:
     """
     Placement Rule Area settings for multi-channel design.
@@ -43,15 +117,14 @@ class ZonePlacement:
     # Constructed records are resolved authored inputs. Parsed absence is kept
     # separately so consumers cannot mistake the effective false for a declaration.
     has_enabled: bool = field(default=True, kw_only=True)
+    link: Optional[ZonePlacementLink] = field(default=None, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> Optional['ZonePlacement']:
         """
         Parse placement element from zone s-expression.
 
-        Format: (placement (enabled yes/no) (sheetname "value"))
-                (placement (enabled yes/no) (component_class "value"))
-                (placement (enabled yes/no) (group "value"))
+        Format: (placement (enabled yes/no) (sheetname "value") [(link "<uuid>" ...)])
         """
         declarations = find_all_elements(sexp, 'placement')
         if len(declarations) > 1:
@@ -64,16 +137,23 @@ class ZonePlacement:
         has_enabled = False
         source_type = PlacementSourceType.SHEETNAME
         source = ""
+        link: Optional[ZonePlacementLink] = None
         source_types = {'sheetname': PlacementSourceType.SHEETNAME,
                         'component_class': PlacementSourceType.COMPONENT_CLASS,
                         'group': PlacementSourceType.GROUP_PLACEMENT}
         # Pinned parseZONE validates each declaration and updates in source order.
         for row in placement_elem[1:]:
-            if not isinstance(row, list) or len(row) != 2:
+            if not isinstance(row, list) or not row:
                 raise ValueError("zone placement declaration requires one value")
-            key, value = row
+            key = row[0]
             if not isinstance(key, str) or isinstance(key, QuotedString):
                 raise ValueError("zone placement declaration requires a Source keyword")
+            if key == 'link':
+                link = ZonePlacementLink.from_sexp(row)
+                continue
+            if len(row) != 2:
+                raise ValueError("zone placement declaration requires one value")
+            value = row[1]
             if key == 'enabled':
                 if not isinstance(value, str) or isinstance(value, QuotedString) or value not in {'yes', 'no'}:
                     raise ValueError("zone placement enabled requires unquoted yes or no")
@@ -84,7 +164,13 @@ class ZonePlacement:
                 source_type, source = source_types[key], unquote_string(value)
             else:
                 raise ValueError("unknown zone placement declaration")
-        return cls(enabled=enabled, has_enabled=has_enabled, source_type=source_type, source=source)
+        return cls(
+            enabled=enabled,
+            has_enabled=has_enabled,
+            source_type=source_type,
+            source=source,
+            link=link,
+        )
 
     def to_sexp(self) -> list:
         """Serialize to KiCad s-expression format."""
@@ -99,6 +185,9 @@ class ZonePlacement:
             result.append(['component_class', QuotedString(self.source)])
         elif self.source_type == PlacementSourceType.GROUP_PLACEMENT:
             result.append(['group', QuotedString(self.source)])
+
+        if self.link is not None:
+            result.append(self.link.to_sexp())
 
         return result
 

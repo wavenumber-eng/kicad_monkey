@@ -339,4 +339,153 @@ class SchBezier:
         return result
 
 
-__all__ = ['SchPolyline', 'SchRectangle', 'SchArc', 'SchCircle', 'SchBezier']
+@dataclass
+class SchEllipse:
+    """KiCad v11 (20260508) top-level ellipse drawn on a schematic sheet."""
+
+    center_x: float = 0.0
+    center_y: float = 0.0
+    major_radius: float = 0.0
+    minor_radius: float = 0.0
+    rotation_angle: float = 0.0
+    stroke: Stroke = field(default_factory=Stroke)
+    fill: SymFill = field(default_factory=SymFill)
+    uuid: str = ""
+    locked: bool = False
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _raw_sexp: Optional[list] = field(default=None, repr=False)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'SchEllipse':
+        reader = SexpReader(sexp, start_index=1)
+        center = reader.take_last('center')
+        cx = float(center[1]) if center and len(center) > 2 else 0.0
+        cy = float(center[2]) if center and len(center) > 2 else 0.0
+        major = float(reader.take_value('major_radius', 0.0))
+        minor = float(reader.take_value('minor_radius', 0.0))
+        rot = float(reader.take_value('rotation_angle', 0.0))
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['ellipse', stroke_elem]) if stroke_elem is not None else Stroke()
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['ellipse', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
+        return cls(
+            center_x=cx,
+            center_y=cy,
+            major_radius=major,
+            minor_radius=minor,
+            rotation_angle=rot,
+            stroke=stroke,
+            fill=fill,
+            uuid=uuid,
+            locked=locked,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def to_sexp(self) -> list:
+        result: list = [
+            'ellipse',
+            ['center', self.center_x, self.center_y],
+            ['major_radius', self.major_radius],
+            ['minor_radius', self.minor_radius],
+            ['rotation_angle', self.rotation_angle],
+            self.stroke.to_sexp(),
+            self.fill.to_sexp(),
+        ]
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid)])
+        if self.locked:
+            result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class SchEllipseArc:
+    """KiCad v11 (20260508 / 20261130) top-level elliptical arc drawn on a schematic sheet."""
+
+    center_x: float = 0.0
+    center_y: float = 0.0
+    major_radius: float = 0.0
+    minor_radius: float = 0.0
+    rotation_angle: float = 0.0
+    start_angle: float = 0.0
+    end_angle: float = 90.0
+    stroke: Stroke = field(default_factory=Stroke)
+    fill: SymFill = field(default_factory=SymFill)
+    uuid: str = ""
+    locked: bool = False
+    start_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    end_shape: Optional[LineEnding] = field(default=None, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+    _raw_sexp: Optional[list] = field(default=None, repr=False)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'SchEllipseArc':
+        reader = SexpReader(sexp, start_index=1)
+        center = reader.take_last('center')
+        cx = float(center[1]) if center and len(center) > 2 else 0.0
+        cy = float(center[2]) if center and len(center) > 2 else 0.0
+        major = float(reader.take_value('major_radius', 0.0))
+        minor = float(reader.take_value('minor_radius', 0.0))
+        rot = float(reader.take_value('rotation_angle', 0.0))
+        s_ang = float(reader.take_value('start_angle', 0.0))
+        e_ang = float(reader.take_value('end_angle', 90.0))
+        stroke_elem = reader.take_last('stroke')
+        stroke = Stroke.from_sexp(['ellipse_arc', stroke_elem]) if stroke_elem is not None else Stroke()
+        start_shape_elem = reader.take_last('start_shape')
+        end_shape_elem = reader.take_last('end_shape')
+        start_shape = LineEnding.from_sexp(start_shape_elem) if start_shape_elem is not None else None
+        end_shape = LineEnding.from_sexp(end_shape_elem) if end_shape_elem is not None else None
+        fill_elem = reader.take_last('fill')
+        fill = SymFill.from_sexp(['ellipse_arc', fill_elem]) if fill_elem is not None else SymFill()
+        uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
+        locked_present, locked_val, _ = reader.take_flag('locked')
+        locked = bool(locked_val) if locked_present else False
+        return cls(
+            center_x=cx,
+            center_y=cy,
+            major_radius=major,
+            minor_radius=minor,
+            rotation_angle=rot,
+            start_angle=s_ang,
+            end_angle=e_ang,
+            stroke=stroke,
+            fill=fill,
+            uuid=uuid,
+            locked=locked,
+            start_shape=start_shape,
+            end_shape=end_shape,
+            _has_empty_uuid=has_empty_uuid,
+            _unknown_sexp=reader.remaining(),
+            _raw_sexp=sexp,
+        )
+
+    def to_sexp(self) -> list:
+        result: list = [
+            'ellipse_arc',
+            ['center', self.center_x, self.center_y],
+            ['major_radius', self.major_radius],
+            ['minor_radius', self.minor_radius],
+            ['rotation_angle', self.rotation_angle],
+            ['start_angle', self.start_angle],
+            ['end_angle', self.end_angle],
+            self.stroke.to_sexp(),
+        ]
+        append_line_endings(result, self.start_shape, self.end_shape)
+        result.append(self.fill.to_sexp())
+        if self.uuid or self._has_empty_uuid:
+            result.append(['uuid', QuotedString(self.uuid)])
+        if self.locked:
+            result.append(['locked', 'yes'])
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+__all__ = ['SchPolyline', 'SchRectangle', 'SchArc', 'SchCircle', 'SchBezier', 'SchEllipse', 'SchEllipseArc']

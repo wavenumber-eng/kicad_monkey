@@ -134,6 +134,16 @@ pub fn emit_graphic(
             layer_map,
             buckets,
         ),
+        PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc => emit_ellipse(
+            graphic,
+            fp,
+            &klayers,
+            &xform,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        ),
         PcbGraphicKind::Rect => emit_rect(
             graphic,
             &klayers,
@@ -886,5 +896,149 @@ fn emit_curve(
         let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
         let bucket = buckets.entry(fk.to_owned()).or_default();
         push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "graphic emitters share layer fan-out and scale context across primitive kinds"
+)]
+fn emit_ellipse(
+    graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
+    klayers: &[String],
+    xform: &impl Fn(f64, f64) -> CoordNm,
+    width_scale: f64,
+    comp_id: Option<&str>,
+    layer_map: &LayerMap,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    let Some(center) = graphic.center else {
+        return;
+    };
+    let is_arc = graphic.kind == PcbGraphicKind::EllipseArc;
+    let (start_deg, end_deg) = if is_arc {
+        (
+            Some(graphic.start_angle.unwrap_or(0.0)),
+            Some(graphic.end_angle.unwrap_or(90.0)),
+        )
+    } else {
+        (None, None)
+    };
+    let local_pts = kicad_monkey_core::ellipse_math::sample_ellipse_points_mm(
+        center.x,
+        center.y,
+        graphic.major_radius.unwrap_or(0.0),
+        graphic.minor_radius.unwrap_or(0.0),
+        graphic.rotation_angle.unwrap_or(0.0),
+        start_deg,
+        end_deg,
+        0.01,
+        48,
+    );
+    if local_pts.len() < 2 {
+        return;
+    }
+    let has_endings =
+        is_arc && has_active_endings(graphic.start_shape.as_ref(), graphic.end_shape.as_ref());
+    if has_endings {
+        emit_ellipse_with_endings(
+            graphic,
+            fp,
+            &local_pts,
+            klayers,
+            width_scale,
+            comp_id,
+            layer_map,
+            buckets,
+        );
+        return;
+    }
+    let pts: Vec<CoordNm> = local_pts.iter().map(|p| xform(p[0], p[1])).collect();
+    for kl in klayers {
+        let Some(fk) = layer_map.fab_key(kl) else {
+            continue;
+        };
+        let bucket = buckets.entry(fk.to_owned()).or_default();
+        if !is_arc && is_filled(graphic, kl) {
+            let ring_pts = if pts.len() >= 4 && pts.first() == pts.last() {
+                &pts[..pts.len() - 1]
+            } else {
+                &pts[..]
+            };
+            if let Some(ring) = Ring2D::from_points_oriented(ring_pts, true) {
+                bucket.areas.push(FabArea {
+                    kind: AreaKind::Region,
+                    shape: AreaShape::Region {
+                        outer: ring,
+                        holes: Vec::new(),
+                    },
+                    placement: Placement2D::identity(),
+                    net: None,
+                    component: comp_id.map(str::to_owned),
+                    source: graphic.uuid.clone(),
+                });
+            }
+        } else {
+            let w = mm_to_nm(graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0);
+            push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "ellipse arc ending helper shares layer fan-out and scale context"
+)]
+fn emit_ellipse_with_endings(
+    graphic: &PcbGraphic,
+    fp: Option<&PcbFootprint>,
+    local_pts: &[[f64; 2]],
+    klayers: &[String],
+    width_scale: f64,
+    comp_id: Option<&str>,
+    layer_map: &LayerMap,
+    buckets: &mut HashMap<String, FabLayerItems>,
+) {
+    let bpts: Vec<[f64; 2]> = local_pts.iter().map(|p| board_mm(fp, p[0], p[1])).collect();
+    for kl in klayers {
+        let Some(fk) = layer_map.fab_key(kl) else {
+            continue;
+        };
+        let lw_mm = (graphic.effective_stroke_width_for_layer(kl) * width_scale).max(0.0);
+        let w = mm_to_nm(lw_mm).max(0);
+        if let Some(short) = kicad_monkey_core::line_ending::shorten_polyline_mm(
+            &bpts,
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+            lw_mm,
+        ) && short.len() >= 2
+        {
+            let pts: Vec<CoordNm> = short.iter().map(|p| pt_up(p[0], p[1])).collect();
+            let bucket = buckets.entry(fk.to_owned()).or_default();
+            push_polyline_strokes(bucket, &pts, w, comp_id, graphic.uuid.as_deref(), false);
+        }
+        if let Some((st, et)) = kicad_monkey_core::line_ending::polyline_tangents(&bpts) {
+            emit_ending_fab(
+                bpts[0],
+                st,
+                graphic.start_shape.as_ref(),
+                lw_mm,
+                fk,
+                comp_id,
+                graphic.uuid.as_deref(),
+                buckets,
+            );
+            emit_ending_fab(
+                bpts[bpts.len() - 1],
+                et,
+                graphic.end_shape.as_ref(),
+                lw_mm,
+                fk,
+                comp_id,
+                graphic.uuid.as_deref(),
+                buckets,
+            );
+        }
     }
 }

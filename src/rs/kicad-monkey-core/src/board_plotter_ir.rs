@@ -1026,6 +1026,8 @@ fn board_plot_document_from_view_internal(
     let metadata_started = profile_enabled.then(Instant::now);
     let metadata = view.metadata()?;
     ensure_javascript_safe_integer(metadata.version)?;
+    let _file_version_guard =
+        crate::ellipse_math::scoped_file_version(u32::try_from(metadata.version).ok());
     profile.metadata_ns = elapsed_ns(metadata_started);
 
     let mut budget = BudgetTracker::new(limits);

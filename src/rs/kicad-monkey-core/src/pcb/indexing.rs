@@ -348,13 +348,22 @@ fn index_footprint_child(
             selection.contains(PcbFamily::Pads),
             limits.max_pads,
         ),
-        Some("model") => retain_nested(
-            &mut counts.models,
-            &mut index.models,
-            indexed,
-            selection.contains(PcbFamily::Models),
-            limits.max_models,
-        ),
+        Some("model") => {
+            if is_extruded_model_span(source, &indexed.span, limits)? {
+                if selection.contains(PcbFamily::Models) {
+                    bounded_push(&mut index.extruded_models, indexed, limits.max_models)?;
+                }
+                Ok(())
+            } else {
+                retain_nested(
+                    &mut counts.models,
+                    &mut index.models,
+                    indexed,
+                    selection.contains(PcbFamily::Models),
+                    limits.max_models,
+                )
+            }
+        }
         Some(head) if is_footprint_graphic(head) => {
             let retain = retain_footprint_graphic(head, selection);
             retain_nested(

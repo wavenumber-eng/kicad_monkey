@@ -38,6 +38,19 @@ impl PcbZonePlacementSource {
     }
 }
 
+/// KiCad v11 (20261018) linked placement rule-area settings: `(link "<uuid>" ...)`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PcbZonePlacementLink {
+    pub uuid: String,
+    pub placement: Option<bool>,
+    pub routing: Option<bool>,
+    pub connected_routing: Option<bool>,
+    pub other_items: Option<bool>,
+    pub group_items: Option<bool>,
+    pub locked_items: Option<bool>,
+    pub anchor: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PcbZonePlacement {
     pub enabled: bool,
@@ -46,6 +59,7 @@ pub struct PcbZonePlacement {
     pub has_enabled: bool,
     pub source_type: PcbZonePlacementSource,
     pub source: String,
+    pub link: Option<PcbZonePlacementLink>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -526,7 +540,12 @@ fn placement_from_children(
     let mut source_value = String::new();
     let mut has_enabled = false;
     let mut enabled_value = false;
+    let mut link: Option<PcbZonePlacementLink> = None;
     for field in values {
+        if field.head.as_deref() == Some("link") {
+            link = Some(placement_link_from_span(source, &field, limits)?);
+            continue;
+        }
         let atoms = bounded_scalar_values(source, &field, limits.max_object_children)?;
         let head = Lexer::new(field.text(source)?).nth(1).transpose()?;
         if !head.is_some_and(|token| token.kind == TokenKind::Atom)
@@ -571,7 +590,56 @@ fn placement_from_children(
         has_enabled,
         source_type,
         source: source_value,
+        link,
     }))
+}
+
+fn placement_link_from_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<PcbZonePlacementLink, Error> {
+    let header = bounded_scalar_values(source, span, limits.max_object_children)?;
+    let uuid = required_string(header.first(), "Expected placement link UUID", span)?;
+    let mut link = PcbZonePlacementLink {
+        uuid,
+        placement: None,
+        routing: None,
+        connected_routing: None,
+        other_items: None,
+        group_items: None,
+        locked_items: None,
+        anchor: None,
+    };
+    for child in direct_children(source, span, limits.max_object_children, limits)? {
+        let Some(head) = child.head.as_deref() else {
+            continue;
+        };
+        match head {
+            "placement" => link.placement = Some(parse_yes_no_atom(source, &child)?),
+            "routing" => link.routing = Some(parse_yes_no_atom(source, &child)?),
+            "connected_routing" => {
+                link.connected_routing = Some(parse_yes_no_atom(source, &child)?);
+            }
+            "other_items" => link.other_items = Some(parse_yes_no_atom(source, &child)?),
+            "group_items" => link.group_items = Some(parse_yes_no_atom(source, &child)?),
+            "locked_items" => link.locked_items = Some(parse_yes_no_atom(source, &child)?),
+            "anchor" => link.anchor = first_string(source, &child)?,
+            _ => {}
+        }
+    }
+    Ok(link)
+}
+
+fn parse_yes_no_atom(source: &str, child: &FormSpan) -> Result<bool, Error> {
+    match first_string(source, child)?.as_deref() {
+        Some("yes") => Ok(true),
+        Some("no") => Ok(false),
+        _ => Err(source_error(
+            "Expected yes/no atom in placement link",
+            child.start,
+        )),
+    }
 }
 
 fn layer_property_from_span(

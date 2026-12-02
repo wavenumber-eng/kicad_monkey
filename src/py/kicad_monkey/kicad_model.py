@@ -32,8 +32,23 @@ class Model:
     opacity: float | None = None
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
+    @staticmethod
+    def is_extruded_sexp(sexp: list) -> bool:
+        """Return True if a ``(model ...)`` S-expression is a KiCad v11 extruded 3D body."""
+        if not isinstance(sexp, list) or len(sexp) < 2 or sexp[0] != 'model':
+            return False
+        if isinstance(sexp[1], list) and len(sexp[1]) >= 2 and sexp[1][0] == 'type' and sexp[1][1] == 'extruded':
+            return True
+        if isinstance(sexp[1], list):
+            for child in sexp[1:]:
+                if isinstance(child, list) and len(child) >= 2 and child[0] == 'type' and child[1] == 'extruded':
+                    return True
+        return False
+
     @classmethod
     def from_sexp(cls, sexp: list) -> 'Model':
+        if cls.is_extruded_sexp(sexp):
+            raise ValueError("Extruded 3D body requires ExtrudedModel.from_sexp()")
         path = unquote_string(sexp[1])
         reader = SexpReader(sexp, start_index=2)
 
@@ -99,6 +114,125 @@ class Model:
             result.append(['hide', 'yes' if self.hidden else 'no'])
         if self.opacity is not None:
             result.append(['opacity', self.opacity])
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class ExtrudedModel:
+    """KiCad v11 (20260410 / 20260930) procedural extruded 3D body: ``(model (type extruded) ...)``."""
+
+    overall_height: float = 0.0
+    body_pcb_gap: float = 0.0
+    layer: str = "auto"  # "auto" | "pad_bbox" | KiCad layer name (e.g. "F.Fab", "F.CrtYd")
+    material: str = "plastic"  # "plastic" | "matte" | "metal" | "copper"
+    color: Optional[Tuple[float, float, float, float]] = None  # None -> unspecified
+    offset: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+    rotate: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    hidden: Optional[bool] = None
+    uuid: Optional[str] = None
+    _raw_sexp: Optional[list] = field(default=None, repr=False)
+    _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> 'ExtrudedModel':
+        if not Model.is_extruded_sexp(sexp):
+            raise ValueError("Expected '(model (type extruded) ...)'")
+        reader = SexpReader(sexp, start_index=1)
+        reader.take_all('type')
+
+        uuid_val = reader.take_value('uuid', None)
+        uuid_str = None if uuid_val is None else unquote_string(uuid_val)
+
+        hide_rows = reader.take_all('hide')
+        bare_hide = reader.take_bare_atom('hide')
+        if len(hide_rows) > 1 or (bare_hide and hide_rows):
+            raise ValueError("Ambiguous duplicate extruded model hide declarations")
+        hidden: Optional[bool] = True if bare_hide else None
+        if hide_rows:
+            row = hide_rows[0]
+            token = row[1] if len(row) > 1 else 'yes'
+            if token not in {'yes', 'no'}:
+                raise ValueError("Expected yes/no for extruded model hide")
+            hidden = token == 'yes'
+
+        oh_val = reader.take_value('overall_height', None)
+        overall_height = 0.0 if oh_val is None else float(oh_val)
+        gap_val = reader.take_value('body_pcb_gap', None)
+        body_pcb_gap = 0.0 if gap_val is None else float(gap_val)
+
+        layer_val = reader.take_value('layer', None)
+        layer = 'auto' if layer_val is None else unquote_string(layer_val)
+
+        mat_val = reader.take_value('material', None)
+        material = 'plastic' if mat_val is None else unquote_string(mat_val)
+
+        color: Optional[Tuple[float, float, float, float]] = None
+        color_elem = reader.take_last('color')
+        if color_elem is not None and len(color_elem) >= 2:
+            if len(color_elem) == 2 and unquote_string(color_elem[1]) == 'unspecified':
+                color = None
+            elif len(color_elem) >= 5:
+                color = (
+                    float(color_elem[1]),
+                    float(color_elem[2]),
+                    float(color_elem[3]),
+                    float(color_elem[4]),
+                )
+
+        def _parse_xyz(tag: str, default: Tuple[float, float, float]) -> Tuple[float, float, float]:
+            elem = reader.take_last(tag)
+            if elem is None:
+                return default
+            xyz = find_element(elem, 'xyz')
+            if xyz and len(xyz) >= 4:
+                return (float(xyz[1]), float(xyz[2]), float(xyz[3]))
+            return default
+
+        offset = _parse_xyz('offset', (0.0, 0.0, 0.0))
+        scale = _parse_xyz('scale', (1.0, 1.0, 1.0))
+        rotate = _parse_xyz('rotate', (0.0, 0.0, 0.0))
+
+        nums = (overall_height, body_pcb_gap, *offset, *scale, *rotate, *(color or ()))
+        if any(not math.isfinite(v) for v in nums):
+            raise ValueError("Expected finite numeric values in extruded 3D model")
+
+        return cls(
+            overall_height=overall_height,
+            body_pcb_gap=body_pcb_gap,
+            layer=layer,
+            material=material,
+            color=color,
+            offset=offset,
+            scale=scale,
+            rotate=rotate,
+            hidden=hidden,
+            uuid=uuid_str,
+            _raw_sexp=sexp,
+            _unknown_sexp=reader.remaining(),
+        )
+
+    def to_sexp(self) -> list:
+        result: list = ['model', ['type', 'extruded']]
+        if self.uuid is not None:
+            result.append(['uuid', QuotedString(self.uuid)])
+        if self.hidden is not None:
+            result.append(['hide', 'yes' if self.hidden else 'no'])
+        result.append(['overall_height', self.overall_height])
+        result.append(['body_pcb_gap', self.body_pcb_gap])
+        if self.layer in ('auto', 'pad_bbox'):
+            result.append(['layer', self.layer])
+        else:
+            result.append(['layer', QuotedString(self.layer)])
+        result.append(['material', self.material])
+        if self.color is None:
+            result.append(['color', 'unspecified'])
+        else:
+            result.append(['color', self.color[0], self.color[1], self.color[2], self.color[3]])
+        result.append(['offset', ['xyz', self.offset[0], self.offset[1], self.offset[2]]])
+        result.append(['scale', ['xyz', self.scale[0], self.scale[1], self.scale[2]]])
+        result.append(['rotate', ['xyz', self.rotate[0], self.rotate[1], self.rotate[2]]])
         append_unclaimed(result, self._unknown_sexp)
         return result
 

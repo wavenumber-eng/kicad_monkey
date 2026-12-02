@@ -1,8 +1,9 @@
 //! Board table grid/border and authored/native outline-cache emission.
 
 use super::text::{
-    BoardTextHAlign, BoardTextOperation, BoardTextVAlign, alignments, effective_line_spacing,
-    ensure_retained_text_bytes, numeric_or, operation_text_bytes, text_effects, text_point_total,
+    BoardTextHAlign, BoardTextOperation, BoardTextVAlign, TextEffects, alignments,
+    effective_line_spacing, ensure_retained_text_bytes, numeric_or, operation_text_bytes,
+    text_effects, text_point_total,
 };
 use super::text_cache::{
     AuthoredRenderCache, attach_authored_cache, attach_native_cache, cache_is_valid_without_angle,
@@ -359,7 +360,7 @@ fn table_cell_text_operation(
         size_y_nm: mm_to_nm(effects.size_y)?,
         h_align,
         v_align,
-        pen_width_nm: effects.thickness.map(mm_to_nm).transpose()?.unwrap_or(0),
+        pen_width_nm: resolved_cell_pen_width_nm(&effects)?,
         italic: effects.italic,
         bold: effects.bold,
         multiline,
@@ -368,7 +369,7 @@ fn table_cell_text_operation(
         mirror: false,
         text_as_polygons: false,
         polyline_per_segment: false,
-        knockout: false,
+        knockout: cell.knockout,
         render_cache_polygons: Vec::new(),
         render_cache: None,
     };
@@ -380,7 +381,45 @@ fn table_cell_text_operation(
         budget,
         limits,
     )?;
+    maybe_apply_table_cell_knockout(&mut operation, cell.knockout, &effects, budget, limits)?;
     Ok(Some(operation))
+}
+
+fn resolved_cell_pen_width_nm(effects: &TextEffects) -> Result<i64, Error> {
+    match effects.thickness {
+        Some(thickness) => Ok(crate::ellipse_math::apply_v11_bold_stroke_multiplier_nm(
+            mm_to_nm(thickness)?,
+            mm_to_nm(effects.size_x)?,
+            mm_to_nm(effects.size_y)?,
+            effects.bold,
+            effects.face.as_deref(),
+            crate::ellipse_math::active_file_version(),
+        )),
+        None => Ok(0),
+    }
+}
+
+fn maybe_apply_table_cell_knockout(
+    operation: &mut BoardTextOperation,
+    knockout: bool,
+    effects: &TextEffects,
+    budget: &BudgetTracker,
+    limits: BoardPlotLimits,
+) -> Result<(), Error> {
+    if knockout && operation.render_cache.is_some() {
+        let frame = super::text_cache::KnockoutFrame {
+            origin: [operation.x, operation.y],
+            angle_deg: operation.orient_deg,
+        };
+        super::text_cache::apply_knockout(
+            operation,
+            frame,
+            effects.knockout_margin_nm()?,
+            budget.remaining_points()?,
+            limits.max_cache_contours,
+        )?;
+    }
+    Ok(())
 }
 
 fn table_cell_wrapped_cache(

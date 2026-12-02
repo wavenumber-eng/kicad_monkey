@@ -159,6 +159,9 @@ fn collect_edge_graphic(
                 }
             }
         }
+        PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc => {
+            collect_edge_ellipse(g, &xf, rings, open_segs);
+        }
         PcbGraphicKind::Rect => {
             if let (Some(s), Some(e)) = (g.start, g.end) {
                 let corners = [xf(s.x, s.y), xf(e.x, s.y), xf(e.x, e.y), xf(s.x, e.y)];
@@ -174,6 +177,55 @@ fn collect_edge_graphic(
             }
         }
         _ => {}
+    }
+}
+
+fn collect_edge_ellipse(
+    g: &PcbGraphic,
+    xf: &impl Fn(f64, f64) -> CoordNm,
+    rings: &mut Vec<Ring2D>,
+    open_segs: &mut Vec<OpenSeg>,
+) {
+    let Some(c_mm) = g.center else {
+        return;
+    };
+    let (start_deg, end_deg) = if g.kind == PcbGraphicKind::EllipseArc {
+        (
+            Some(g.start_angle.unwrap_or(0.0)),
+            Some(g.end_angle.unwrap_or(90.0)),
+        )
+    } else {
+        (None, None)
+    };
+    let pts_mm = kicad_monkey_core::ellipse_math::sample_ellipse_points_mm(
+        c_mm.x,
+        c_mm.y,
+        g.major_radius.unwrap_or(0.0),
+        g.minor_radius.unwrap_or(0.0),
+        g.rotation_angle.unwrap_or(0.0),
+        start_deg,
+        end_deg,
+        0.01,
+        48,
+    );
+    let pts: Vec<CoordNm> = pts_mm.iter().map(|p| xf(p[0], p[1])).collect();
+    if g.kind == PcbGraphicKind::Ellipse {
+        if pts.len() >= 4
+            && let Some(ring) = Ring2D::from_points_oriented(&pts[..pts.len() - 1], true)
+        {
+            rings.push(ring);
+        }
+        return;
+    }
+    for win in pts.windows(2) {
+        if win[0] != win[1] {
+            open_segs.push(OpenSeg {
+                p0: win[0],
+                p1: win[1],
+                center: None,
+                ccw: false,
+            });
+        }
     }
 }
 

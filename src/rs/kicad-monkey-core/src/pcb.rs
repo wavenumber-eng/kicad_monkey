@@ -78,7 +78,7 @@ pub use text::{PcbBoardText, PcbBoardTextBox};
 pub use vias::{PcbFrontBackOptionalBool, PcbVia};
 pub use zones::{
     PcbFootprintZone, PcbZone, PcbZoneFilledPolygon, PcbZoneKeepout, PcbZoneLayerProperty,
-    PcbZonePlacement, PcbZonePlacementSource, PcbZonePolygon,
+    PcbZonePlacement, PcbZonePlacementLink, PcbZonePlacementSource, PcbZonePolygon,
 };
 
 /// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
@@ -515,6 +515,32 @@ pub struct PcbModelReference {
     pub source_range: Range<usize>,
 }
 
+/// Source-layer selection for a KiCad v11 procedural extruded 3D body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PcbExtrudedLayer {
+    Auto,
+    PadBbox,
+    Named(String),
+}
+
+/// One typed KiCad v11 (20260410 / 20260930) extruded 3D body: `(model (type extruded) ...)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbExtrudedModel {
+    pub owner: PcbFootprintMemberOwner,
+    pub footprint_index: usize,
+    pub uuid: Option<String>,
+    pub hidden: Option<bool>,
+    pub overall_height_mm: Option<f64>,
+    pub body_pcb_gap_mm: Option<f64>,
+    pub layer: PcbExtrudedLayer,
+    pub material: Option<String>,
+    pub color: Option<[f64; 4]>,
+    pub offset: [f64; 3],
+    pub scale: [f64; 3],
+    pub rotate: [f64; 3],
+    pub source_range: Range<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PcbSegment {
     pub start_x: f64,
@@ -548,6 +574,8 @@ pub enum PcbGraphicKind {
     Rect,
     Arc,
     Circle,
+    Ellipse,
+    EllipseArc,
     Poly,
     Curve,
     TextBox,
@@ -586,6 +614,12 @@ pub struct PcbGraphic {
     pub net: Option<PcbNetRef>,
     /// Source rectangle corner radius in millimetres.
     pub radius: Option<f64>,
+    /// KiCad v11 (`20260508`) ellipse/ellipse_arc geometry in millimetres and degrees.
+    pub major_radius: Option<f64>,
+    pub minor_radius: Option<f64>,
+    pub rotation_angle: Option<f64>,
+    pub start_angle: Option<f64>,
+    pub end_angle: Option<f64>,
     /// Local solder-mask opening margin in millimetres, without rule resolution.
     pub solder_mask_margin: Option<f64>,
     pub stroke_width: Option<f64>,
@@ -830,6 +864,7 @@ struct PcbIndex {
     footprint_properties: Vec<IndexedNestedForm>,
     pads: Vec<IndexedNestedForm>,
     models: Vec<IndexedNestedForm>,
+    extruded_models: Vec<IndexedNestedForm>,
     footprint_graphics: Vec<IndexedNestedForm>,
     footprint_texts: Vec<IndexedNestedForm>,
     footprint_text_boxes: Vec<IndexedNestedForm>,
@@ -864,6 +899,7 @@ pub struct PcbView<'a> {
     footprint_properties: Vec<IndexedNestedForm>,
     pads: Vec<IndexedNestedForm>,
     models: Vec<IndexedNestedForm>,
+    extruded_models: Vec<IndexedNestedForm>,
     footprint_graphics: Vec<IndexedNestedForm>,
     footprint_texts: Vec<IndexedNestedForm>,
     footprint_text_boxes: Vec<IndexedNestedForm>,
@@ -940,6 +976,7 @@ impl<'a> PcbView<'a> {
             footprint_properties: index.footprint_properties,
             pads: index.pads,
             models: index.models,
+            extruded_models: index.extruded_models,
             footprint_graphics: index.footprint_graphics,
             footprint_texts: index.footprint_texts,
             footprint_text_boxes: index.footprint_text_boxes,
@@ -1047,6 +1084,14 @@ impl<'a> PcbView<'a> {
             .iter()
             .filter(move |_| self.selection.contains(PcbFamily::Models))
             .map(|indexed| model_from_span(self.source, indexed, self.limits))
+    }
+
+    /// Decode KiCad v11 `(model (type extruded) ...)` procedural 3D bodies in board source order.
+    pub fn extruded_models(&self) -> impl Iterator<Item = Result<PcbExtrudedModel, Error>> + '_ {
+        self.extruded_models
+            .iter()
+            .filter(move |_| self.selection.contains(PcbFamily::Models))
+            .map(|indexed| extruded_model_from_span(self.source, indexed, self.limits))
     }
 
     pub fn segments(&self) -> impl Iterator<Item = Result<PcbSegment, Error>> + '_ {
@@ -1255,6 +1300,31 @@ pub(crate) fn standalone_model_from_span(
     )?;
     model.owner = PcbFootprintMemberOwner::StandaloneFootprint;
     Ok(model)
+}
+
+pub(crate) fn standalone_extruded_model_from_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<PcbExtrudedModel, Error> {
+    let mut model = extruded_model_from_span(
+        source,
+        &IndexedNestedForm {
+            parent_index: 0,
+            span: span.clone(),
+        },
+        limits,
+    )?;
+    model.owner = PcbFootprintMemberOwner::StandaloneFootprint;
+    Ok(model)
+}
+
+pub(crate) fn standalone_is_extruded_model_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<bool, Error> {
+    is_extruded_model_span(source, span, limits)
 }
 
 pub(crate) fn standalone_graphic_from_span(

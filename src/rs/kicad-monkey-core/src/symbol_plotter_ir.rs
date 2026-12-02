@@ -410,7 +410,15 @@ fn convert_subsymbol(
     } = context;
     let mut fills = Vec::new();
     let mut outlines = Vec::new();
-    for head in ["rectangle", "circle", "arc", "polyline", "bezier"] {
+    for head in [
+        "rectangle",
+        "circle",
+        "arc",
+        "polyline",
+        "bezier",
+        "ellipse",
+        "ellipse_arc",
+    ] {
         for shape in children(form, head) {
             for operation in convert_shape(shape, head, max_points, point_count, position)? {
                 let (fill, outline) = split_filled_outline(operation);
@@ -456,6 +464,10 @@ pub(crate) fn convert_shape(
         "arc" => arc_shapes(form, stroke, fill, position)?,
         "polyline" => polyline_shapes(form, stroke, fill, max_points, point_count, position)?,
         "bezier" => bezier_shapes(form, stroke, fill, max_points, point_count, position)?,
+        "ellipse" => ellipse_shapes(form, stroke, fill, false, max_points, point_count, position)?,
+        "ellipse_arc" => {
+            ellipse_shapes(form, stroke, fill, true, max_points, point_count, position)?
+        }
         _ => Vec::new(),
     };
     Ok(operations)
@@ -684,7 +696,10 @@ fn polyline_shapes(
     point_count: &mut usize,
     position: Position,
 ) -> Result<Vec<PlotterOperation>, Error> {
-    let points = points(form, max_points, point_count, position)?;
+    let points = crate::ellipse_math::normalize_filled_polyline_points(
+        points(form, max_points, point_count, position)?,
+        fill.kind != PlotterFill::NoFill,
+    );
     let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
     let raw_mm: Vec<[f64; 2]> = points
         .iter()
@@ -842,6 +857,77 @@ fn bezier_shapes(
         fill_color: fill.color,
         line_style: Some(stroke.style),
     })])
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "symbol shape converter carries shared stroke, fill, arc flag, and point budget"
+)]
+fn ellipse_shapes(
+    form: &Sexp,
+    stroke: StrokeSpec,
+    fill: FillSpec,
+    is_arc: bool,
+    _max_points: usize,
+    point_count: &mut usize,
+    position: Position,
+) -> Result<Vec<PlotterOperation>, Error> {
+    let center = required_child(form, "center", position)?;
+    let cx = numeric_at(center, 1, position)?;
+    // KiCad symbol center is Y-up; IR is Y-down. Angles are NOT negated.
+    let cy = -numeric_at(center, 2, position)?;
+    let major_r = child(form, "major_radius")
+        .map(|v| numeric_at(v, 1, position))
+        .transpose()?
+        .unwrap_or(0.0);
+    let minor_r = child(form, "minor_radius")
+        .map(|v| numeric_at(v, 1, position))
+        .transpose()?
+        .unwrap_or(0.0);
+    let rot_deg = child(form, "rotation_angle")
+        .map(|v| numeric_at(v, 1, position))
+        .transpose()?
+        .unwrap_or(0.0);
+    let (start_deg, end_deg) = if is_arc {
+        (
+            Some(
+                child(form, "start_angle")
+                    .map(|v| numeric_at(v, 1, position))
+                    .transpose()?
+                    .unwrap_or(0.0),
+            ),
+            Some(
+                child(form, "end_angle")
+                    .map(|v| numeric_at(v, 1, position))
+                    .transpose()?
+                    .unwrap_or(90.0),
+            ),
+        )
+    } else {
+        (None, None)
+    };
+    let pts_mm = crate::ellipse_math::sample_ellipse_points_mm(
+        cx, cy, major_r, minor_r, rot_deg, start_deg, end_deg, 0.01, 48,
+    );
+    if pts_mm.len() < 2 {
+        return Ok(Vec::new());
+    }
+    *point_count = point_count.saturating_add(pts_mm.len());
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
+    crate::ellipse_math::ellipse_points_to_plotter_ops(
+        &pts_mm,
+        is_arc,
+        start_shape.as_ref(),
+        end_shape.as_ref(),
+        &crate::ellipse_math::EllipsePolyStyle {
+            fill: fill.kind,
+            width_nm: stroke.width_nm,
+            layer: None,
+            stroke_color: Some(stroke.color),
+            fill_color: fill.color,
+            line_style: Some(stroke.style),
+        },
+    )
 }
 
 fn points(

@@ -1,7 +1,84 @@
 use crate::{SourceBundleError, SourceBundleErrorKind};
 
-/// Expand KiCad's stacked pin number syntax, `[1,3-5]`, into its numbers. No
-/// count or byte ceiling applies, as KiCad has none.
+const fn is_stacked_pin_special(ch: char) -> bool {
+    matches!(ch, '[' | ']' | ',' | '-' | '\\')
+}
+
+fn split_stacked_pin_items(inner: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && is_stacked_pin_special(next)
+        {
+            current.push(ch);
+            current.push(next);
+            chars.next();
+        } else if ch == ',' {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+fn find_unescaped_dash(text: &str) -> Option<usize> {
+    let mut iter = text.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if ch == '\\'
+            && let Some(&(_, next)) = iter.peek()
+            && is_stacked_pin_special(next)
+        {
+            iter.next();
+        } else if ch == '-' {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// Strip backslash escapes preceding `[ ] , - \`; preserve any other backslash literally.
+#[must_use]
+pub fn unescape_stacked_pin_item(item: &str) -> String {
+    let mut out = String::with_capacity(item.len());
+    let mut chars = item.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && is_stacked_pin_special(next)
+        {
+            out.push(next);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Format a pin number for schematic/symbol display by unescaping stacked-pin items.
+#[must_use]
+pub fn format_stacked_pin_display(value: &str) -> String {
+    if !(value.starts_with('[') && value.ends_with(']')) {
+        return value.to_owned();
+    }
+    let items: Vec<String> = split_stacked_pin_items(&value[1..value.len() - 1])
+        .into_iter()
+        .map(|part| unescape_stacked_pin_item(part.trim()))
+        .filter(|part| !part.is_empty())
+        .collect();
+    if items.is_empty() {
+        return value.to_owned();
+    }
+    format!("[{}]", items.join(","))
+}
+
+/// Expand KiCad's stacked pin number syntax, `[1,3-5]`, including v11 (`20260622`)
+/// backslash escapes (`\[`, `\]`, `\,`, `\-`, `\\`), into its physical pad numbers.
 pub(crate) fn expand_stacked_pin(
     value: &str,
     source_path: &str,
@@ -10,18 +87,23 @@ pub(crate) fn expand_stacked_pin(
         return Ok(vec![value.to_owned()]);
     }
     let mut out = Vec::new();
-    for raw in value[1..value.len() - 1].split(',') {
+    for raw in split_stacked_pin_items(&value[1..value.len() - 1]) {
         let part = raw.trim();
         if part.is_empty() {
             continue;
         }
-        if let Some((left, right)) = part.split_once('-') {
+        if let Some(dash) = find_unescaped_dash(part) {
+            let left = unescape_stacked_pin_item(&part[..dash]);
+            let right = unescape_stacked_pin_item(&part[dash + 1..]);
             if !push_range(&mut out, left.trim(), right.trim(), source_path)? {
                 return Ok(vec![value.to_owned()]);
             }
         } else {
-            out.push(part.to_owned());
+            out.push(unescape_stacked_pin_item(part));
         }
+    }
+    if out.is_empty() {
+        return Ok(vec![value.to_owned()]);
     }
     Ok(out)
 }
@@ -106,7 +188,7 @@ fn limit_error(source_path: &str, message: &str) -> SourceBundleError {
 
 #[cfg(test)]
 mod tests {
-    use super::range_byte_count;
+    use super::{expand_stacked_pin, format_stacked_pin_display, range_byte_count};
 
     #[test]
     fn range_bytes_cover_decimal_boundaries_without_enumeration() {
@@ -114,5 +196,18 @@ mod tests {
         assert_eq!(range_byte_count(2, 8, 12), Some(18));
         assert_eq!(range_byte_count(0, 98, 102), Some(13));
         assert_eq!(range_byte_count(1, u64::MAX - 1, u64::MAX), Some(42));
+    }
+
+    #[test]
+    fn v11_escaped_stacked_pins_expand_and_display_like_kicad() {
+        assert_eq!(
+            expand_stacked_pin(r"[A\-1,B\,2,C\[3\],D\\4,E\X]", "").unwrap(),
+            vec!["A-1", "B,2", "C[3]", r"D\4", r"E\X"]
+        );
+        assert_eq!(
+            expand_stacked_pin(r"[P\-1-P\-3]", "").unwrap(),
+            vec!["P-1", "P-2", "P-3"]
+        );
+        assert_eq!(format_stacked_pin_display(r"[A\-1,B\,2]"), "[A-1,B,2]");
     }
 }

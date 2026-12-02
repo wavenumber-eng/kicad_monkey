@@ -54,6 +54,103 @@ pub(super) fn append_graphic_records(
         SchematicGraphicRecordKind::GraphicBezier,
         budget,
         records,
+    )?;
+    append_ellipse_family(source, &spans.ellipses, false, budget, records)?;
+    append_ellipse_family(source, &spans.ellipse_arcs, true, budget, records)
+}
+
+fn append_ellipse_family(
+    source: &str,
+    spans: &[FormSpan],
+    is_arc: bool,
+    budget: &mut PlotBudget,
+    records: &mut Vec<SchematicPlotRecord>,
+) -> Result<(), Error> {
+    for span in spans {
+        let mark = budget.mark(records);
+        let result = (|| -> Result<(), Error> {
+            let form = parse_span(source, span)?;
+            let style = graphic_style(&form)?;
+            let built = ellipse_shapes(&form, &style, is_arc)?;
+            let mut operations = Vec::with_capacity(built.len());
+            for operation in built {
+                operations.extend(split_fill_outline(operation).into_iter().map(Into::into));
+            }
+            if operations.is_empty() {
+                return Ok(());
+            }
+            let uuid = child_string(&form, "uuid").unwrap_or_default();
+            records.push(SchematicPlotRecord::Graphic(SchematicGraphicRecord {
+                uuid,
+                kind: SchematicGraphicRecordKind::GraphicPolyline,
+                operations,
+            }));
+            Ok(())
+        })();
+        budget.settle(mark, records, result, (source, span));
+    }
+    Ok(())
+}
+
+fn ellipse_shapes(
+    form: &Sexp,
+    style: &GraphicStyle,
+    is_arc: bool,
+) -> Result<Vec<PlotterOperation>, Error> {
+    let center =
+        child(form, "center").ok_or_else(|| model_error("Schematic ellipse requires center"))?;
+    let cx = number_at(center, 1)?;
+    let cy = number_at(center, 2)?;
+    let major_r = child(form, "major_radius")
+        .map(|v| number_at(v, 1))
+        .transpose()?
+        .unwrap_or(0.0);
+    let minor_r = child(form, "minor_radius")
+        .map(|v| number_at(v, 1))
+        .transpose()?
+        .unwrap_or(0.0);
+    let rot_deg = child(form, "rotation_angle")
+        .map(|v| number_at(v, 1))
+        .transpose()?
+        .unwrap_or(0.0);
+    let (start_deg, end_deg) = if is_arc {
+        (
+            Some(
+                child(form, "start_angle")
+                    .map(|v| number_at(v, 1))
+                    .transpose()?
+                    .unwrap_or(0.0),
+            ),
+            Some(
+                child(form, "end_angle")
+                    .map(|v| number_at(v, 1))
+                    .transpose()?
+                    .unwrap_or(90.0),
+            ),
+        )
+    } else {
+        (None, None)
+    };
+    let pts_mm = crate::ellipse_math::sample_ellipse_points_mm(
+        cx, cy, major_r, minor_r, rot_deg, start_deg, end_deg, 0.01, 48,
+    );
+    if pts_mm.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
+    crate::ellipse_math::ellipse_points_to_plotter_ops(
+        &pts_mm,
+        is_arc,
+        start_shape.as_ref(),
+        end_shape.as_ref(),
+        &crate::ellipse_math::EllipsePolyStyle {
+            fill: style.fill,
+            width_nm: style.stroke.width_nm,
+            layer: None,
+            stroke_color: Some(style.stroke.color.clone()),
+            fill_color: style.fill_color.clone(),
+            line_style: Some(style.stroke.style),
+        },
     )
 }
 
@@ -244,6 +341,10 @@ fn polyline_shapes(
     if points.len() < 2 {
         return Ok(Vec::new());
     }
+    points = crate::ellipse_math::normalize_filled_polyline_points(
+        points,
+        style.fill != PlotterFill::NoFill,
+    );
     if close_rule_polyline && points.last() != points.first() {
         points.push(points[0]);
     }

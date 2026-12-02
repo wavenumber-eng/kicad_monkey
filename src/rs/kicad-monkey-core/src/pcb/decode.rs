@@ -348,14 +348,117 @@ fn apply_footprint_fabrication(
     Ok(())
 }
 
-pub(super) fn model_from_span(
+pub(crate) fn is_extruded_model_span(
+    source: &str,
+    span: &FormSpan,
+    _limits: PcbLimits,
+) -> Result<bool, Error> {
+    let text = span.text(source)?;
+    let mut lexer = crate::sexpr::Lexer::new(text);
+    // Skip opening '(' and 'model' head.
+    let _ = lexer.next().transpose()?;
+    let _ = lexer.next().transpose()?;
+    let mut depth: usize = 1;
+    let mut at_list_head = false;
+    let mut expect_type_value = false;
+    for tok in lexer {
+        let tok = tok?;
+        match tok.kind {
+            crate::sexpr::TokenKind::Left => {
+                depth += 1;
+                at_list_head = true;
+                expect_type_value = false;
+            }
+            crate::sexpr::TokenKind::Right => {
+                depth = depth.saturating_sub(1);
+                at_list_head = false;
+                expect_type_value = false;
+                if depth == 0 {
+                    break;
+                }
+            }
+            crate::sexpr::TokenKind::QuotedString
+            | crate::sexpr::TokenKind::Atom
+            | crate::sexpr::TokenKind::Integer
+            | crate::sexpr::TokenKind::Float => {
+                if depth == 1 {
+                    // Direct header scalar (e.g. external model path) -> not extruded.
+                    return Ok(false);
+                }
+                if depth == 2 {
+                    let val = if tok.kind == crate::sexpr::TokenKind::QuotedString {
+                        crate::sexpr::decode_quoted(tok.lexeme)
+                    } else {
+                        tok.lexeme.to_owned()
+                    };
+                    if at_list_head {
+                        at_list_head = false;
+                        expect_type_value = val == "type";
+                    } else if expect_type_value {
+                        if val == "extruded" {
+                            return Ok(true);
+                        }
+                        expect_type_value = false;
+                    }
+                } else {
+                    at_list_head = false;
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn extruded_model_from_span(
     source: &str,
     indexed: &IndexedNestedForm,
     limits: PcbLimits,
-) -> Result<PcbModelReference, Error> {
+) -> Result<PcbExtrudedModel, Error> {
     let header = bounded_scalar_values(source, &indexed.span, limits.max_model_children)?;
     let children = direct_children(source, &indexed.span, limits.max_model_children, limits)?;
-    let bare_hide = has_flag(header.get(1..).unwrap_or_default(), "hide");
+    let hidden = parse_model_hidden(source, &header, &children, &indexed.span)?;
+    let layer = match child(&children, "layer").and_then(|c| first_string(source, c).ok().flatten())
+    {
+        None => PcbExtrudedLayer::Auto,
+        Some(ref s) if s == "auto" => PcbExtrudedLayer::Auto,
+        Some(ref s) if s == "pad_bbox" => PcbExtrudedLayer::PadBbox,
+        Some(name) => PcbExtrudedLayer::Named(name),
+    };
+    let color = parse_extruded_color(source, &children, limits)?;
+    Ok(PcbExtrudedModel {
+        owner: PcbFootprintMemberOwner::EmbeddedFootprint {
+            footprint_index: indexed.parent_index,
+        },
+        footprint_index: indexed.parent_index,
+        uuid: child(&children, "uuid")
+            .map(|c| first_string(source, c))
+            .transpose()?
+            .flatten(),
+        hidden,
+        overall_height_mm: optional_child_f64(source, &children, "overall_height")?,
+        body_pcb_gap_mm: optional_child_f64(source, &children, "body_pcb_gap")?,
+        layer,
+        material: child(&children, "material")
+            .map(|c| first_string(source, c))
+            .transpose()?
+            .flatten(),
+        color,
+        offset: nested_xyz(source, &children, "offset", [0.0; 3], limits)?,
+        scale: nested_xyz(source, &children, "scale", [1.0, 1.0, 1.0], limits)?,
+        rotate: nested_xyz(source, &children, "rotate", [0.0; 3], limits)?,
+        source_range: indexed.span.range.clone(),
+    })
+}
+
+fn parse_model_hidden(
+    source: &str,
+    header: &[Token<'_>],
+    children: &[FormSpan],
+    span: &FormSpan,
+) -> Result<Option<bool>, Error> {
+    let bare_hide = has_flag(header.get(1..).unwrap_or_default(), "hide")
+        || (header.first().is_some_and(|t| t.lexeme == "hide")
+            && children.iter().any(|c| c.head.as_deref() == Some("type")));
     let hide_rows: Vec<_> = children
         .iter()
         .filter(|field| field.head.as_deref() == Some("hide"))
@@ -363,18 +466,58 @@ pub(super) fn model_from_span(
     if hide_rows.len() > 1 || (bare_hide && !hide_rows.is_empty()) {
         return Err(source_error(
             "Ambiguous duplicate model hide declarations",
-            indexed.span.start,
+            span.start,
         ));
     }
-    let hidden = if let Some(row) = hide_rows.first() {
-        Some(match first_string(source, row)?.as_deref() {
+    if let Some(row) = hide_rows.first() {
+        Ok(Some(match first_string(source, row)?.as_deref() {
             None | Some("yes") => true,
             Some("no") => false,
             _ => return Err(source_error("Expected yes/no for model hide", row.start)),
-        })
+        }))
     } else {
-        bare_hide.then_some(true)
+        Ok(bare_hide.then_some(true))
+    }
+}
+
+fn parse_extruded_color(
+    source: &str,
+    children: &[FormSpan],
+    limits: PcbLimits,
+) -> Result<Option<[f64; 4]>, Error> {
+    let Some(color_span) = child(children, "color") else {
+        return Ok(None);
     };
+    let vals = bounded_scalar_values(source, color_span, limits.max_model_children)?;
+    if vals.len() == 1 && token_string(&vals[0]) == "unspecified" {
+        return Ok(None);
+    }
+    if vals.len() >= 4 {
+        let parse_c = |t: &Token<'_>| {
+            t.lexeme
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| source_error("Expected finite color component", t.position))
+        };
+        return Ok(Some([
+            parse_c(&vals[0])?,
+            parse_c(&vals[1])?,
+            parse_c(&vals[2])?,
+            parse_c(&vals[3])?,
+        ]));
+    }
+    Ok(None)
+}
+
+pub(super) fn model_from_span(
+    source: &str,
+    indexed: &IndexedNestedForm,
+    limits: PcbLimits,
+) -> Result<PcbModelReference, Error> {
+    let header = bounded_scalar_values(source, &indexed.span, limits.max_model_children)?;
+    let children = direct_children(source, &indexed.span, limits.max_model_children, limits)?;
+    let hidden = parse_model_hidden(source, &header, &children, &indexed.span)?;
     if child(&children, "at").is_some() && child(&children, "offset").is_some() {
         return Err(source_error(
             "Mixed legacy and modern model offset declarations",
@@ -621,6 +764,7 @@ pub(super) fn graphic_from_span(
             Some(
                 "start" | "mid" | "end" | "center" | "pts" | "width" | "fill" | "layer" | "layers"
                 | "uuid" | "tstamp" | "locked" | "net" | "at" | "border" | "text" | "radius"
+                | "major_radius" | "minor_radius" | "rotation_angle" | "start_angle" | "end_angle"
                 | "solder_mask_margin" | "render_cache" | "hide" | "start_shape" | "end_shape",
             ) => {}
             Some("stroke") => {
@@ -670,6 +814,11 @@ pub(super) fn graphic_from_span(
             .map(|_| bounded_child_net_ref(source, &children, limits.max_object_children))
             .transpose()?,
         radius: optional_child_f64(source, &children, "radius")?,
+        major_radius: optional_child_f64(source, &children, "major_radius")?,
+        minor_radius: optional_child_f64(source, &children, "minor_radius")?,
+        rotation_angle: optional_child_f64(source, &children, "rotation_angle")?,
+        start_angle: optional_child_f64(source, &children, "start_angle")?,
+        end_angle: optional_child_f64(source, &children, "end_angle")?,
         solder_mask_margin: optional_child_f64(source, &children, "solder_mask_margin")?,
         stroke_width,
         stroke_kind,
@@ -1125,6 +1274,11 @@ fn dimension_text_from_span(
         layers: None,
         net: None,
         radius: None,
+        major_radius: None,
+        minor_radius: None,
+        rotation_angle: None,
+        start_angle: None,
+        end_angle: None,
         solder_mask_margin: None,
         stroke_width: None,
         stroke_kind: None,

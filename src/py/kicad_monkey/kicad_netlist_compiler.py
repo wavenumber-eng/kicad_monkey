@@ -747,41 +747,10 @@ def _parse_alpha_numeric_pin(pin_num: str) -> Tuple[str, int]:
 
 
 def _expand_stacked_pin_notation(pin_name: str) -> Tuple[List[str], bool]:
-    """Mirror ``ExpandStackedPinNotation`` from ``common/string_utils.cpp``.
+    """Mirror ``ExpandStackedPinNotation`` from ``common/string_utils.cpp`` (incl. v11 escapes)."""
+    from .kicad_pin_maps import expand_stacked_pin_notation
 
-    KiCad supports a "stacked pin" notation where a single library pin
-    represents several physical pads, e.g. ``"[2,4]"`` or
-    ``"[A1-A4, B7]"``. Returns ``(expanded_list, valid)``: when the
-    notation is malformed or the input is a plain number, the list
-    holds the input verbatim and ``valid`` reflects whether the input
-    was syntactically clean.
-    """
-    has_open = "[" in pin_name
-    has_close = "]" in pin_name
-    if has_open or has_close:
-        if not (pin_name.startswith("[") and pin_name.endswith("]")):
-            return [pin_name], False
-    if not (pin_name.startswith("[") and pin_name.endswith("]")):
-        return [pin_name], True
-
-    inner = pin_name[1:-1]
-    expanded: List[str] = []
-    for raw_part in inner.split(","):
-        part = raw_part.strip()
-        if not part:
-            continue
-        if "-" in part:
-            start_txt, _, end_txt = part.partition("-")
-            start_txt, end_txt = start_txt.strip(), end_txt.strip()
-            sp, sv = _parse_alpha_numeric_pin(start_txt)
-            ep, ev = _parse_alpha_numeric_pin(end_txt)
-            if sp != ep or sv == -1 or ev == -1 or sv > ev:
-                return [pin_name], False
-            for ii in range(sv, ev + 1):
-                expanded.append(f"{sp}{ii}" if sp else f"{ii}")
-        else:
-            expanded.append(part)
-    return expanded, True
+    return expand_stacked_pin_notation(pin_name)
 
 
 def _letter_sub_reference(unit: int, initial_letter: int = ord("A")) -> str:
@@ -849,8 +818,14 @@ def _collect_pin_drivers(
     so the per-instance designator lands on the resulting terminal —
     repeated sub-sheet placements need their own per-placement ref.
     """
+    from .kicad_pin_maps import resolve_effective_pad_number
+
     out: List[_PinDriver] = []
     virtual_hidden_nc_seq = 0
+    lib_symbols_map = {
+        str(getattr(ls, "name", "")): ls
+        for ls in (getattr(schematic, "lib_symbols", None) or ())
+    }
 
     for symbol in schematic.symbols:
         if not include_off_board_symbols and not getattr(symbol, "on_board", True):
@@ -997,9 +972,16 @@ def _collect_pin_drivers(
             # ``GetStackedPinNumbers`` and emits one terminal per
             # expanded number, transforming the pin name to
             # ``<base>_<num>`` (or just ``<num>`` when base is empty).
-            expanded_numbers, _valid = _expand_stacked_pin_notation(pin_number)
+            effective_pad = resolve_effective_pad_number(
+                pin_number,
+                lib_symbol,
+                getattr(symbol, "footprint", "") or "",
+                symbol_override=getattr(symbol, "pin_map_override", None),
+                lib_symbols_map=lib_symbols_map,
+            )
+            expanded_numbers, _valid = _expand_stacked_pin_notation(effective_pad)
             is_stacked = len(expanded_numbers) > 1 or (
-                expanded_numbers and expanded_numbers[0] != pin_number
+                expanded_numbers and expanded_numbers[0] != effective_pad
             )
             # Per-pin power classification mirrors KiCad's
             # ``SCH_PIN::IsGlobalPower`` / ``IsLocalPower``

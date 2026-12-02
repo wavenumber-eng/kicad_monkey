@@ -148,7 +148,7 @@ fn class(
         "no_connect" => C::NoConnect,
         "text_box" => C::TextBox,
         "text" => C::Text,
-        "rectangle" | "circle" | "arc" | "bezier" => C::Shape,
+        "rectangle" | "circle" | "arc" | "bezier" | "ellipse" | "ellipse_arc" => C::Shape,
         "polyline" => match native_polyline_point_count(fields, budget)? {
             0 | 1 => {
                 return Err(content(

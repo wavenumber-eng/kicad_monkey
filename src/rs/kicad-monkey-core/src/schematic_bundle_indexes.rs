@@ -25,6 +25,11 @@ impl SchematicDefinition {
             .map(|owner_index| &self.library_symbols[owner_index])
     }
 
+    pub fn library_symbol_for_key(&self, key: &str) -> Option<&SchematicLibrarySymbol> {
+        self.library_symbol_index_for_key(key)
+            .map(|index| &self.library_symbols[index])
+    }
+
     fn library_symbol_index_for_key(&self, key: &str) -> Option<usize> {
         library_symbol_index_for_key(&self.library_symbol_by_key, key)
     }

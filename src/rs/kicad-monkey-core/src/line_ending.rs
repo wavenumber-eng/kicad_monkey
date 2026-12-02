@@ -675,6 +675,9 @@ pub fn ending_plot_poly_op(
     } else {
         None
     };
+    let line_style = stroke_color
+        .as_ref()
+        .map(|_| crate::plotter_types::PlotterLineStyle::Solid);
     Some(PlotterOperation::PlotPoly(PlotterPoly {
         points,
         fill,
@@ -682,6 +685,6 @@ pub fn ending_plot_poly_op(
         layer,
         stroke_color,
         fill_color,
-        line_style: None,
+        line_style,
     }))
 }

@@ -75,8 +75,8 @@ pub use pin1::{
     build_pin1_markers, is_grid_pad_designator,
 };
 pub use pose::{
-    BOARD_MODEL_Z_OFFSET_MM, FabBody3D, Matrix4, flatten_row_major, local_hlr_mm_to_board_nm,
-    local_pose_matrix, normalize_scale, turned_pose_matrix,
+    BOARD_MODEL_Z_OFFSET_MM, FabBody3D, FabExtrudedBody, Matrix4, flatten_row_major,
+    local_hlr_mm_to_board_nm, local_pose_matrix, normalize_scale, turned_pose_matrix,
 };
 pub use svg::{SvgOptions, write_composite_svg, write_layer_svgs};
 pub use tabular::{write_bom_csv, write_pnp_csv};

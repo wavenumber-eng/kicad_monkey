@@ -590,18 +590,25 @@ class KiCadPlotterOp:
         scale: float = 1.0,
         image_data_b64: str = "",
         image_format: str = "png",
+        rotate_deg: float = 0.0,
+        opacity: float = 1.0,
     ) -> KiCadPlotterOp:
+        payload: dict[str, Any] = {
+            "x": int(x),
+            "y": int(y),
+            "width_nm": int(width_nm),
+            "height_nm": int(height_nm),
+            "scale": float(scale),
+            "image_data_b64": str(image_data_b64),
+            "image_format": str(image_format),
+        }
+        if abs(float(rotate_deg)) > 1e-9:
+            payload["rotate_deg"] = float(rotate_deg)
+        if abs(float(opacity) - 1.0) > 1e-9:
+            payload["opacity"] = float(opacity)
         return cls(
             kind=KiCadPlotterOpKind.PLOT_IMAGE,
-            payload={
-                "x": int(x),
-                "y": int(y),
-                "width_nm": int(width_nm),
-                "height_nm": int(height_nm),
-                "scale": float(scale),
-                "image_data_b64": str(image_data_b64),
-                "image_format": str(image_format),
-            },
+            payload=payload,
         )
 
     @classmethod

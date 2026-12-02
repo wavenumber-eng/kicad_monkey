@@ -340,18 +340,30 @@ struct TextRecordContext<'a> {
 }
 
 impl TextEffects {
-    /// Python `Font.effective_thickness` normal/bold auto-thickness rules.
+    /// Python `Font.effective_thickness` normal/bold auto-thickness rules (with v11 `20260826` 1.6x).
     pub(super) fn effective_thickness(&self) -> f64 {
-        effective_text_thickness(self.size_x, self.size_y, self.thickness, self.bold)
+        effective_text_thickness_with_face(
+            self.size_x,
+            self.size_y,
+            self.thickness,
+            self.bold,
+            self.face.as_deref(),
+        )
     }
 
     /// pcbnew's knockout margin in nm (`GetKnockoutTextMargin`).
-    fn knockout_margin_nm(&self) -> Result<i64, Error> {
-        knockout_margin_nm(self.size_x, self.size_y, self.thickness, self.bold)
+    pub(super) fn knockout_margin_nm(&self) -> Result<i64, Error> {
+        knockout_margin_nm_with_face(
+            self.size_x,
+            self.size_y,
+            self.thickness,
+            self.bold,
+            self.face.as_deref(),
+        )
     }
 }
 
-/// KiCad 10.0.8's knockout margin in nm, with its integer rounding: the pen
+/// KiCad 10.0.8+ knockout margin in nm, with its integer rounding: the pen
 /// (`GetEffectiveTextPenWidth`, common/eda_text.cpp:424-442) clamped to a
 /// quarter of the smaller text size (`ClampTextPenSize`,
 /// common/gr_text.cpp:73-96), then the larger of half the pen and a ninth of
@@ -363,7 +375,19 @@ pub(super) fn knockout_margin_nm(
     thickness: Option<f64>,
     bold: bool,
 ) -> Result<i64, Error> {
-    let pen = mm_to_nm(effective_text_thickness(size_x, size_y, thickness, bold))?;
+    knockout_margin_nm_with_face(size_x, size_y, thickness, bold, None)
+}
+
+fn knockout_margin_nm_with_face(
+    size_x: f64,
+    size_y: f64,
+    thickness: Option<f64>,
+    bold: bool,
+    face: Option<&str>,
+) -> Result<i64, Error> {
+    let pen = mm_to_nm(effective_text_thickness_with_face(
+        size_x, size_y, thickness, bold, face,
+    ))?;
     let size_x = mm_to_nm(size_x)?;
     let size_y = mm_to_nm(size_y)?;
     let max_pen = (size_x.abs().min(size_y.abs()) as f64 * 0.25).round() as i64;
@@ -371,28 +395,21 @@ pub(super) fn knockout_margin_nm(
     Ok(((pen as f64 / 2.0).round() as i64).max((size_y as f64 / 9.0).round() as i64))
 }
 
-fn effective_text_thickness(size_x: f64, size_y: f64, thickness: Option<f64>, bold: bool) -> f64 {
-    if let Some(thickness) = thickness {
-        return thickness;
-    }
-    let text_width = if size_x.abs() != 0.0 {
-        size_x.abs()
-    } else {
-        size_y.abs()
-    };
-    if text_width == 0.0 {
-        return 0.15;
-    }
-    let mut pen_width = if bold {
-        text_width / 5.0
-    } else {
-        text_width / 8.0
-    };
-    let min_size = size_x.abs().min(size_y.abs());
-    if min_size != 0.0 {
-        pen_width = pen_width.min(min_size * 0.25);
-    }
-    pen_width
+fn effective_text_thickness_with_face(
+    size_x: f64,
+    size_y: f64,
+    thickness: Option<f64>,
+    bold: bool,
+    face: Option<&str>,
+) -> f64 {
+    crate::ellipse_math::effective_v11_bold_stroke_width_mm(
+        thickness,
+        size_x,
+        size_y,
+        bold,
+        face,
+        crate::ellipse_math::active_file_version(),
+    )
 }
 
 pub(crate) fn authored_knockout_margin_nm(
@@ -749,7 +766,14 @@ pub(super) fn gr_text_operation(
         h_align: h_align.unwrap_or(BoardTextHAlign::Center),
         v_align: v_align.unwrap_or(BoardTextVAlign::Center),
         pen_width_nm: match effects.thickness {
-            Some(thickness) => mm_to_nm(thickness)?,
+            Some(thickness) => crate::ellipse_math::apply_v11_bold_stroke_multiplier_nm(
+                mm_to_nm(thickness)?,
+                mm_to_nm(effects.size_x)?,
+                mm_to_nm(effects.size_y)?,
+                effects.bold,
+                effects.face.as_deref(),
+                crate::ellipse_math::active_file_version(),
+            ),
             None => 0,
         },
         italic: effects.italic,

@@ -40,6 +40,8 @@ pub struct PcbBoardVariant {
 pub struct PcbImage {
     pub at: PcbPoint,
     pub scale: f64,
+    pub rotate: f64,
+    pub opacity: f64,
     pub layer: String,
     pub locked: bool,
     pub encoded_data_bytes: usize,
@@ -93,6 +95,7 @@ pub struct PcbTableCell {
     pub angle: f64,
     pub layer: String,
     pub locked: bool,
+    pub knockout: bool,
     pub uuid: Option<String>,
     pub source_range: Range<usize>,
 }
@@ -513,6 +516,8 @@ fn image_from_span(source: &str, span: &FormSpan, limits: PcbLimits) -> Result<P
     Ok(PcbImage {
         at,
         scale: optional_child_f64(source, &children, "scale")?.unwrap_or(1.0),
+        rotate: optional_child_f64(source, &children, "rotate")?.unwrap_or(0.0),
+        opacity: optional_child_f64(source, &children, "opacity")?.unwrap_or(1.0),
         layer: optional_child_string(source, &children, "layer")?
             .unwrap_or_else(|| "F.SilkS".to_owned()),
         locked: nested_bool(source, Some(span), "locked", limits)?,
@@ -605,6 +610,7 @@ fn table_cell_from_span(
         layer: optional_child_string(source, &children, "layer")?
             .unwrap_or_else(|| "F.Cu".to_owned()),
         locked: nested_bool(source, Some(&indexed.span), "locked", limits)?,
+        knockout: nested_bool(source, Some(&indexed.span), "knockout", limits)?,
         uuid: optional_uuid(source, &children)?,
         source_range: indexed.span.range.clone(),
     })

@@ -84,6 +84,10 @@ class LibSymbol:
     # Embedded data
     embedded_fonts: List[str] = field(default_factory=list)
 
+    # KiCad v11 (20260629) pin-to-pad maps
+    associated_footprints: List[Any] = field(default_factory=list, kw_only=True)
+    pin_maps: List[Any] = field(default_factory=list, kw_only=True)
+
     # Round-trip preservation
     _has_pin_numbers: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _pin_numbers_hide_explicit_no: bool = field(default=False, repr=False, compare=False, kw_only=True)
@@ -202,6 +206,23 @@ class LibSymbol:
             if len(font_elem) > 1:
                 embedded_fonts.append(unquote_string(font_elem[1]))
 
+        # KiCad v11 (20260629) associated_footprints & pin_maps
+        from .kicad_pin_maps import AssociatedFootprint, PinMap
+
+        associated_footprints: List[AssociatedFootprint] = []
+        assoc_elem = reader.take_last('associated_footprints')
+        if assoc_elem is not None:
+            ar = SexpReader(assoc_elem, start_index=1)
+            for fp_elem in ar.take_all('footprint'):
+                associated_footprints.append(AssociatedFootprint.from_sexp(fp_elem))
+
+        pin_maps: List[PinMap] = []
+        pm_elem = reader.take_last('pin_maps')
+        if pm_elem is not None:
+            pmr = SexpReader(pm_elem, start_index=1)
+            for map_elem in pmr.take_all('pin_map'):
+                pin_maps.append(PinMap.from_sexp(map_elem))
+
         return cls(
             name=name,
             extends=extends,
@@ -221,6 +242,8 @@ class LibSymbol:
             properties=properties,
             subsymbols=subsymbols,
             embedded_fonts=embedded_fonts,
+            associated_footprints=associated_footprints,
+            pin_maps=pin_maps,
             _has_pin_numbers=has_pin_numbers,
             _pin_numbers_hide_explicit_no=pin_numbers_hide_explicit_no,
             _pin_numbers_unknown=pin_numbers_unknown,
@@ -302,6 +325,11 @@ class LibSymbol:
                 ['jumper_pin_groups']
                 + [[QuotedString(pin) for pin in group] for group in self.jumper_pin_groups]
             )
+
+        if self.associated_footprints:
+            result.append(['associated_footprints'] + [af.to_sexp() for af in self.associated_footprints])
+        if self.pin_maps:
+            result.append(['pin_maps'] + [pm.to_sexp() for pm in self.pin_maps])
 
         # Properties
         for prop in self.properties:

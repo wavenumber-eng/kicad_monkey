@@ -185,7 +185,9 @@ fn resolve_effective_symbol<'a>(
     Ok(SchematicEffectiveSymbol {
         symbol_index,
         uuid: symbol.uuid.clone(),
-        lib_id: symbol.lib_id.clone(),
+        lib_id: variant
+            .and_then(|value| value.symbol_override.clone())
+            .unwrap_or_else(|| symbol.lib_id.clone()),
         reference,
         value: fields.get("Value").cloned().unwrap_or_default(),
         unit,

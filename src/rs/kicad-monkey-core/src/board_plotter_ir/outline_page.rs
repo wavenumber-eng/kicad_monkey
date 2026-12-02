@@ -99,6 +99,43 @@ impl Outline {
                     self.point([center[0] + radius, center[1] + radius]);
                 }
             }
+            PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc => {
+                if let Some(center) = graphic.center {
+                    let (start_deg, end_deg) = if graphic.kind == PcbGraphicKind::EllipseArc {
+                        (
+                            Some(graphic.start_angle.unwrap_or(0.0)),
+                            Some(graphic.end_angle.unwrap_or(90.0)),
+                        )
+                    } else {
+                        (None, None)
+                    };
+                    let pts = crate::ellipse_math::sample_ellipse_points_mm(
+                        center.x,
+                        center.y,
+                        graphic.major_radius.unwrap_or(0.0),
+                        graphic.minor_radius.unwrap_or(0.0),
+                        graphic.rotation_angle.unwrap_or(0.0),
+                        start_deg,
+                        end_deg,
+                        0.02,
+                        48,
+                    );
+                    for p in &pts {
+                        self.point(map(PcbPoint { x: p[0], y: p[1] }));
+                    }
+                    if graphic.kind == PcbGraphicKind::EllipseArc && pts.len() >= 2 {
+                        let first = map(PcbPoint {
+                            x: pts[0][0],
+                            y: pts[0][1],
+                        });
+                        let last = map(PcbPoint {
+                            x: pts[pts.len() - 1][0],
+                            y: pts[pts.len() - 1][1],
+                        });
+                        self.ends.extend([first, last]);
+                    }
+                }
+            }
             PcbGraphicKind::Rect => {
                 if let (Some(start), Some(end)) = (graphic.start, graphic.end) {
                     for (x, y) in [

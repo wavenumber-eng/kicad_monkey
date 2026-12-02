@@ -490,6 +490,8 @@ struct CarrierSpans {
     circles: Vec<FormSpan>,
     rectangles: Vec<FormSpan>,
     beziers: Vec<FormSpan>,
+    ellipses: Vec<FormSpan>,
+    ellipse_arcs: Vec<FormSpan>,
     rule_areas: Vec<FormSpan>,
     images: Vec<FormSpan>,
     tables: Vec<FormSpan>,
@@ -545,6 +547,8 @@ pub(super) struct GraphicSpans {
     circles: Vec<FormSpan>,
     rectangles: Vec<FormSpan>,
     beziers: Vec<FormSpan>,
+    ellipses: Vec<FormSpan>,
+    ellipse_arcs: Vec<FormSpan>,
     rule_areas: Vec<FormSpan>,
     images: Vec<FormSpan>,
     tables: Vec<FormSpan>,
@@ -797,6 +801,7 @@ fn build_document(
         title_block,
         carriers,
     } = inputs;
+    let _file_version_guard = crate::ellipse_math::scoped_file_version(u32::try_from(version).ok());
     let header_started = profile.is_some().then(Instant::now);
     let header = build_schematic_header(
         build,
@@ -899,6 +904,8 @@ fn collect_schematic_inputs(
             Some("circle") => carriers.circles.push(span),
             Some("rectangle") => carriers.rectangles.push(span),
             Some("bezier") => carriers.beziers.push(span),
+            Some("ellipse") => carriers.ellipses.push(span),
+            Some("ellipse_arc") => carriers.ellipse_arcs.push(span),
             Some("rule_area") => carriers.rule_areas.push(span),
             Some("image") => carriers.images.push(span),
             Some("table") => carriers.tables.push(span),
@@ -1058,6 +1065,8 @@ fn append_scoped_records(
         circles: std::mem::take(&mut carriers.circles),
         rectangles: std::mem::take(&mut carriers.rectangles),
         beziers: std::mem::take(&mut carriers.beziers),
+        ellipses: std::mem::take(&mut carriers.ellipses),
+        ellipse_arcs: std::mem::take(&mut carriers.ellipse_arcs),
         rule_areas: std::mem::take(&mut carriers.rule_areas),
         images: std::mem::take(&mut carriers.images),
         tables: std::mem::take(&mut carriers.tables),
@@ -1233,6 +1242,8 @@ fn selected_spans(source: &str, scope: SchematicPlotScope) -> Result<Vec<FormSpa
             "circle",
             "rectangle",
             "bezier",
+            "ellipse",
+            "ellipse_arc",
             "rule_area",
             "image",
             "table",

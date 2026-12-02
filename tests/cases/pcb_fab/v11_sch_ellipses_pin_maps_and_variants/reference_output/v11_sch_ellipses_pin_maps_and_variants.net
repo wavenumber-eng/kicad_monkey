@@ -1,0 +1,191 @@
+(export
+	(version "E")
+	(design
+		(source "C:\\eli\\agent-worktrees\\kicad-v11-parity-20261202\\cad\\kicad_monkey\\tests\\cases\\pcb_fab\\v11_sch_ellipses_pin_maps_and_variants\\input\\v11_sch_ellipses_pin_maps_and_variants.kicad_sch")
+		(date "2026-12-02T10:04:15")
+		(tool "Eeschema 10.99.0-7077-g1501ef4a4b")
+		(sheet
+			(number "1")
+			(name "/")
+			(tstamps "/")
+			(title_block
+				(title)
+				(company)
+				(rev)
+				(date)
+				(source "v11_sch_ellipses_pin_maps_and_variants.kicad_sch")
+				(comment
+					(number "1")
+					(value "")
+				)
+				(comment
+					(number "2")
+					(value "")
+				)
+				(comment
+					(number "3")
+					(value "")
+				)
+				(comment
+					(number "4")
+					(value "")
+				)
+				(comment
+					(number "5")
+					(value "")
+				)
+				(comment
+					(number "6")
+					(value "")
+				)
+				(comment
+					(number "7")
+					(value "")
+				)
+				(comment
+					(number "8")
+					(value "")
+				)
+				(comment
+					(number "9")
+					(value "")
+				)
+			)
+		)
+	)
+	(components
+		(comp
+			(ref "U1")
+			(value "DualPin")
+			(footprint "Pkg:SOIC")
+			(fields
+				(field
+					(name "Footprint") "Pkg:SOIC")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(libsource
+				(lib "V11")
+				(part "DualPin")
+				(description "")
+			)
+			(property
+				(name "Sheetname")
+				(value "v11_sch_ellipses_pin_maps_and_variants")
+			)
+			(property
+				(name "Sheetfile")
+				(value "v11_sch_ellipses_pin_maps_and_variants.kicad_sch")
+			)
+			(sheetpath
+				(names "/")
+				(tstamps "/")
+			)
+			(tstamps "22000000-0000-4000-8000-000000000020")
+			(units
+				(unit
+					(name "A")
+					(pins
+						(pin
+							(num "1")
+						)
+						(pin
+							(num "P-1")
+						)
+						(pin
+							(num "P-2")
+						)
+						(pin
+							(num "A,1")
+						)
+					)
+				)
+			)
+		)
+	)
+	(groups)
+	(variants)
+	(libparts
+		(libpart
+			(lib "V11")
+			(part "DualPin")
+			(fields
+				(field
+					(name "Reference") "U")
+				(field
+					(name "Value") "DualPin")
+				(field
+					(name "Footprint") "Pkg:SOIC")
+				(field
+					(name "Datasheet")
+				)
+				(field
+					(name "Description")
+				)
+			)
+			(pins
+				(pin
+					(num "1")
+					(name "IN")
+					(type "passive")
+				)
+				(pin
+					(num "P-1")
+					(name "OUT")
+					(type "passive")
+				)
+				(pin
+					(num "P-2")
+					(name "OUT")
+					(type "passive")
+				)
+				(pin
+					(num "A,1")
+					(name "OUT")
+					(type "passive")
+				)
+			)
+		)
+	)
+	(libraries)
+	(nets
+		(net
+			(code "1")
+			(name "/SIG_IN")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "A1")
+				(pinfunction "IN_A1")
+				(pintype "passive")
+			)
+		)
+		(net
+			(code "2")
+			(name "/SIG_OUT")
+			(class "Default")
+			(node
+				(ref "U1")
+				(pin "P-1")
+				(pinfunction "OUT_P-1")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "P-2")
+				(pinfunction "OUT_P-2")
+				(pintype "passive")
+			)
+			(node
+				(ref "U1")
+				(pin "A,1")
+				(pinfunction "OUT_A,1")
+				(pintype "passive")
+			)
+		)
+	)
+)

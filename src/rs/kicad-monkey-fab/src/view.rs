@@ -1,6 +1,7 @@
 //! Canonical fabrication view construction over `kicad-monkey-core::PcbView`.
 
 pub mod components;
+pub mod extruded;
 pub mod graphics;
 pub mod holes;
 pub mod pads;
@@ -15,7 +16,7 @@ use crate::geom::{
     FabStroke, StrokeKind, StrokePath, mm_to_nm, pt_up,
 };
 use crate::layer_map::LayerMap;
-use crate::pose::{FabBody3D, normalize_scale};
+use crate::pose::{FabBody3D, FabExtrudedBody, normalize_scale};
 use kicad_monkey_core::pcb::{PcbLimits, PcbRoutingArc, PcbSegment, PcbView};
 use kicad_monkey_core::{BoardPlotLimits, board_import_facts_from_view};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,8 @@ pub struct FabViewData {
     pub components: Vec<FabComponent>,
     #[serde(default)]
     pub bodies: Vec<FabBody3D>,
+    #[serde(default)]
+    pub extruded_bodies: Vec<FabExtrudedBody>,
     #[serde(default)]
     pub designator_sources: BTreeSet<String>,
     pub stackup: Vec<FabStackRow>,
@@ -61,6 +64,8 @@ impl FabViewData {
         let meta = view
             .metadata()
             .map_err(|e| FabError::Parse(e.to_string()))?;
+        let _file_version_guard =
+            kicad_monkey_core::ellipse_math::scoped_file_version(u32::try_from(meta.version).ok());
         let setup = view.setup().map_err(|e| FabError::Parse(e.to_string()))?;
 
         let pcb_layers = collect_ok(view.layers())?;
@@ -88,6 +93,7 @@ impl FabViewData {
         let fp_texts = collect_ok(view.footprint_texts())?;
         let fp_props = collect_ok(view.footprint_properties())?;
         let pcb_models = collect_ok(view.models())?;
+        let pcb_extruded_models = collect_ok(view.extruded_models())?;
 
         let needs_flash_facts = pads_list
             .iter()
@@ -243,6 +249,14 @@ impl FabViewData {
             })
             .collect();
 
+        let extruded_bodies = extruded::build_extruded_bodies(
+            &footprints,
+            &components_list,
+            &fp_graphics,
+            &pads_list,
+            &pcb_extruded_models,
+        );
+
         let layers_items: BTreeMap<String, FabLayerItems> = buckets.into_iter().collect();
         Ok(Self {
             name: name.into(),
@@ -261,6 +275,7 @@ impl FabViewData {
             holes: holes_list,
             components: components_list,
             bodies,
+            extruded_bodies,
             designator_sources,
             stackup,
             nets,

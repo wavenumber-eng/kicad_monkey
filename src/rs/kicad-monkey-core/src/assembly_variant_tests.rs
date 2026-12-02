@@ -164,7 +164,7 @@ fn footprint_explicit_false_empty_true_and_field_presence_are_independent() {
 fn ambiguous_and_unsupported_selected_scope_remains_explicit() {
     for body in [
         r#"(path "/elsewhere" (reference "U1") (unit 1) (variant (name "Production") (dnp yes)))"#,
-        r#"(path "/root" (reference "U1") (unit 1) (variant (name "Production") (symbol_override "Other:Part")))"#,
+        r#"(path "/root" (reference "U1") (unit 1) (variant (name "Production") (unknown_future_variant_attr "Other:Part")))"#,
         r#"(path "/root" (reference "U1") (unit 1) (variant (name "Production") (dnp yes)) (variant (name "Production") (dnp no)))"#,
     ] {
         let root = schematic(20260306, &format!("(instances (project \"demo\" {body}))"));

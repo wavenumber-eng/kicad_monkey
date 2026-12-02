@@ -74,7 +74,9 @@ class SchImage:
 
     at_x: float = 0.0
     at_y: float = 0.0
+    rotate: Optional[float] = None
     scale: Optional[float] = None
+    opacity: Optional[float] = None
     uuid: str = ""
     locked: bool = False
     # Base64 chunks, in original order; each is typically <= 76 chars.
@@ -90,10 +92,20 @@ class SchImage:
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
 
+        rotate_elem = reader.take_last('rotate')
+        rotate: Optional[float] = None
+        if rotate_elem and len(rotate_elem) > 1:
+            rotate = float(rotate_elem[1])
+
         scale_elem = reader.take_last('scale')
         scale: Optional[float] = None
         if scale_elem and len(scale_elem) > 1:
             scale = float(scale_elem[1])
+
+        opacity_elem = reader.take_last('opacity')
+        opacity: Optional[float] = None
+        if opacity_elem and len(opacity_elem) > 1:
+            opacity = float(opacity_elem[1])
 
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
@@ -108,7 +120,7 @@ class SchImage:
                     data.append(unquote_string(tok))
 
         return cls(
-            at_x=at_x, at_y=at_y, scale=scale,
+            at_x=at_x, at_y=at_y, rotate=rotate, scale=scale, opacity=opacity,
             uuid=uuid, locked=locked, data=data,
             _has_empty_uuid=has_empty_uuid,
             _unknown_sexp=reader.remaining(),
@@ -118,8 +130,12 @@ class SchImage:
     def to_sexp(self) -> list:
         result: list = ['image']
         result.append(['at', self.at_x, self.at_y])
+        if self.rotate is not None and self.rotate != 0.0:
+            result.append(['rotate', self.rotate])
         if self.scale is not None:
             result.append(['scale', self.scale])
+        if self.opacity is not None and self.opacity < 1.0:
+            result.append(['opacity', self.opacity])
         if self.uuid or self._has_empty_uuid:
             result.append(['uuid', QuotedString(self.uuid)])
         if self.locked:

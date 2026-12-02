@@ -32,6 +32,8 @@ pub struct KiCadAuthoredVariant {
     pub name: String,
     pub flags: KiCadVariantFlags,
     pub fields: Vec<KiCadVariantField>,
+    pub symbol_override: Option<String>,
+    pub pin_map_override: Option<crate::pin_maps::PinMapOverride>,
     pub unsupported_tokens: Vec<String>,
     pub source_range: Range<usize>,
 }
@@ -145,6 +147,8 @@ pub(crate) fn parse_variant(
         name: child_value(source, &forms, "name", path)?.unwrap_or_default(),
         flags: KiCadVariantFlags::default(),
         fields: Vec::new(),
+        symbol_override: None,
+        pin_map_override: None,
         unsupported_tokens: Vec::new(),
         source_range: span.range.clone(),
     };
@@ -154,24 +158,16 @@ pub(crate) fn parse_variant(
             continue;
         }
         if head == "field" {
-            let values = children(source, Some(form), path)?;
-            let name = child_value(source, &values, "name", path)?.unwrap_or_default();
-            let value = child_value(source, &values, "value", path)?;
-            if !name.is_empty() {
-                variant.fields.push(KiCadVariantField {
-                    name,
-                    value_declared: value.is_some(),
-                    value: value.unwrap_or_default(),
-                    source_range: form.range.clone(),
-                });
-            }
-            for field in &values {
-                if !matches!(field.head.as_deref(), Some("name" | "value")) {
-                    variant
-                        .unsupported_tokens
-                        .push(format!("field.{}", field.head.as_deref().unwrap_or("")));
-                }
-            }
+            parse_variant_field_into(source, form, path, &mut variant)?;
+            continue;
+        }
+        if !pcb && head == "symbol_override" {
+            variant.symbol_override = scalars(source, form, path)?.into_iter().next();
+            continue;
+        }
+        if !pcb && head == "pin_map_override" {
+            variant.pin_map_override =
+                Some(crate::pin_maps::parse_pin_map_override(source, form, path)?);
             continue;
         }
         let slot = match (pcb, head) {
@@ -205,6 +201,33 @@ pub(crate) fn parse_variant(
         }
     }
     Ok(variant)
+}
+
+fn parse_variant_field_into(
+    source: &str,
+    form: &FormSpan,
+    path: &str,
+    variant: &mut KiCadAuthoredVariant,
+) -> Result<(), SourceBundleError> {
+    let values = children(source, Some(form), path)?;
+    let name = child_value(source, &values, "name", path)?.unwrap_or_default();
+    let value = child_value(source, &values, "value", path)?;
+    if !name.is_empty() {
+        variant.fields.push(KiCadVariantField {
+            name,
+            value_declared: value.is_some(),
+            value: value.unwrap_or_default(),
+            source_range: form.range.clone(),
+        });
+    }
+    for field in &values {
+        if !matches!(field.head.as_deref(), Some("name" | "value")) {
+            variant
+                .unsupported_tokens
+                .push(format!("field.{}", field.head.as_deref().unwrap_or("")));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn instances(

@@ -561,6 +561,7 @@ def line_ending_plot_poly_ops(
         return []
     from .kicad_plotter_ir import (
         KiCadFillType,
+        KiCadLineStyle,
         KiCadPlotterOp,
         styled_plotter_op,
     )
@@ -574,6 +575,7 @@ def line_ending_plot_poly_ops(
             op,
             stroke_color=stroke_color,
             fill_color=stroke_color if ending.is_filled else None,
+            line_style=KiCadLineStyle.SOLID,
         )
     return [op]
 

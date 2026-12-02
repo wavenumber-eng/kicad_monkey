@@ -1440,7 +1440,9 @@ class Image:
     """
     at_x: float = 0.0
     at_y: float = 0.0
+    rotate: Optional[float] = None
     scale: float = 1.0
+    opacity: Optional[float] = None
     layer: str = FRONT_SILKSCREEN_LAYER
     locked: bool = False
     data: str = ""  # Base64 encoded image data
@@ -1456,7 +1458,11 @@ class Image:
         at_x = float(at_elem[1]) if at_elem and len(at_elem) > 1 else 0.0
         at_y = float(at_elem[2]) if at_elem and len(at_elem) > 2 else 0.0
 
+        rot_val = reader.take_value('rotate', None)
+        rotate = None if rot_val is None else float(rot_val)
         scale = float(reader.take_value('scale', 1.0))
+        op_val = reader.take_value('opacity', None)
+        opacity = None if op_val is None else float(op_val)
         layer = unquote_string(reader.take_value('layer', FRONT_SILKSCREEN_LAYER))
         locked_present, locked_val, _ = reader.take_flag('locked')
         locked = bool(locked_val) if locked_present else False
@@ -1471,7 +1477,9 @@ class Image:
 
         return cls(
             at_x=at_x, at_y=at_y,
+            rotate=rotate,
             scale=scale,
+            opacity=opacity,
             layer=layer,
             locked=locked,
             data=data,
@@ -1484,8 +1492,12 @@ class Image:
     def to_sexp(self) -> list:
         result = ['image', ['at', self.at_x, self.at_y]]
         result.append(['layer', QuotedString(self.layer)])
+        if self.rotate is not None and self.rotate != 0.0:
+            result.append(['rotate', self.rotate])
         if self.scale != 1.0:
             result.append(['scale', self.scale])
+        if self.opacity is not None and self.opacity < 1.0:
+            result.append(['opacity', self.opacity])
         if self.locked:
             result.append(['locked', 'yes'])
         # Split data into lines for proper formatting
@@ -1570,6 +1582,7 @@ class TableCell:
     angle: float = 0.0
     layer: str = FRONT_COPPER_LAYER
     locked: bool = False
+    knockout: bool = False
     effects: Optional[Effects] = None
     render_cache: Optional[RenderCache] = None
     uuid: Optional[str] = None
@@ -1609,6 +1622,8 @@ class TableCell:
         render_cache = RenderCache.from_sexp(['table_cell', rc_elem]) if rc_elem is not None else None
         locked_present, locked_val, _ = reader.take_flag('locked')
         locked = bool(locked_val) if locked_present else False
+        ko_present, ko_val, _ = reader.take_flag('knockout')
+        knockout = bool(ko_val) if ko_present else False
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         return cls(
@@ -1620,6 +1635,7 @@ class TableCell:
             angle=float(reader.take_value('angle', 0.0)),
             layer=unquote_string(reader.take_value('layer', FRONT_COPPER_LAYER)),
             locked=locked,
+            knockout=knockout,
             effects=effects,
             render_cache=render_cache,
             uuid=uuid,
@@ -1632,6 +1648,8 @@ class TableCell:
         result = ['table_cell', QuotedString(self.text)]
         if self.locked:
             result.append(['locked', 'yes'])
+        if self.knockout:
+            result.append(['knockout', 'yes'])
         result.extend([
             ['start', self.start_x, self.start_y],
             ['end', self.end_x, self.end_y],

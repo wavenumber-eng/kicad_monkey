@@ -68,7 +68,7 @@ fn category_slot(kind: PcbGraphicKind) -> Option<usize> {
         PcbGraphicKind::Arc => Some(1),
         PcbGraphicKind::Circle => Some(2),
         PcbGraphicKind::Rect => Some(3),
-        PcbGraphicKind::Poly => Some(4),
+        PcbGraphicKind::Poly | PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc => Some(4),
         PcbGraphicKind::Curve => Some(5),
         PcbGraphicKind::Text | PcbGraphicKind::TextBox => None,
     }
@@ -81,6 +81,12 @@ fn graphic_operations(
     remaining: usize,
     limits: BoardPlotLimits,
 ) -> Result<Vec<PlotterOperation>, Error> {
+    if matches!(
+        graphic.kind,
+        PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc
+    ) {
+        return ellipse_operations(source, graphic, limits);
+    }
     match kind {
         BoardGraphicRecordKind::GrLine => line_operations(source, graphic, remaining, limits),
         BoardGraphicRecordKind::GrArc => arc_operations(source, graphic, remaining, limits),
@@ -550,4 +556,108 @@ fn curve_operations(
         stroke_color: None,
         line_style: None,
     })])
+}
+
+fn ellipse_operations(
+    source: &str,
+    graphic: &PcbGraphic,
+    limits: BoardPlotLimits,
+) -> Result<Vec<PlotterOperation>, Error> {
+    let stroke = resolve_stroke(source, graphic, limits)?;
+    let Some(center) = graphic.center else {
+        return Ok(Vec::new());
+    };
+    let major_r = graphic.major_radius.unwrap_or(0.0);
+    let minor_r = graphic.minor_radius.unwrap_or(0.0);
+    let rot_deg = graphic.rotation_angle.unwrap_or(0.0);
+    let (start_deg, end_deg) = if graphic.kind == PcbGraphicKind::EllipseArc {
+        (
+            Some(graphic.start_angle.unwrap_or(0.0)),
+            Some(graphic.end_angle.unwrap_or(90.0)),
+        )
+    } else {
+        (None, None)
+    };
+    let pts_mm = crate::ellipse_math::sample_ellipse_points_mm(
+        center.x, center.y, major_r, minor_r, rot_deg, start_deg, end_deg, 0.01, 48,
+    );
+    if pts_mm.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let is_filled = graphic.kind == PcbGraphicKind::Ellipse
+        && matches!(graphic.fill.as_deref(), Some("yes" | "solid"));
+    let fill = if is_filled {
+        PlotterFill::FilledShape
+    } else {
+        PlotterFill::NoFill
+    };
+    let mut ops = Vec::new();
+    let has_endings = graphic.kind == PcbGraphicKind::EllipseArc
+        && crate::line_ending::has_active_endings(
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+        );
+    if has_endings {
+        let lw_mm = stroke.width_nm as f64 / 1_000_000.0;
+        let body_pts = crate::line_ending::shorten_polyline_mm(
+            &pts_mm,
+            graphic.start_shape.as_ref(),
+            graphic.end_shape.as_ref(),
+            lw_mm,
+        );
+        if let Some(short) = body_pts
+            && short.len() >= 2
+        {
+            let points = short
+                .into_iter()
+                .map(|p| Ok([mm_to_nm(p[0])?, mm_to_nm(p[1])?]))
+                .collect::<Result<Vec<_>, Error>>()?;
+            ops.push(PlotterOperation::PlotPoly(PlotterPoly {
+                points,
+                fill,
+                width_nm: stroke.width_nm,
+                layer: None,
+                stroke_color: None,
+                fill_color: None,
+                line_style: None,
+            }));
+        }
+        if let Some((st, et)) = crate::line_ending::polyline_tangents(&pts_mm) {
+            if let Some(op) = crate::line_ending::ending_plot_poly_op(
+                pts_mm[0],
+                st,
+                graphic.start_shape.as_ref(),
+                lw_mm,
+                None,
+                None,
+            ) {
+                ops.push(op);
+            }
+            if let Some(op) = crate::line_ending::ending_plot_poly_op(
+                pts_mm[pts_mm.len() - 1],
+                et,
+                graphic.end_shape.as_ref(),
+                lw_mm,
+                None,
+                None,
+            ) {
+                ops.push(op);
+            }
+        }
+        return Ok(ops);
+    }
+    let points = pts_mm
+        .into_iter()
+        .map(|p| Ok([mm_to_nm(p[0])?, mm_to_nm(p[1])?]))
+        .collect::<Result<Vec<_>, Error>>()?;
+    ops.push(PlotterOperation::PlotPoly(PlotterPoly {
+        points,
+        fill,
+        width_nm: stroke.width_nm,
+        layer: None,
+        stroke_color: None,
+        fill_color: None,
+        line_style: None,
+    }));
+    Ok(ops)
 }

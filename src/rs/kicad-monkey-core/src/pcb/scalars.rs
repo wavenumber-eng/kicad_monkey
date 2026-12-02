@@ -701,6 +701,8 @@ pub(super) fn graphic_kind(head: &str) -> Option<PcbGraphicKind> {
         "gr_rect" | "fp_rect" => Some(PcbGraphicKind::Rect),
         "gr_arc" | "fp_arc" => Some(PcbGraphicKind::Arc),
         "gr_circle" | "fp_circle" => Some(PcbGraphicKind::Circle),
+        "gr_ellipse" | "fp_ellipse" => Some(PcbGraphicKind::Ellipse),
+        "gr_ellipse_arc" | "fp_ellipse_arc" => Some(PcbGraphicKind::EllipseArc),
         "gr_poly" | "fp_poly" => Some(PcbGraphicKind::Poly),
         "gr_curve" | "fp_curve" => Some(PcbGraphicKind::Curve),
         "gr_text_box" | "fp_text_box" => Some(PcbGraphicKind::TextBox),
@@ -730,6 +732,8 @@ pub(super) fn is_known_top_level(head: &str) -> bool {
                 | "gr_rect"
                 | "gr_arc"
                 | "gr_circle"
+                | "gr_ellipse"
+                | "gr_ellipse_arc"
                 | "gr_poly"
                 | "gr_curve"
                 | "gr_text_box"

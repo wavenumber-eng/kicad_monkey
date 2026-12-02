@@ -1,0 +1,18 @@
+{
+  "meta": {
+    "filename": "v11_ellipses_extruded_and_pcb_features.kicad_pro",
+    "version": 3
+  },
+  "board": {
+    "design_settings": {
+      "defaults": {
+        "board_outline_line_width": 0.1
+      }
+    }
+  },
+  "schematic": {
+    "drawing": {
+      "default_line_thickness": 6.0
+    }
+  }
+}

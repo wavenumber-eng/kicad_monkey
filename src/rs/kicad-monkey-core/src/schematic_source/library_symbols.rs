@@ -21,6 +21,10 @@ pub struct SchematicLibrarySymbol {
     pub jumper_pin_groups: Vec<Vec<String>>,
     pub pin_names_hide: bool,
     pub pin_numbers_hide: bool,
+    #[serde(default)]
+    pub associated_footprints: Vec<crate::pin_maps::AssociatedFootprint>,
+    #[serde(default)]
+    pub pin_maps: Vec<crate::pin_maps::PinMap>,
     pub subsymbols: Vec<SchematicLibrarySubsymbol>,
 }
 
@@ -46,6 +50,10 @@ pub struct SchematicLibraryPin {
     pub number: String,
     pub number_has_visible_size: bool,
     pub hidden: bool,
+    #[serde(default)]
+    pub number_display: Option<String>,
+    #[serde(default)]
+    pub stack_icon_on_name: Option<bool>,
     pub uuid: Option<String>,
 }
 
@@ -116,6 +124,8 @@ fn parse_library_symbol(
             "property",
             "duplicate_pin_numbers_are_jumpers",
             "jumper_pin_groups",
+            "associated_footprints",
+            "pin_maps",
         ],
         source_path,
     )?;
@@ -154,6 +164,20 @@ fn parse_library_symbol(
         .unwrap_or_default();
     let pin_names_hide = symbol_pin_text_hidden(text, &selected, "pin_names", source_path)?;
     let pin_numbers_hide = symbol_pin_text_hidden(text, &selected, "pin_numbers", source_path)?;
+    let associated_footprints = selected
+        .iter()
+        .find(|selected| {
+            selected.depth == 1 && selected.head.as_deref() == Some("associated_footprints")
+        })
+        .map(|span| crate::pin_maps::parse_associated_footprints(text, span, source_path))
+        .transpose()?
+        .unwrap_or_default();
+    let pin_maps = selected
+        .iter()
+        .find(|selected| selected.depth == 1 && selected.head.as_deref() == Some("pin_maps"))
+        .map(|span| crate::pin_maps::parse_pin_maps(text, span, source_path))
+        .transpose()?
+        .unwrap_or_default();
     let mut subsymbols = Vec::new();
     for subsymbol_span in selected
         .iter()
@@ -177,6 +201,8 @@ fn parse_library_symbol(
         jumper_pin_groups,
         pin_names_hide,
         pin_numbers_hide,
+        associated_footprints,
+        pin_maps,
         subsymbols,
     })
 }
@@ -387,7 +413,17 @@ fn parse_library_pin(
         .map_err(|error| source_error(source_path, error.to_string()))?;
     let selected = carrier_form_spans(
         text,
-        &["pin", "at", "length", "name", "number", "hide", "uuid"],
+        &[
+            "pin",
+            "at",
+            "length",
+            "name",
+            "number",
+            "hide",
+            "number_display",
+            "stack_icon_on_name",
+            "uuid",
+        ],
         source_path,
     )?;
     let root = selected
@@ -423,6 +459,9 @@ fn parse_library_pin(
     let name_has_visible_size = pin_text_has_visible_size(text, &selected, "name", source_path)?;
     let number_has_visible_size =
         pin_text_has_visible_size(text, &selected, "number", source_path)?;
+    let number_display = child_scalar(text, &selected, "number_display", source_path)?;
+    let stack_icon_on_name = child_scalar(text, &selected, "stack_icon_on_name", source_path)?
+        .map(|v| matches!(v.as_str(), "yes" | "true" | "1"));
     Ok(SchematicLibraryPin {
         electrical_type: header
             .first()
@@ -437,6 +476,8 @@ fn parse_library_pin(
         number: child_scalar(text, &selected, "number", source_path)?.unwrap_or_default(),
         number_has_visible_size,
         hidden,
+        number_display,
+        stack_icon_on_name,
         uuid: child_scalar(text, &selected, "uuid", source_path)?,
     })
 }

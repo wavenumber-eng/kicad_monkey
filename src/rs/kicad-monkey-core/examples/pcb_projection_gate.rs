@@ -727,6 +727,8 @@ fn graphic_kind_name(kind: PcbGraphicKind) -> &'static str {
         PcbGraphicKind::Rect => "gr_rect",
         PcbGraphicKind::Arc => "gr_arc",
         PcbGraphicKind::Circle => "gr_circle",
+        PcbGraphicKind::Ellipse => "gr_ellipse",
+        PcbGraphicKind::EllipseArc => "gr_ellipse_arc",
         PcbGraphicKind::Poly => "gr_poly",
         PcbGraphicKind::Curve => "gr_curve",
         PcbGraphicKind::TextBox => "gr_text_box",

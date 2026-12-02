@@ -32,6 +32,7 @@ pub struct SchematicDocumentationHeaderImagePlacement {
     pub center: SchematicNativeLoadedPoint,
     pub width_nm: i64,
     pub height_nm: i64,
+    pub authored_rotate: Option<f64>,
     pub authored_scale: Option<f64>,
     pub header_scale: f64,
     pub horizontal_ppi: u32,
@@ -211,6 +212,15 @@ fn header_placement(
             "header image placement requires an explicit center",
         ));
     };
+    let authored_rotate = fields
+        .form("rotate", budget)?
+        .map(|form| {
+            if list(&form).len() != 2 {
+                return Err(content(fields.path, "image rotate requires one number"));
+            }
+            number(list(&form).get(1), fields.path)
+        })
+        .transpose()?;
     let authored_scale = fields
         .form("scale", budget)?
         .map(|form| {
@@ -249,6 +259,7 @@ fn header_placement(
         center,
         width_nm: extent(header.pixel_width)?,
         height_nm: extent(header.pixel_height)?,
+        authored_rotate,
         authored_scale,
         header_scale: scale,
         horizontal_ppi: ppi,

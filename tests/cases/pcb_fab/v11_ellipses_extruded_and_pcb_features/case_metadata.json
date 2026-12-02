@@ -1,0 +1,82 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "v11_ellipses_extruded_and_pcb_features",
+  "origin": "authored_synthetic_project",
+  "root_project": "v11_ellipses_extruded_and_pcb_features.kicad_pro",
+  "purpose": "KiCad v11 PCB features: gr_ellipse/gr_ellipse_arc (filled, rotated, line endings), fp_ellipse/fp_ellipse_arc, v11 bold 1.6x stroke text, extruded 3D body model, non_component pad, and linked zone placement.",
+  "min_kicad_version": "kicad11",
+  "feature_tags": [
+    "v11_ellipses",
+    "v11_extruded_body",
+    "v11_bold_stroke_1_6x",
+    "v11_non_component_pad",
+    "v11_linked_zone"
+  ],
+  "fab_oracle_layers": [
+    "F.Cu",
+    "B.Cu",
+    "F.SilkS",
+    "F.Fab",
+    "Edge.Cuts"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/v11_ellipses_extruded_and_pcb_features.kicad_pcb",
+      "sha256": "c99c33da928178ccfe405f20eb45d3334f264870447e045f1e407784b13ebc39"
+    },
+    {
+      "path": "input/v11_ellipses_extruded_and_pcb_features.kicad_pro",
+      "sha256": "5184c3290955b6cb4e703920f3bc453a266c79ad8215807301386b5f7520a3a7"
+    },
+    {
+      "path": "input/v11_ellipses_extruded_and_pcb_features.kicad_sch",
+      "sha256": "513c479cc3d3af2ce194dc5de2c4fb3c231b8efac3213b87818dae423d79d144"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/v11_ellipses_extruded_and_pcb_features-F_Cu.gtl",
+        "kind": "pcb_gerber",
+        "layer": "F.Cu",
+        "command": "kicad-cli pcb export gerbers --layers F.Cu --output reference_output v11_ellipses_extruded_and_pcb_features.kicad_pcb",
+        "sha256": "e36bb1d83b9dc1ddf12171436f81a10abcfa750a88937c2573673e0c3d720029"
+      },
+      {
+        "path": "reference_output/v11_ellipses_extruded_and_pcb_features-B_Cu.gbl",
+        "kind": "pcb_gerber",
+        "layer": "B.Cu",
+        "command": "kicad-cli pcb export gerbers --layers B.Cu --output reference_output v11_ellipses_extruded_and_pcb_features.kicad_pcb",
+        "sha256": "87cf609abe35acba26abc02b4dafdd621c331c8a1273791722633d304e9949dd"
+      },
+      {
+        "path": "reference_output/v11_ellipses_extruded_and_pcb_features-F_Silkscreen.gto",
+        "kind": "pcb_gerber",
+        "layer": "F.SilkS",
+        "command": "kicad-cli pcb export gerbers --layers F.SilkS --output reference_output v11_ellipses_extruded_and_pcb_features.kicad_pcb",
+        "sha256": "b58b3e54a1ad1caba60116a07892c797a9e16fb5d069f64e8f053d282b9c3eee"
+      },
+      {
+        "path": "reference_output/v11_ellipses_extruded_and_pcb_features-F_Fab.gbr",
+        "kind": "pcb_gerber",
+        "layer": "F.Fab",
+        "command": "kicad-cli pcb export gerbers --layers F.Fab --output reference_output v11_ellipses_extruded_and_pcb_features.kicad_pcb",
+        "sha256": "79b72e06e85a00bbec614c61e5cf130f20acf892c1bfef33a212b42e89b7b022"
+      },
+      {
+        "path": "reference_output/v11_ellipses_extruded_and_pcb_features-Edge_Cuts.gm1",
+        "kind": "pcb_gerber",
+        "layer": "Edge.Cuts",
+        "command": "kicad-cli pcb export gerbers --layers Edge.Cuts --output reference_output v11_ellipses_extruded_and_pcb_features.kicad_pcb",
+        "sha256": "e63c34c43f199b41b9d5da1b4674cb4a95e7fb73102bb66883bb09bad44780aa"
+      }
+    ],
+    "kicad_cli_version": "10.99.0",
+    "kicad_cli_about_version": "10.99.0-7077-g1501ef4a4b, release build",
+    "captured": "2026-12-02"
+  }
+}

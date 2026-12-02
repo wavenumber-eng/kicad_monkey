@@ -125,6 +125,8 @@ _SCHEMATIC_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "circles",
     "rectangles",
     "beziers",
+    "ellipses",
+    "ellipse_arcs",
     "images",
     "tables",
     "groups",
@@ -152,6 +154,8 @@ _SCHEMATIC_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "SchCircle": "circles",
     "SchRectangle": "rectangles",
     "SchBezier": "beziers",
+    "SchEllipse": "ellipses",
+    "SchEllipseArc": "ellipse_arcs",
     "SchImage": "images",
     "SchTable": "tables",
     "SchGroup": "groups",
@@ -267,6 +271,8 @@ class KiCadSchematic:
         self.circles: list = []
         self.rectangles: list = []
         self.beziers: list = []
+        self.ellipses: list = []
+        self.ellipse_arcs: list = []
         self.images: list = []
         self.tables: list = []
         self.groups: list = []
@@ -510,7 +516,10 @@ class KiCadSchematic:
         from .kicad_sch_sheet import SchSheet
         from .kicad_sch_text import SchText
         from .kicad_sch_text_box import SchTextBox
-        from .kicad_sch_shapes import SchPolyline, SchRectangle, SchArc, SchCircle, SchBezier
+        from .kicad_sch_shapes import (
+            SchPolyline, SchRectangle, SchArc, SchCircle, SchBezier,
+            SchEllipse, SchEllipseArc,
+        )
         from .kicad_sch_group import SchGroup
         from .kicad_sch_image import SchImage
         from .kicad_sch_rule_area import SchRuleArea
@@ -567,6 +576,8 @@ class KiCadSchematic:
         arcs = [SchArc.from_sexp(e) for e in reader.take_all('arc')]
         circles = [SchCircle.from_sexp(e) for e in reader.take_all('circle')]
         beziers = [SchBezier.from_sexp(e) for e in reader.take_all('bezier')]
+        ellipses = [SchEllipse.from_sexp(e) for e in reader.take_all('ellipse')]
+        ellipse_arcs = [SchEllipseArc.from_sexp(e) for e in reader.take_all('ellipse_arc')]
 
         # Top-level grouping annotations
         groups = [SchGroup.from_sexp(e) for e in reader.take_all('group')]
@@ -645,6 +656,8 @@ class KiCadSchematic:
         sch.arcs = arcs
         sch.circles = circles
         sch.beziers = beziers
+        sch.ellipses = ellipses
+        sch.ellipse_arcs = ellipse_arcs
         sch.groups = groups
         sch.images = images
         sch.tables = tables
@@ -770,6 +783,8 @@ class KiCadSchematic:
         _append_serialized_items(result, self.circles)
         _append_serialized_items(result, self.rectangles)
         _append_serialized_items(result, self.beziers)
+        _append_serialized_items(result, self.ellipses)
+        _append_serialized_items(result, self.ellipse_arcs)
         _append_serialized_items(result, self.images)
         _append_serialized_items(result, self.tables)
 

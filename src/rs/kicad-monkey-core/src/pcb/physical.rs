@@ -171,7 +171,14 @@ impl<'a> PcbView<'a> {
 pub(super) fn is_footprint_profile_head(head: &str) -> bool {
     matches!(
         head,
-        "fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_curve"
+        "fp_line"
+            | "fp_arc"
+            | "fp_circle"
+            | "fp_ellipse"
+            | "fp_ellipse_arc"
+            | "fp_rect"
+            | "fp_poly"
+            | "fp_curve"
     )
 }
 

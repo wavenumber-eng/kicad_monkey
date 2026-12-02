@@ -335,7 +335,12 @@ impl<'a> OccurrenceBuilder<'a> {
                 continue;
             };
             let semantics = self.pin_semantics(terminal, symbol, &mut hidden_nc_sequence)?;
-            self.push_terminal_pins(&mut out, union, terminal, semantics, naming)?;
+            let footprint = symbol
+                .fields
+                .get("Footprint")
+                .map(String::as_str)
+                .unwrap_or("");
+            self.push_terminal_pins(&mut out, union, terminal, footprint, semantics, naming)?;
         }
         Ok(out)
     }
@@ -389,12 +394,23 @@ impl<'a> OccurrenceBuilder<'a> {
         out: &mut Vec<SchematicPinDriver>,
         union: &mut WirePointUnion,
         terminal: &crate::SchematicSymbolTerminal,
+        footprint: &str,
         semantics: PinSemantics,
         naming: &PinNaming,
     ) -> Result<(), SourceBundleError> {
-        let expanded = expand_stacked_pin(&terminal.pin_number, &self.definition.source_path)?;
+        let placed = &self.definition.symbols[terminal.symbol_index];
+        let library = self.definition.library_symbol_for_placement(placed);
+        let effective_pad = crate::pin_maps::resolve_effective_pad_number(
+            &terminal.pin_number,
+            library,
+            footprint,
+            placed.pin_map_override.as_ref(),
+            None,
+            |parent_name| self.definition.library_symbol_for_key(parent_name),
+        );
+        let expanded = expand_stacked_pin(&effective_pad, &self.definition.source_path)?;
         for pin_number in expanded {
-            let stacked = pin_number != terminal.pin_number;
+            let stacked = pin_number != effective_pad;
             let pin_name = if stacked && terminal.pin_name.is_empty() {
                 pin_number.clone()
             } else if stacked {

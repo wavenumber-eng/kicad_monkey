@@ -31,6 +31,8 @@ pub struct SchematicPlacedSymbol {
     pub properties: Vec<SchematicSymbolProperty>,
     pub pins: Vec<SchematicSymbolPin>,
     pub instances: Vec<SchematicSymbolInstance>,
+    #[serde(default)]
+    pub pin_map_override: Option<crate::pin_maps::PinMapOverride>,
     #[serde(skip)]
     instance_by_project_path: HashMap<Arc<str>, HashMap<Arc<str>, InstanceIndexEntry>>,
     #[serde(skip)]
@@ -447,6 +449,7 @@ fn parse_symbol(
             "uuid",
             "property",
             "pin",
+            "pin_map_override",
             "instances",
         ],
         source_path,
@@ -462,6 +465,9 @@ fn parse_symbol(
             .map_or(Ok(0.0), |value| finite_f64(value, source_path))
     })?;
     let instances = parse_symbol_instances(source, child(&spans, "instances"), source_path)?;
+    let pin_map_override = child(&spans, "pin_map_override")
+        .map(|span| crate::pin_maps::parse_pin_map_override(source, span, source_path))
+        .transpose()?;
     let indexes = index_symbol_instances(
         &instances,
         usize::MAX,
@@ -486,6 +492,7 @@ fn parse_symbol(
         properties: parse_properties(source, &spans, source_path)?,
         pins: parse_pins(source, &spans, source_path)?,
         instances,
+        pin_map_override,
         instance_by_project_path: indexes.by_project_path,
         instance_by_path: indexes.by_path,
         suffix_index: indexes.suffix_index,

@@ -73,6 +73,8 @@ struct FootprintGeometrySpans {
     rects: Vec<FormSpan>,
     polys: Vec<FormSpan>,
     curves: Vec<FormSpan>,
+    ellipses: Vec<FormSpan>,
+    ellipse_arcs: Vec<FormSpan>,
     pads: Vec<FormSpan>,
 }
 
@@ -135,6 +137,8 @@ fn footprint_plot_document_internal(
         "fp_rect",
         "fp_poly",
         "fp_curve",
+        "fp_ellipse",
+        "fp_ellipse_arc",
         "pad",
     ]
     .into_iter()
@@ -164,7 +168,17 @@ fn footprint_plot_document_internal(
     for span in spans {
         if !matches!(
             span.head.as_deref(),
-            Some("fp_line" | "fp_arc" | "fp_circle" | "fp_rect" | "fp_poly" | "fp_curve" | "pad")
+            Some(
+                "fp_line"
+                    | "fp_arc"
+                    | "fp_circle"
+                    | "fp_rect"
+                    | "fp_poly"
+                    | "fp_curve"
+                    | "fp_ellipse"
+                    | "fp_ellipse_arc"
+                    | "pad"
+            )
         ) {
             metadata_forms = metadata_forms.saturating_add(1);
             if metadata_forms > limits.max_metadata_forms {
@@ -205,10 +219,14 @@ fn footprint_plot_document_internal(
             Some("fp_rect") => geometry.rects.push(span),
             Some("fp_poly") => geometry.polys.push(span),
             Some("fp_curve") => geometry.curves.push(span),
+            Some("fp_ellipse") => geometry.ellipses.push(span),
+            Some("fp_ellipse_arc") => geometry.ellipse_arcs.push(span),
             Some("pad") => geometry.pads.push(span),
             _ => {}
         }
     }
+    let _file_version_guard =
+        crate::ellipse_math::scoped_file_version(version.and_then(|v| u32::try_from(v).ok()));
     let text_operations = footprint_text_operations(&view, limits, primary_errors)?;
     let operations = build_geometry_operations(
         source,
@@ -288,6 +306,22 @@ fn build_geometry_operations(
             &mut point_count,
         )?;
     }
+    for span in geometry.ellipses {
+        append_bounded_operations(
+            &mut operations,
+            parse_ellipse(source, &span, false, [1.0, 1.0])?,
+            limits,
+            &mut point_count,
+        )?;
+    }
+    for span in geometry.ellipse_arcs {
+        append_bounded_operations(
+            &mut operations,
+            parse_ellipse(source, &span, true, [1.0, 1.0])?,
+            limits,
+            &mut point_count,
+        )?;
+    }
     for span in geometry.pads {
         let remaining = limits.max_operations.saturating_sub(operations.len());
         let remaining_points = limits.max_points.saturating_sub(point_count);
@@ -331,6 +365,8 @@ pub(crate) fn footprint_graphic_operations_from_range(
         "fp_rect" => Ok(vec![parse_rect(source, &span)?]),
         "fp_poly" => parse_poly(source, &span, max_points),
         "fp_curve" => parse_curve(source, &span, scale),
+        "fp_ellipse" => parse_ellipse(source, &span, false, scale),
+        "fp_ellipse_arc" => parse_ellipse(source, &span, true, scale),
         _ => Err(model_error(
             "Unsupported footprint graphic",
             Position::START,
@@ -962,6 +998,83 @@ fn parse_curve(
             line_style: None,
         },
     )])
+}
+
+fn parse_ellipse(
+    source: &str,
+    span: &FormSpan,
+    is_arc: bool,
+    scale: [f64; 2],
+) -> Result<Vec<PlotterOperation>, Error> {
+    let form = parse_span(source, span)?;
+    let center_form = child(&form, "center")
+        .ok_or_else(|| model_error("fp_ellipse requires center", span.start))?;
+    let cx = numeric_at(center_form, 1, span.start)?;
+    let cy = numeric_at(center_form, 2, span.start)?;
+    let major_r = child(&form, "major_radius")
+        .map(|f| numeric_at(f, 1, span.start))
+        .transpose()?
+        .unwrap_or(0.0);
+    let minor_r = child(&form, "minor_radius")
+        .map(|f| numeric_at(f, 1, span.start))
+        .transpose()?
+        .unwrap_or(0.0);
+    let rot_deg = child(&form, "rotation_angle")
+        .map(|f| numeric_at(f, 1, span.start))
+        .transpose()?
+        .unwrap_or(0.0);
+    let (start_deg, end_deg) = if is_arc {
+        (
+            Some(
+                child(&form, "start_angle")
+                    .map(|f| numeric_at(f, 1, span.start))
+                    .transpose()?
+                    .unwrap_or(0.0),
+            ),
+            Some(
+                child(&form, "end_angle")
+                    .map(|f| numeric_at(f, 1, span.start))
+                    .transpose()?
+                    .unwrap_or(90.0),
+            ),
+        )
+    } else {
+        (None, None)
+    };
+    let mut stroke = parse_stroke(&form, span.start)?;
+    let layer = graphic_layer(&form);
+    let lin = 0.5 * (scale[0].abs() + scale[1].abs());
+    stroke.width_nm = ((stroke.width_nm as f64) * lin).round().max(0.0) as i64;
+    let raw_pts = crate::ellipse_math::sample_ellipse_points_mm(
+        cx, cy, major_r, minor_r, rot_deg, start_deg, end_deg, 0.01, 48,
+    );
+    if raw_pts.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let scaled_pts: Vec<[f64; 2]> = raw_pts
+        .into_iter()
+        .map(|p| [p[0] * scale[0], p[1] * scale[1]])
+        .collect();
+    let fill = if is_arc {
+        PlotterFill::NoFill
+    } else {
+        graphic_fill(&form)
+    };
+    let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(&form);
+    crate::ellipse_math::ellipse_points_to_plotter_ops(
+        &scaled_pts,
+        is_arc,
+        start_shape.as_ref(),
+        end_shape.as_ref(),
+        &crate::ellipse_math::EllipsePolyStyle {
+            fill,
+            width_nm: stroke.width_nm,
+            layer: Some(layer),
+            stroke_color: None,
+            fill_color: None,
+            line_style: None,
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default)]

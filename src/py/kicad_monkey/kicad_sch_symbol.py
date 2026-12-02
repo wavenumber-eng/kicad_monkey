@@ -85,10 +85,14 @@ class SchSymbolInstanceVariant:
     in_pos_files: Optional[bool] = None
     # Ordered list of (field-name, field-value) overrides.
     fields: List[tuple] = field(default_factory=list)
+    symbol_override: Optional[str] = field(default=None, kw_only=True)
+    pin_map_override: Any = field(default=None, kw_only=True)
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchSymbolInstanceVariant':
+        from .kicad_pin_maps import PinMapOverride
+
         reader = SexpReader(sexp, start_index=1)
         name_elem = reader.take_last('name')
         name = unquote_string(name_elem[1]) if name_elem and len(name_elem) > 1 else ""
@@ -108,6 +112,13 @@ class SchSymbolInstanceVariant:
             fvalue = unquote_string(fvalue_elem[1]) if fvalue_elem and len(fvalue_elem) > 1 else ""
             fields.append((fname, fvalue))
 
+        sym_ovr_elem = reader.take_last('symbol_override')
+        symbol_override = (
+            unquote_string(sym_ovr_elem[1]) if sym_ovr_elem and len(sym_ovr_elem) > 1 else None
+        )
+        pmo_elem = reader.take_last('pin_map_override')
+        pin_map_override = PinMapOverride.from_sexp(pmo_elem) if pmo_elem is not None else None
+
         return cls(
             name=name,
             dnp=_opt_bool('dnp'),
@@ -116,6 +127,8 @@ class SchSymbolInstanceVariant:
             on_board=_opt_bool('on_board'),
             in_pos_files=_opt_bool('in_pos_files'),
             fields=fields,
+            symbol_override=symbol_override,
+            pin_map_override=pin_map_override,
             _unknown_sexp=reader.remaining(),
         )
 
@@ -134,6 +147,10 @@ class SchSymbolInstanceVariant:
             result.append(['field',
                            ['name', QuotedString(fname)],
                            ['value', QuotedString(fvalue)]])
+        if self.pin_map_override is not None:
+            result.append(self.pin_map_override.to_sexp())
+        if self.symbol_override is not None:
+            result.append(['symbol_override', QuotedString(self.symbol_override)])
         append_unclaimed(result, self._unknown_sexp)
         return result
 
@@ -201,6 +218,7 @@ class SchSymbol:
 
     # Instance data (populated from instances section)
     instances: List[SchSymbolInstance] = field(default_factory=list)
+    pin_map_override: Any = field(default=None, kw_only=True)
 
     uuid: str = ""
 
@@ -261,6 +279,12 @@ class SchSymbol:
         # Pins
         pins = [SchSymbolPin.from_sexp(pin_elem) for pin_elem in reader.take_all('pin')]
 
+        # KiCad v11 (20260629) pin_map_override
+        from .kicad_pin_maps import PinMapOverride
+
+        pmo_elem = reader.take_last('pin_map_override')
+        pin_map_override = PinMapOverride.from_sexp(pmo_elem) if pmo_elem is not None else None
+
         # Instances
         instances = []
         instances_elem = reader.take_last('instances')
@@ -282,6 +306,7 @@ class SchSymbol:
             in_bom=in_bom, on_board=on_board, in_pos_files=in_pos_files, dnp=dnp,
             fields_autoplaced=fields_autoplaced,
             properties=properties, pins=pins, instances=instances,
+            pin_map_override=pin_map_override,
             uuid=uuid,
             _has_empty_uuid=has_empty_uuid,
             _has_instances=has_instances,
@@ -328,6 +353,9 @@ class SchSymbol:
 
         for pin in self.pins:
             result.append(pin.to_sexp())
+
+        if self.pin_map_override is not None:
+            result.append(self.pin_map_override.to_sexp())
 
         # Instances
         if self.instances or self._has_instances or self._instances_unknown:

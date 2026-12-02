@@ -1,0 +1,53 @@
+{
+  "schema": "kicad_monkey.synthetic_case.a0",
+  "topic": "pcb_fab",
+  "case": "v11_sch_ellipses_pin_maps_and_variants",
+  "origin": "authored_synthetic_project",
+  "root_project": "v11_sch_ellipses_pin_maps_and_variants.kicad_pro",
+  "purpose": "KiCad v11 schematic features: sheet/symbol ellipse and ellipse_arc with line endings, v11 bold 1.6x stroke text, rotated/translucent image, escaped stacked pins, and associated_footprints + pin_maps netlist mapping.",
+  "min_kicad_version": "kicad11",
+  "feature_tags": [
+    "v11_sch_ellipses",
+    "v11_line_endings",
+    "v11_bold_stroke_1_6x",
+    "v11_image_rotate_opacity",
+    "v11_escaped_stacked_pins",
+    "v11_pin_maps"
+  ],
+  "data_models_expect": {
+    "imports": true
+  },
+  "files": [
+    {
+      "path": "input/v11_sch_ellipses_pin_maps_and_variants.kicad_pcb",
+      "sha256": "f0eecefd7845cf9b597524be7dc0b5c0a1551ea18bd78f77a236ff83756ca5a2"
+    },
+    {
+      "path": "input/v11_sch_ellipses_pin_maps_and_variants.kicad_pro",
+      "sha256": "4bbbed11444ac207f68dddfa13f6ef72d4d3c2ec9e925da197568f8b7768fabd"
+    },
+    {
+      "path": "input/v11_sch_ellipses_pin_maps_and_variants.kicad_sch",
+      "sha256": "721d837c493ffc7f9d5b54ba9de9408de2e44309ffc694e18fe900812d95fc09"
+    }
+  ],
+  "references": {
+    "files": [
+      {
+        "path": "reference_output/svg_bare/v11_sch_ellipses_pin_maps_and_variants.svg",
+        "kind": "sch_svg_bare",
+        "command": "kicad-cli sch export svg --default-font KiCad Font --exclude-drawing-sheet --output svg_bare v11_sch_ellipses_pin_maps_and_variants.kicad_sch",
+        "sha256": "205f7cf79e56c90dc92be1e76642780feaea41a113daaaac636cda8c92268ab3"
+      },
+      {
+        "path": "reference_output/v11_sch_ellipses_pin_maps_and_variants.net",
+        "kind": "sch_netlist",
+        "command": "kicad-cli sch export netlist --format kicadsexpr --output v11_sch_ellipses_pin_maps_and_variants.net v11_sch_ellipses_pin_maps_and_variants.kicad_sch",
+        "sha256": "39088a34d0f86fd1b2eef242173e0910e91c08651e413d0d1256a134c118751e"
+      }
+    ],
+    "kicad_cli_version": "10.99.0",
+    "kicad_cli_about_version": "10.99.0-7077-g1501ef4a4b, release build",
+    "captured": "2026-12-02"
+  }
+}

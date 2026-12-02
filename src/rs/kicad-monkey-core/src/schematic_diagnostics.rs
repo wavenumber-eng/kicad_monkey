@@ -389,7 +389,7 @@ impl UuidScanner {
             && grandparent == "symbol"
             && depth == 4
             && self.version.unwrap_or(0) < PIN_UUID_MIN_VERSION;
-        if old_pin || parent == "ellipse" {
+        if old_pin || matches!(parent, "ellipse" | "ellipse_arc") {
             String::new()
         } else {
             parent.to_owned()

@@ -361,11 +361,13 @@ fn append_pin_number(
             PlotterTextVAlign::Top,
         )
     };
-    budget.retain_bytes(number)?;
+    let display_number =
+        crate::schematic_connectivity::stacked_pins::format_stacked_pin_display(number);
+    budget.retain_bytes(&display_number)?;
     operations.push(PlotterOperation::Text(PlotterText {
         x,
         y,
-        text: number.to_owned(),
+        text: display_number,
         color: style.color,
         orient_deg: geometry.orient_deg,
         size_x_nm: style.size_x_nm,
@@ -537,7 +539,17 @@ fn resolved_style(
         .font
         .thickness
         .map(|value| mm_to_nm(value, position))
-        .transpose()?;
+        .transpose()?
+        .map(|width| {
+            crate::ellipse_math::apply_v11_bold_stroke_multiplier_nm(
+                width,
+                size_x_nm,
+                size_y_nm,
+                effects.font.bold,
+                effects.font.face.as_deref(),
+                crate::ellipse_math::active_file_version(),
+            )
+        });
     let mut pen_width_nm = explicit.filter(|width| *width > 0).unwrap_or_else(|| {
         if pin_number_width {
             if text_size > 0 {

@@ -71,6 +71,8 @@ class SymPin:
     number_effects: Optional[Effects] = None
 
     hide: bool = False
+    number_display: Optional[str] = None
+    stack_icon_on_name: Optional[bool] = None
     alternates: List[PinAlternate] = field(default_factory=list)
 
     uuid: Optional[str] = None
@@ -99,6 +101,10 @@ class SymPin:
         hide_present, hide_val, _ = reader.take_flag('hide')
         hide = bool(hide_val) if hide_present else False
         hide_explicit_no = bool(hide_present and hide_val is False)
+        nd_val = reader.take_value('number_display', None)
+        number_display = unquote_string(nd_val) if nd_val is not None else None
+        sion_present, sion_val, _ = reader.take_flag('stack_icon_on_name')
+        stack_icon_on_name = bool(sion_val) if sion_present else None
         uuid, has_empty_uuid = parse_uuid_field(reader.take_value('uuid'))
 
         # Pin name
@@ -138,6 +144,8 @@ class SymPin:
             number=number,
             number_effects=number_effects,
             hide=hide,
+            number_display=number_display,
+            stack_icon_on_name=stack_icon_on_name,
             alternates=alternates,
             uuid=uuid or None,
             _hide_explicit_no=hide_explicit_no,
@@ -159,6 +167,10 @@ class SymPin:
             result.append(['hide', 'yes'])
         elif self._hide_explicit_no:
             result.append(['hide', 'no'])
+        if self.number_display is not None:
+            result.append(['number_display', self.number_display])
+        if self.stack_icon_on_name is not None:
+            result.append(['stack_icon_on_name', 'yes' if self.stack_icon_on_name else 'no'])
 
         # Name with effects
         name_elem = ['name', QuotedString(self.name)]

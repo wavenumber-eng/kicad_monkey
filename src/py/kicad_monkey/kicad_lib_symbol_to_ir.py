@@ -334,6 +334,108 @@ def polyline_to_ops(
     return ops
 
 
+def ellipse_to_ops(
+    ellipse: Any,
+    *,
+    default_stroke_width_nm: int = DEFAULT_SYMBOL_BODY_STROKE_WIDTH_NM,
+) -> list[KiCadPlotterOp]:
+    """Convert a :class:`SymEllipse` into a ``PlotPoly`` op (Y-up symbol center negated to Y-down IR)."""
+    from .kicad_ellipse_math import sample_ellipse_points_mm
+
+    pts = sample_ellipse_points_mm(
+        float(ellipse.center_x),
+        -float(ellipse.center_y),
+        float(ellipse.major_radius),
+        float(ellipse.minor_radius),
+        float(ellipse.rotation_angle),
+        close=True,
+    )
+    if len(pts) < 3:
+        return []
+    width_nm = stroke_width_nm(ellipse.stroke, default_width_nm=default_stroke_width_nm)
+    return [
+        styled_plotter_op(
+            KiCadPlotterOp.plot_poly(
+                points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in pts],
+                fill=sym_fill_to_kicad_fill(ellipse.fill.type),
+                width_nm=width_nm,
+            ),
+            stroke_color=_stroke_color(ellipse.stroke),
+            fill_color=_fill_color(ellipse.fill, ellipse.stroke),
+            line_style=_stroke_line_style(ellipse.stroke),
+        )
+    ]
+
+
+def ellipse_arc_to_ops(
+    earc: Any,
+    *,
+    default_stroke_width_nm: int = DEFAULT_SYMBOL_BODY_STROKE_WIDTH_NM,
+) -> list[KiCadPlotterOp]:
+    """Convert a :class:`SymEllipseArc` into body + v11 line-ending IR ops."""
+    from .kicad_ellipse_math import sample_ellipse_points_mm
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        polyline_tangents,
+        shorten_polyline_mm,
+    )
+
+    pts = sample_ellipse_points_mm(
+        float(earc.center_x),
+        -float(earc.center_y),
+        float(earc.major_radius),
+        float(earc.minor_radius),
+        float(earc.rotation_angle),
+        float(earc.start_angle),
+        float(earc.end_angle),
+        close=False,
+    )
+    if len(pts) < 2:
+        return []
+    width_nm = stroke_width_nm(earc.stroke, default_width_nm=default_stroke_width_nm)
+    stroke_color = _stroke_color(earc.stroke)
+    fill_color = _fill_color(earc.fill, earc.stroke)
+    line_style = _stroke_line_style(earc.stroke)
+    s_sh = getattr(earc, "start_shape", None)
+    e_sh = getattr(earc, "end_shape", None)
+    if has_active_endings(s_sh, e_sh):
+        tangents = polyline_tangents(pts)
+        if tangents is not None:
+            lw_mm = width_nm / 1_000_000.0
+            short = shorten_polyline_mm(pts, s_sh, e_sh, lw_mm)
+            ops: list[KiCadPlotterOp] = []
+            if short is not None and len(short) >= 2:
+                ops.append(
+                    styled_plotter_op(
+                        KiCadPlotterOp.plot_poly(
+                            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
+                            fill=sym_fill_to_kicad_fill(earc.fill.type),
+                            width_nm=width_nm,
+                        ),
+                        stroke_color=stroke_color,
+                        fill_color=fill_color,
+                        line_style=line_style,
+                    )
+                )
+            st, et = tangents
+            ops.extend(line_ending_plot_poly_ops(pts[0], st, s_sh, lw_mm, stroke_color=stroke_color))
+            ops.extend(line_ending_plot_poly_ops(pts[-1], et, e_sh, lw_mm, stroke_color=stroke_color))
+            return ops
+    return [
+        styled_plotter_op(
+            KiCadPlotterOp.plot_poly(
+                points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in pts],
+                fill=sym_fill_to_kicad_fill(earc.fill.type),
+                width_nm=width_nm,
+            ),
+            stroke_color=stroke_color,
+            fill_color=fill_color,
+            line_style=line_style,
+        )
+    ]
+
+
 def bezier_to_ops(
     bez: "SymBezier",
     *,
@@ -413,11 +515,17 @@ def polyline_to_op(
     default_stroke_width_nm: int = DEFAULT_SYMBOL_BODY_STROKE_WIDTH_NM,
 ) -> KiCadPlotterOp:
     """Convert a :class:`SymPolyline` into a ``PlotPoly`` op."""
-    points = [(mm_to_nm(x), y_to_ir(y)) for x, y in poly.points]
+    from .kicad_ellipse_math import normalize_filled_polyline_points
+
+    fill_mode = sym_fill_to_kicad_fill(poly.fill.type)
+    pts = normalize_filled_polyline_points(
+        poly.points, is_filled=fill_mode != KiCadFillType.NO_FILL
+    )
+    points = [(mm_to_nm(x), y_to_ir(y)) for x, y in pts]
     return styled_plotter_op(
         KiCadPlotterOp.plot_poly(
             points=points,
-            fill=sym_fill_to_kicad_fill(poly.fill.type),
+            fill=fill_mode,
             width_nm=stroke_width_nm(
                 poly.stroke,
                 default_width_nm=default_stroke_width_nm,
@@ -539,7 +647,11 @@ def _split_filled_outline_op(
     )
 
 
-def _effects_to_text_kwargs(effects: Any | None) -> dict:
+def _effects_to_text_kwargs(
+    effects: Any | None,
+    *,
+    file_version: int | None = None,
+) -> dict:
     """Pull font + alignment kwargs out of a parsed ``Effects`` block."""
     if effects is None:
         return {
@@ -555,7 +667,20 @@ def _effects_to_text_kwargs(effects: Any | None) -> dict:
         "font_face": font.face or "",
     }
     if font.thickness is not None:
-        out["pen_width_nm"] = mm_to_nm(font.thickness)
+        from .kicad_ellipse_math import current_file_version, effective_stroke_thickness_mm
+
+        eff_version = current_file_version(file_version)
+        thickness_mm = float(font.thickness)
+        if eff_version is not None and thickness_mm > 0.0 and font.bold:
+            thickness_mm = effective_stroke_thickness_mm(
+                thickness_mm,
+                float(font.size_x),
+                float(font.size_y),
+                bold=True,
+                face=font.face,
+                file_version=eff_version,
+            )
+        out["pen_width_nm"] = mm_to_nm(thickness_mm)
     font_color = getattr(font, "color", None)
     if font_color is not None:
         explicit_color = rgba_to_hex(font_color)
@@ -933,11 +1058,13 @@ def _pin_to_ops_kicad_plot(
             num_y = midpoint_y
             kwargs["v_align"] = KiCadVertAlign.TOP
 
+        from .kicad_pin_maps import format_stacked_pin_display
+
         ops.append(
             KiCadPlotterOp.text(
                 x=num_x,
                 y=num_y,
-                text=pin.number,
+                text=format_stacked_pin_display(pin.number),
                 orient_deg=text_orient,
                 **kwargs,
             )
@@ -1072,11 +1199,13 @@ def pin_to_ops(
         )
         kwargs.setdefault("h_align", KiCadHorizAlign.CENTER)
         kwargs.setdefault("v_align", KiCadVertAlign.BOTTOM)
+        from .kicad_pin_maps import format_stacked_pin_display
+
         ops.append(
             KiCadPlotterOp.text(
                 x=mm_to_nm(num_x_mm),
                 y=y_to_ir(num_y_mm),
-                text=pin.number,
+                text=format_stacked_pin_display(pin.number),
                 orient_deg=text_orient,
                 **kwargs,
             )
@@ -1186,6 +1315,12 @@ def subsymbol_to_record(
     for b in subsym.beziers:
         for op in bezier_to_ops(b, default_stroke_width_nm=default_stroke_width_nm):
             append_body_op(op)
+    for el in getattr(subsym, "ellipses", ()) or ():
+        for op in ellipse_to_ops(el, default_stroke_width_nm=default_stroke_width_nm):
+            append_body_op(op)
+    for ea in getattr(subsym, "ellipse_arcs", ()) or ():
+        for op in ellipse_arc_to_ops(ea, default_stroke_width_nm=default_stroke_width_nm):
+            append_body_op(op)
     for t in subsym.texts:
         op = text_to_op(t, project_vars=project_vars)
         if op is not None:
@@ -1234,6 +1369,7 @@ def lib_symbol_to_ir(
     default_polyline_stroke_width_nm: int = DEFAULT_SYMBOL_POLYLINE_STROKE_WIDTH_NM,
     pin_block_factory: Callable[["SymPin"], dict[str, Any] | None] | None = None,
     project_vars: dict | None = None,
+    file_version: int | None = None,
 ) -> KiCadPlotterDocument:
     """
     Render a :class:`LibSymbol` to a :class:`KiCadPlotterDocument`.
@@ -1249,23 +1385,30 @@ def lib_symbol_to_ir(
     ``kind="lib_symbol"`` carries top-level metadata so consumers can
     identify the source symbol without re-walking.
     """
-    selected = _select_subsymbols(symbol.subsymbols, unit=unit, style=style)
-    records: list[KiCadPlotterRecord] = [
-        _symbol_header_record(symbol, unit=unit, style=style)
-    ]
-    for sub in selected:
-        records.append(
-            subsymbol_to_record(
-                sub,
-                default_stroke_width_nm=default_stroke_width_nm,
-                default_polyline_stroke_width_nm=default_polyline_stroke_width_nm,
-                pin_names_offset=symbol.pin_names_offset,
-                pin_names_hide=symbol.pin_names_hide,
-                pin_numbers_hide=symbol.pin_numbers_hide,
-                pin_block_factory=pin_block_factory,
-                project_vars=project_vars,
+    from .kicad_ellipse_math import reset_active_file_version, set_active_file_version
+
+    token = set_active_file_version(file_version) if file_version is not None else None
+    try:
+        selected = _select_subsymbols(symbol.subsymbols, unit=unit, style=style)
+        records: list[KiCadPlotterRecord] = [
+            _symbol_header_record(symbol, unit=unit, style=style)
+        ]
+        for sub in selected:
+            records.append(
+                subsymbol_to_record(
+                    sub,
+                    default_stroke_width_nm=default_stroke_width_nm,
+                    default_polyline_stroke_width_nm=default_polyline_stroke_width_nm,
+                    pin_names_offset=symbol.pin_names_offset,
+                    pin_names_hide=symbol.pin_names_hide,
+                    pin_numbers_hide=symbol.pin_numbers_hide,
+                    pin_block_factory=pin_block_factory,
+                    project_vars=project_vars,
+                )
             )
-        )
+    finally:
+        if token is not None:
+            reset_active_file_version(token)
 
     return KiCadPlotterDocument(
         records=records,

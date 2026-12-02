@@ -139,10 +139,29 @@ fn build_assembly_outlines(view: &FabViewData, side: LayerSide) -> FabLayerItems
     } else {
         "MECHANICAL1"
     };
+    let extruded_by_comp = component_extruded_rings(view, side);
     if let Some(items) = view.layers_items.get(fab_mech)
         && !items.is_empty()
     {
-        return items.clone();
+        let mut out = items.clone();
+        if !extruded_by_comp.is_empty() {
+            let covered: std::collections::HashSet<&str> = items
+                .strokes
+                .iter()
+                .filter_map(|s| s.component.as_deref())
+                .collect();
+            for comp in &view.components {
+                if comp.side != side || comp.board_only || covered.contains(comp.id.as_str()) {
+                    continue;
+                }
+                if let Some(rings) = extruded_by_comp.get(comp.id.as_str()) {
+                    for ring in rings {
+                        push_ring_outline(&mut out, ring, 100_000, Some(&comp.id));
+                    }
+                }
+            }
+        }
+        return out;
     }
     let mut out = FabLayerItems::default();
     let pads_by_comp = component_pad_bounds(view, side);
@@ -150,11 +169,56 @@ fn build_assembly_outlines(view: &FabViewData, side: LayerSide) -> FabLayerItems
         if comp.side != side || comp.board_only {
             continue;
         }
-        if let Some(bbox) = pads_by_comp.get(comp.id.as_str()).copied() {
+        if let Some(rings) = extruded_by_comp.get(comp.id.as_str()) {
+            for ring in rings {
+                push_ring_outline(&mut out, ring, 100_000, Some(&comp.id));
+            }
+        } else if let Some(bbox) = pads_by_comp.get(comp.id.as_str()).copied() {
             push_rect_outline(&mut out, bbox, 100_000, Some(&comp.id));
         }
     }
     out
+}
+
+fn component_extruded_rings(
+    view: &FabViewData,
+    side: LayerSide,
+) -> HashMap<&str, Vec<&crate::geom::Ring2D>> {
+    let mut map: HashMap<&str, Vec<&crate::geom::Ring2D>> = HashMap::new();
+    for body in &view.extruded_bodies {
+        if body.hidden || body.side != side {
+            continue;
+        }
+        map.entry(body.component_id.as_str())
+            .or_default()
+            .push(&body.outer);
+    }
+    map
+}
+
+fn push_ring_outline(
+    out: &mut FabLayerItems,
+    ring: &crate::geom::Ring2D,
+    width: i64,
+    comp_id: Option<&str>,
+) {
+    let n = ring.points.len();
+    if n < 2 {
+        return;
+    }
+    for i in 0..n {
+        out.strokes.push(FabStroke {
+            kind: StrokeKind::Virtual,
+            path: StrokePath::Line {
+                start: ring.points[i],
+                end: ring.points[(i + 1) % n],
+            },
+            width,
+            net: None,
+            component: comp_id.map(str::to_owned),
+            source: None,
+        });
+    }
 }
 
 fn build_assembly_designators(view: &FabViewData, side: LayerSide) -> FabLayerItems {
@@ -347,14 +411,34 @@ fn component_outline_regions_mm(
             }
         }
     }
-    pts_by_comp
+    let mut regions: HashMap<&str, MultiPolygon<f64>> = pts_by_comp
         .into_iter()
         .filter_map(|(cid, pts)| {
             let mp = geo::MultiPoint::from(pts);
             let hull = mp.convex_hull();
             (hull.exterior().0.len() >= 4).then_some((cid, MultiPolygon::new(vec![hull])))
         })
-        .collect()
+        .collect();
+    for (cid, rings) in component_extruded_rings(view, side) {
+        if regions.contains_key(cid) {
+            continue;
+        }
+        let polys: Vec<Polygon<f64>> = rings
+            .into_iter()
+            .filter_map(|ring| {
+                let pts: Vec<[f64; 2]> = ring
+                    .flatten_polygon(16)
+                    .into_iter()
+                    .map(|p| [p.x as f64 / 1e6, p.y as f64 / 1e6])
+                    .collect();
+                ring_polygon(&pts)
+            })
+            .collect();
+        if !polys.is_empty() {
+            regions.insert(cid, MultiPolygon::new(polys));
+        }
+    }
+    regions
 }
 
 fn component_pad_polygons_mm(

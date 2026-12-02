@@ -1,0 +1,23 @@
+%TF.GenerationSoftware,KiCad,Pcbnew,10.99.0-7077-g1501ef4a4b*%
+%TF.CreationDate,2026-12-02T10:04:12-05:00*%
+%TF.ProjectId,v11_ellipses_extruded_and_pcb_features,7631315f-656c-46c6-9970-7365735f6578,rev?*%
+%TF.SameCoordinates,Original*%
+%TF.FileFunction,Copper,L2,Bot*%
+%TF.FilePolarity,Positive*%
+%FSLAX46Y46*%
+G04 Gerber Fmt 4.6, Leading zero omitted, Abs format (unit mm)*
+G04 Created by KiCad (PCBNEW 10.99.0-7077-g1501ef4a4b) date 2026-12-02 10:04:12*
+%MOMM*%
+%LPD*%
+G01*
+G04 APERTURE LIST*
+%TA.AperFunction,Conductor*%
+%ADD10C,1.000000*%
+%TD*%
+G04 APERTURE END LIST*
+D10*
+%TO.P,U1,*%
+%TO.N,*%
+X134000000Y-115000000D03*
+%TD*%
+M02*

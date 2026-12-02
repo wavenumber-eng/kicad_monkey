@@ -4,9 +4,10 @@
 use crate::embedded_resource::decoded_data;
 use crate::embedded_resource::{EmbeddedFile, EmbeddedFileOwner, encoded_data, metadata_from_span};
 use crate::pcb::{
-    PcbFootprint, PcbGraphic, PcbLimits, PcbModelReference, PcbPad, PcbZone,
-    StandaloneFootprintCounts, standalone_footprint_from_span, standalone_graphic_from_span,
-    standalone_model_from_span, standalone_pad_from_span, standalone_zone_from_span,
+    PcbExtrudedModel, PcbFootprint, PcbGraphic, PcbLimits, PcbModelReference, PcbPad, PcbZone,
+    StandaloneFootprintCounts, standalone_extruded_model_from_span, standalone_footprint_from_span,
+    standalone_graphic_from_span, standalone_is_extruded_model_span, standalone_model_from_span,
+    standalone_pad_from_span, standalone_zone_from_span,
 };
 use crate::sexpr::{
     Error, ErrorKind, ErrorPhase, Lexer, Patch, Position, Sexp, Token, TokenKind,
@@ -118,12 +119,34 @@ fn source_footprint_header(source: &str) -> Result<(FormSpan, Token<'_>), Error>
             ..Selector::default()
         },
     )?;
-    let [root]: [FormSpan; 1] = roots.try_into().map_err(|_| {
+    let [outer]: [FormSpan; 1] = roots.try_into().map_err(|_| {
         source_error(
             "Expected exactly one top-level footprint or module form",
             Position::START,
         )
     })?;
+    let root = if outer.head.as_deref() == Some("kicad_footprint_lib") {
+        let fps = scan_form_spans(
+            source,
+            &Selector {
+                paths: Some(BTreeSet::from([
+                    vec!["kicad_footprint_lib".to_owned(), "footprint".to_owned()],
+                    vec!["kicad_footprint_lib".to_owned(), "module".to_owned()],
+                ])),
+                min_depth: Some(1),
+                max_depth: Some(1),
+                ..Selector::default()
+            },
+        )?;
+        fps.into_iter().next().ok_or_else(|| {
+            source_error(
+                "Expected at least one footprint inside kicad_footprint_lib",
+                outer.start,
+            )
+        })?
+    } else {
+        outer
+    };
     let text = root.text(source)?;
     let token = (|| {
         let mut lexer = Lexer::new(text);
@@ -163,6 +186,7 @@ pub struct FootprintView<'a> {
     pub(crate) text_boxes: Vec<FormSpan>,
     pads: Vec<FormSpan>,
     models: Vec<FormSpan>,
+    extruded_models: Vec<FormSpan>,
     graphics: Vec<FormSpan>,
     zones: Vec<FormSpan>,
     embedded_files: Vec<FormSpan>,
@@ -237,6 +261,7 @@ struct FootprintChildren {
     text_boxes: Vec<FormSpan>,
     pads: Vec<FormSpan>,
     models: Vec<FormSpan>,
+    extruded_models: Vec<FormSpan>,
     graphics: Vec<FormSpan>,
     zones: Vec<FormSpan>,
     embedded_files: Vec<FormSpan>,
@@ -244,64 +269,92 @@ struct FootprintChildren {
 }
 
 impl<'a> FootprintView<'a> {
-    /// Validate and index the top-level footprint, properties, and pads.
+    /// Validate and index one standalone footprint (either bare `(footprint ...)` or
+    /// the first footprint inside a KiCad v11 `(kicad_footprint_lib ...)` wrapper).
     pub fn parse(source: &'a str, limits: FootprintLimits) -> Result<Self, Error> {
+        let mut views = Self::parse_library(source, limits)?;
+        views
+            .drain(..1)
+            .next()
+            .ok_or_else(|| source_error("Expected at least one footprint form", Position::START))
+    }
+
+    /// Validate and index all footprints in a bare `(footprint ...)` file or a
+    /// KiCad v11 (20261031) `(kicad_footprint_lib ...)` library file.
+    pub fn parse_library(source: &'a str, limits: FootprintLimits) -> Result<Vec<Self>, Error> {
         let root_selector = Selector {
             min_depth: Some(0),
             max_depth: Some(0),
             ..Selector::default()
         };
         let roots = scan_form_spans(source, &root_selector)?;
-        let [root] = roots.try_into().map_err(|_| {
+        let [outer] = roots.try_into().map_err(|_| {
             source_error(
                 "Expected exactly one top-level footprint form",
                 Position::START,
             )
         })?;
-        if root.head.as_deref() != Some("footprint") {
-            return Err(source_error("Expected a footprint root", root.start));
-        }
-
-        let child_selector = Selector {
-            paths: Some(BTreeSet::from([
-                vec!["footprint".to_owned(), "property".to_owned()],
-                vec!["footprint".to_owned(), "pad".to_owned()],
-                vec!["footprint".to_owned(), "fp_text".to_owned()],
-                vec!["footprint".to_owned(), "fp_text_box".to_owned()],
-                vec!["footprint".to_owned(), "model".to_owned()],
-                vec!["footprint".to_owned(), "fp_line".to_owned()],
-                vec!["footprint".to_owned(), "fp_rect".to_owned()],
-                vec!["footprint".to_owned(), "fp_arc".to_owned()],
-                vec!["footprint".to_owned(), "fp_circle".to_owned()],
-                vec!["footprint".to_owned(), "fp_poly".to_owned()],
-                vec!["footprint".to_owned(), "fp_curve".to_owned()],
-                vec!["footprint".to_owned(), "zone".to_owned()],
-                vec![
-                    "footprint".to_owned(),
-                    "embedded_files".to_owned(),
-                    "file".to_owned(),
-                ],
-            ])),
-            min_depth: Some(1),
-            max_depth: Some(2),
-            ..Selector::default()
+        let wrapped = match outer.head.as_deref() {
+            Some("footprint") => false,
+            Some("kicad_footprint_lib") => true,
+            _ => return Err(source_error("Expected a footprint root", outer.start)),
         };
-        let spans = scan_form_spans(source, &child_selector)?;
-        let children = partition_children(spans, limits)?;
-        Ok(Self {
-            source,
-            root,
-            properties: children.properties,
-            texts: children.texts,
-            text_boxes: children.text_boxes,
-            pads: children.pads,
-            models: children.models,
-            graphics: children.graphics,
-            zones: children.zones,
-            embedded_files: children.embedded_files,
-            pad_count: children.pad_count,
-            limits,
-        })
+
+        let fp_roots = if wrapped {
+            let fp_spans = scan_form_spans(
+                source,
+                &Selector {
+                    paths: Some(BTreeSet::from([vec![
+                        "kicad_footprint_lib".to_owned(),
+                        "footprint".to_owned(),
+                    ]])),
+                    min_depth: Some(1),
+                    max_depth: Some(1),
+                    ..Selector::default()
+                },
+            )?;
+            if fp_spans.is_empty() {
+                return Err(source_error(
+                    "Expected at least one footprint inside kicad_footprint_lib",
+                    outer.start,
+                ));
+            }
+            fp_spans
+        } else {
+            vec![outer]
+        };
+
+        let base_depth = if wrapped { 2 } else { 1 };
+        let child_selector = footprint_child_selector(wrapped);
+        let all_spans = scan_form_spans(source, &child_selector)?;
+        let pcb_limits = pcb_limits_for(limits);
+        let mut views = Vec::with_capacity(fp_roots.len());
+        for fp_root in fp_roots {
+            let owned_spans: Vec<FormSpan> = all_spans
+                .iter()
+                .filter(|s| {
+                    s.range.start >= fp_root.range.start && s.range.end <= fp_root.range.end
+                })
+                .cloned()
+                .collect();
+            let children = partition_children(source, owned_spans, base_depth, limits, pcb_limits)?;
+            views.push(Self {
+                source,
+                root: fp_root,
+                properties: children.properties,
+                texts: children.texts,
+                text_boxes: children.text_boxes,
+                pads: children.pads,
+                models: children.models,
+                extruded_models: children.extruded_models,
+                graphics: children.graphics,
+                zones: children.zones,
+                embedded_files: children.embedded_files,
+                pad_count: children.pad_count,
+                limits,
+            });
+        }
+        Ok(views)
     }
 
     /// Decode the footprint name without materializing its child forms.
@@ -359,6 +412,14 @@ impl<'a> FootprintView<'a> {
         self.models
             .iter()
             .map(move |span| standalone_model_from_span(self.source, span, limits))
+    }
+
+    /// Decode standalone KiCad v11 `(model (type extruded) ...)` procedural 3D bodies.
+    pub fn extruded_models(&self) -> impl Iterator<Item = Result<PcbExtrudedModel, Error>> + '_ {
+        let limits = self.pcb_limits();
+        self.extruded_models
+            .iter()
+            .map(move |span| standalone_extruded_model_from_span(self.source, span, limits))
     }
 
     /// Decode non-text footprint graphics in source order.
@@ -544,9 +605,22 @@ impl<'a> FootprintView<'a> {
     }
 }
 
+fn pcb_limits_for(fp_limits: FootprintLimits) -> PcbLimits {
+    let mut limits = PcbLimits::default();
+    limits.max_source_bytes = limits.max_source_bytes.min(fp_limits.max_source_bytes);
+    limits.max_output_bytes = limits.max_output_bytes.min(fp_limits.max_output_bytes);
+    limits.max_depth = limits.max_depth.min(fp_limits.max_depth);
+    limits.max_object_children = limits.max_object_children.min(fp_limits.max_object_nodes);
+    limits.max_model_children = limits.max_model_children.min(fp_limits.max_object_nodes);
+    limits
+}
+
 fn partition_children(
+    source: &str,
     spans: Vec<FormSpan>,
+    base_depth: usize,
     limits: FootprintLimits,
+    pcb_limits: PcbLimits,
 ) -> Result<FootprintChildren, Error> {
     let mut children = FootprintChildren {
         properties: Vec::new(),
@@ -554,13 +628,15 @@ fn partition_children(
         text_boxes: Vec::new(),
         pads: Vec::new(),
         models: Vec::new(),
+        extruded_models: Vec::new(),
         graphics: Vec::new(),
         zones: Vec::new(),
         embedded_files: Vec::new(),
         pad_count: 0,
     };
     for span in spans {
-        match (span.depth, span.head.as_deref()) {
+        let rel_depth = span.depth.saturating_sub(base_depth - 1);
+        match (rel_depth, span.head.as_deref()) {
             (1, Some("property")) => children.properties.push(span),
             (1, Some("pad")) => {
                 children.pad_count = children.pad_count.saturating_add(1);
@@ -568,12 +644,30 @@ fn partition_children(
             }
             (1, Some("fp_text")) => children.texts.push(span),
             (1, Some("fp_text_box")) => children.text_boxes.push(span),
-            (1, Some("model")) => children.models.push(span),
-            (1, Some("fp_line" | "fp_rect" | "fp_arc" | "fp_circle" | "fp_poly" | "fp_curve")) => {
+            (1, Some("model")) => {
+                if standalone_is_extruded_model_span(source, &span, pcb_limits)? {
+                    children.extruded_models.push(span);
+                } else {
+                    children.models.push(span);
+                }
+            }
+            (
+                1,
+                Some(
+                    "fp_line" | "fp_rect" | "fp_arc" | "fp_circle" | "fp_ellipse"
+                    | "fp_ellipse_arc" | "fp_poly" | "fp_curve",
+                ),
+            ) => {
                 children.graphics.push(span);
             }
             (1, Some("zone")) => children.zones.push(span),
-            (2, Some("file")) if span.path == ["footprint", "embedded_files", "file"] => {
+            (2, Some("file"))
+                if span.path.ends_with(&[
+                    "footprint".to_owned(),
+                    "embedded_files".to_owned(),
+                    "file".to_owned(),
+                ]) =>
+            {
                 children.embedded_files.push(span);
             }
             _ => {}
@@ -581,6 +675,43 @@ fn partition_children(
     }
     validate_child_limits(&children, limits)?;
     Ok(children)
+}
+
+fn footprint_child_selector(wrapped: bool) -> Selector {
+    let prefix: Vec<String> = if wrapped {
+        vec!["kicad_footprint_lib".to_owned(), "footprint".to_owned()]
+    } else {
+        vec!["footprint".to_owned()]
+    };
+    let path_with = |tail: &[&str]| -> Vec<String> {
+        let mut p = prefix.clone();
+        p.extend(tail.iter().map(|s| (*s).to_owned()));
+        p
+    };
+    let base_depth = if wrapped { 2 } else { 1 };
+    let child_paths = [
+        &["property"][..],
+        &["pad"],
+        &["fp_text"],
+        &["fp_text_box"],
+        &["model"],
+        &["fp_line"],
+        &["fp_rect"],
+        &["fp_arc"],
+        &["fp_circle"],
+        &["fp_ellipse"],
+        &["fp_ellipse_arc"],
+        &["fp_poly"],
+        &["fp_curve"],
+        &["zone"],
+        &["embedded_files", "file"],
+    ];
+    Selector {
+        paths: Some(child_paths.into_iter().map(path_with).collect()),
+        min_depth: Some(base_depth),
+        max_depth: Some(base_depth + 1),
+        ..Selector::default()
+    }
 }
 
 fn validate_child_limits(

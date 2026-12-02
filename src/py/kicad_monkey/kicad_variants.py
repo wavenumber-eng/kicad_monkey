@@ -52,6 +52,8 @@ class VariantOverride:
     on_board: Optional[bool] = None
     in_pos_files: Optional[bool] = None
     fields: dict = field(default_factory=dict)
+    symbol_override: Optional[str] = None
+    pin_map_override: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +218,8 @@ def _override_from_sch_instance_variant(
         on_board=sv.on_board,
         in_pos_files=sv.in_pos_files,
         fields={fname: fvalue for fname, fvalue in (sv.fields or [])},
+        symbol_override=getattr(sv, "symbol_override", None),
+        pin_map_override=getattr(sv, "pin_map_override", None),
     )
 
 
@@ -278,6 +282,8 @@ class EffectiveSymbolProperties:
     on_board: bool
     in_pos_files: bool
     fields: dict = field(default_factory=dict)
+    symbol_override: Optional[str] = None
+    pin_map_override: Any = None
 
 
 @dataclass(frozen=True)
@@ -461,9 +467,11 @@ def resolve_symbol(
     for fname, fvalue in sv.fields or []:
         merged_fields[fname] = fvalue
 
+    eff_symbol_override = getattr(sv, "symbol_override", None)
+    eff_pin_map_override = getattr(sv, "pin_map_override", None)
     return EffectiveSymbolProperties(
         reference=base.reference,
-        lib_id=base.lib_id,
+        lib_id=eff_symbol_override or base.lib_id,
         value=merged_fields.get("Value", base.value),
         dnp=base.dnp if sv.dnp is None else sv.dnp,
         exclude_from_sim=(
@@ -475,6 +483,8 @@ def resolve_symbol(
             base.in_pos_files if sv.in_pos_files is None else sv.in_pos_files
         ),
         fields=merged_fields,
+        symbol_override=eff_symbol_override,
+        pin_map_override=eff_pin_map_override,
     )
 
 

@@ -1,76 +1,83 @@
 # Known Limitations & KiCad 11 Compatibility
 
-`kicad-monkey` and `kicad-cruncher` are engineered to be honest about format boundaries so you never hit silent corruption in production manufacturing or CI pipelines.
+`kicad-monkey` and `kicad-cruncher` are clear about what they read, write, and skip so your manufacturing packages and build checks do not fail quietly.
 
 ---
 
-## Supported KiCad Versions & Baseline Format Versions
+## Supported KiCad & Format Versions
 
-`kicad-monkey`, `kicad-cruncher`, and the native Rust workspace target **KiCad >= 7** (KiCad 7, 8, 9, and 10, plus KiCad 11 as features freeze). Legacy KiCad 5 and KiCad 6 file formats (such as pre-UUID KiCad 5 pads and legacy `(module ...)` layouts) are intentionally out of scope.
+`kicad-monkey`, `kicad-cruncher`, and the native Rust workspace target **KiCad >= 7** (KiCad 7, 8, 9, and 10, plus KiCad 11 as features freeze). Legacy KiCad 5 and KiCad 6 file formats (such as pre-UUID KiCad 5 pads and legacy `(module ...)` layouts) are not supported.
 
-Calibration and oracle verification target **KiCad 10.0.8** baseline S-expression format versions:
+We check our output against **KiCad 10.0.8** for stable formats and **KiCad 10.99.0** (`kicad-cli`) for KiCad 11 features:
 
-| File Kind | KiCad 10.0.8 Baseline Version | Notes |
-| --- | --- | --- |
-| **`.kicad_pcb` / `.kicad_mod`** | `20260206` | Actively calibrated against `kicad-cli 10.0.8` + `gerbv` across synthetics and real boards up to 12 layers. |
-| **`.kicad_sch`** | `20260306` | Hierarchical schematic compilation, bus/alias expansion, and Plotter IR calibrated against `eeschema` 10.0.8. |
-| **`.kicad_sym`** | `20251024` | Symbol library parsing, inheritance (`extends`), and targeted lossless edits. |
-| **Rust Fresh Typed Authoring** | `20241229` (`KICAD_SOURCE_VERSION_2024_12_29`) | `kicad-monkey-core::pcb_authoring` (`AuthoredPcb` / `AuthoredStandaloneFootprint`) currently validates `version == 20241229` when constructing fresh boards/footprints from scratch. |
+| File Kind | KiCad 10.0.8 Baseline | KiCad 11 (`10.99.0`) Coverage | Notes |
+| --- | --- | --- | --- |
+| **`.kicad_pcb` / `.kicad_mod`** | `20260206` | `20261031` | Checked against `kicad-cli` and `gerbv` across test boards and real multi-layer layouts up to 12 layers. |
+| **`.kicad_sch`** | `20260306` | `20261130` | Sheet compilation, bus/alias expansion, netlists, and Plotter IR checked against `eeschema`. |
+| **`.kicad_sym`** | `20251024` | `20261130` | Symbol library parsing, inheritance (`extends`), and targeted lossless edits. |
+| **Building New Boards & Footprints in Rust** | `20241229` (`KICAD_SOURCE_VERSION_2024_12_29`) | — | `kicad-monkey-core::pcb_authoring` (`AuthoredPcb` / `AuthoredStandaloneFootprint`) expects `version == 20241229` when building new boards or footprints from scratch. |
 
 ---
 
-## KiCad 11 Compatibility — Supported Features & Three Tiers
+## KiCad 11 Compatibility — Supported Features & Remaining Gaps
 
-KiCad 11 introduces new S-expression tokens and primitives on top of the KiCad 10 baseline.
+KiCad 11 adds new shapes, attributes, and file features beyond KiCad 10.
 
-### Supported KiCad 11 Features (Calibrated Against `kicad-cli 10.99.0`)
+### Supported KiCad 11 Features (Checked Against `kicad-cli 10.99.0`)
 
-- **Footprint affine `(transform ...)` (`20260616`)**: Full Python & Rust support for `(transform (translate X Y) (rotate A) (scale SX SY))` across `KiCadPcb`, Rust `PcbView`, Python & Rust Plotter IR (`BoardFootprintPlacement.scale_x`/`scale_y`), Python & Rust `FabView`, `k3`, and `vdoc` baking — including non-uniform circle/arc ellipse tessellation, pad scale conjugation, oval/round drill scaling, text size/thickness scaling, and post-scale arrowhead sizing. (3D STEP models stay unscaled, matching KiCad C++.)
-- **Stroke line endings / arrowheads (`start_shape` / `end_shape`, `20260710` sym / `20260818` sch & pcb)**: Full Python & Rust parsing, lossless round-trip, Plotter IR lowering, and `FabView` lowering for all five styles (`none`, `arrow`, `arrow_open`, `circle`, `square`) with auto `5 × line_width` sizing, custom `length`/`width`/`stroke`, body shortening on segments, arcs, open schematic/symbol polylines, and cubic Beziers (16-point Gauss-Legendre subdivision).
-- **Footprint Bezier curves (`fp_curve`)**: Supported across Python `FpCurve`, Rust `PcbView`, standalone & board Plotter IR, and Python & Rust `FabView`.
+- **Native ellipses & elliptical arcs (`20260508` / `20261130`)**: Supported in Python and Rust for parsing, lossless editing, Plotter IR, Gerber, and `FabView` across boards, footprints, schematics, and symbols (`gr_ellipse`, `gr_ellipse_arc`, `fp_ellipse`, `fp_ellipse_arc`, `ellipse`, `ellipse_arc`), including arrowheads on elliptical arcs.
+- **Extruded 3D bodies (`(model (type extruded) ...)`, `20260410` / `20260930`)**: Parsed in Python and Rust with automatic footprint outline lookup (courtyard → fab → silkscreen → pad bounds), front/back mirroring, courtyard shrink, and XY/Z placement. Extruded bodies appear on `ASSEMBLY_OUTLINES_TOP` and `ASSEMBLY_OUTLINES_BOTTOM` in `FabView` right alongside STEP models.
+- **Multi-footprint libraries, non-component pads, and linked zones**: Parses KiCad 11 `(kicad_footprint_lib ...)` multi-footprint files, `(pad ... non_component ...)`, and `(zone ... (placement ... (link ...)))` cleanly across Python and Rust.
+- **Bold 1.6x stroke multiplier (`20260826`)**: Applies KiCad 11's 1.6x bold stroke width to KiCad stroke-font text in files dated `20260826` or newer, while keeping KiCad 7–10 text widths unchanged.
+- **Reference image `rotate` & `opacity`, `table_cell` `knockout`, and closed filled polylines (`20260803`)**: Parses and preserves image rotation and opacity across read and write, draws knocked-out PCB table cells, and closes filled schematic and symbol polylines that omit their final closing point.
+- **Escaped stacked pins & pin display (`20260622` / `20261123`)**: Handles backslash escapes (`\[ \] \, \- \\`) and alphanumeric prefix ranges in stacked pins in Python and Rust, and parses and preserves pin `number_display` and `stack_icon_on_name` attributes.
+- **Pin-to-pad maps & variant `symbol_override` (`20260629` / `20260722`)**: Applies symbol `associated_footprints`, `pin_maps`, and `pin_map_override` during netlist compilation, and supports `symbol_override` in assembly variants across Python and Rust.
+- **Footprint `(transform ...)` (`20260616`)**: Supports footprint translation, rotation, and scaling in Python and Rust across PCB models, Plotter IR, `FabView`, `k3`, and `vdoc`. Handles non-uniform scaling of circles and arcs into ellipses, scaled pads, oval and round drills, text, and arrowheads. (3D STEP models stay unscaled, matching KiCad.)
+- **Line endings & arrowheads (`start_shape` / `end_shape`, `20260710` / `20260818`)**: Parsed, preserved on edit, and drawn in Plotter IR and `FabView` in Python and Rust. Supports all five styles (`none`, `arrow`, `arrow_open`, `circle`, `square`), automatic `5 × line_width` or custom sizing, and shortened line bodies on segments, arcs, elliptical arcs, open polylines, and Bezier curves.
+- **Footprint Bezier curves (`fp_curve`)**: Supported across Python `FpCurve`, Rust `PcbView`, standalone and board Plotter IR, and Python and Rust `FabView`.
 
-For remaining KiCad 11 additions, compatibility falls into three clear tiers:
+For newer KiCad 11 additions beyond the list above, compatibility falls into three tiers:
 
-### Tier 1 — Preserved via Lossless Passthrough
+### Tier 1 — Kept Unchanged on Edit
 
-Unknown forms outside the strict parse boundaries below survive round-trip edits intact:
+Unrecognized blocks outside the strict checks below stay intact when you read and write a file:
 
-- **Python claim-on-parse passthrough**: Unrecognized S-expression subforms are retained on `_unknown_sexp` / `unknown_elements` and re-emitted without stripping.
-- **Rust byte-range patching**: `sexpr::apply_patches`, `PcbDocument`, `FootprintView::set_property`, and `vdoc` baking splice exact byte ranges and leave every untouched byte — including unknown top-level KiCad 11 forms, comments, and formatting — completely unmodified. Structural views also retain `extra_declarations` and `unmodeled_fill_settings`.
-- **`.kicad_pro` JSON passthrough**: Unrecognized project JSON keys are preserved verbatim across read/write cycles.
+- **Python preservation**: Unrecognized S-expression blocks stay on `_unknown_sexp` / `unknown_elements` and are written back unchanged.
+- **Rust targeted edits**: `sexpr::apply_patches`, `PcbDocument`, `FootprintView::set_property`, and `vdoc` edit only the exact bytes that changed, leaving unknown KiCad 11 blocks, comments, and formatting untouched. Read-only views also keep unrecognized options on graphics and zones.
+- **`.kicad_pro` project files**: Unrecognized JSON keys are kept as-is when reading and writing.
 
-### Tier 2 — Strict Parse Boundaries (Will Error on New KiCad 11 Tokens)
+### Tier 2 — Strict Parse Checks (Will Error on New KiCad 11 Tokens)
 
-In a few places, parsers validate against closed token sets rather than falling back to passthrough. If a KiCad 11 file introduces a new enum variant or subform in one of these spots, parsing will **raise an error** instead of silently misinterpreting geometry:
+In a few places, the parsers only accept known values rather than keeping unknown ones. If a newer KiCad 11 file adds an option in one of these spots, parsing **raises an error** instead of guessing at the geometry:
 
-- **Closed Python enums (strict error)**: `StrokeType`, `PadType`, `PadShape`, and `LayerType` raise an error on unrecognized tokens. *(Note: `FillType` and `SymFillType` instead silently coerce unrecognized tokens to `FillType.NO` / `SymFillType.NONE` — lossy coercion rather than an error or lossless passthrough.)*
-- **Strict zone sub-blocks**: `(keepout ...)`, `(placement ...)`, and `(connect_pads ...)` sub-blocks with unrecognized tokens.
-- **Rust `WorksheetView`**: Unknown top-level forms inside `.kicad_wks` drawing sheets are rejected.
-- **Rust fresh typed PCB/footprint authoring**: `AuthoredPcb` and `AuthoredStandaloneFootprint` enforce `version == 20241229` (`KICAD_SOURCE_VERSION_2024_12_29`); passing a newer version fails validation until authoring bumps its target baseline.
+- **Strict Python enums**: `StrokeType`, `PadType`, `PadShape`, and `LayerType` raise an error on unrecognized tokens. *(Note: `FillType` and `SymFillType` instead fall back to `FillType.NO` and `SymFillType.NONE`.)*
+- **Strict zone sub-blocks**: `(keepout ...)`, `(placement ...)`, and `(connect_pads ...)` sub-blocks with unrecognized tokens (beyond `link`, which is supported).
+- **Rust `WorksheetView`**: Unrecognized top-level blocks inside `.kicad_wks` drawing sheets are rejected.
+- **Building new boards and footprints from scratch in Rust**: `AuthoredPcb` and `AuthoredStandaloneFootprint` expect `version == 20241229` (`KICAD_SOURCE_VERSION_2024_12_29`) and raise an error on newer version numbers until their target format is updated.
 
-### Tier 3 — Partial or Not Yet Modeled at Typed Object-Model, `FabView`, or Plotter IR Level
+### Tier 3 — Partial or Not Yet Supported in Models, `FabView`, or Plotter IR
 
-The following KiCad 10/11 features are partially supported or not yet lowered across all typed models, fabrication geometry, or Plotter IR paths:
+These KiCad 10/11 features are only partly supported, or not yet handled everywhere:
 
 | # | Feature Area | Current Status & Practical Impact |
 | --- | --- | --- |
-| **1** | **KiCad 11 native extruded 3D bodies** | Embedded and external STEP/STP models project via Geometer; native extruded 3D body primitives are not yet parsed. |
-| **2** | **Custom DRC rules (`.kicad_dru`) & schematic/PCB constraints** | `.kicad_dru` files are not parsed or evaluated; clearance/constraint checks remain KiCad's domain. |
-| **3** | **Schematic `rule_area` non-rect/poly shapes & constraint tokens** | Basic rectangular/polygonal `rule_area` outlines render in Plotter IR; extended shapes and constraint tokens are not modeled. |
-| **4** | **Standalone `.kicad_mod` extended items** | Standard `fp_line`/`fp_arc`/`fp_circle`/`fp_rect`/`fp_poly`/`fp_curve` are supported across Python and Rust; newer extended standalone `.kicad_mod` items (such as embedded zones or tables) are not lowered in standalone footprint IR. |
-| **5** | **Custom pad non-polygon / arc primitives in Python** | Rust `PcbPadCustomPrimitive` records typed `PcbPadPrimitiveGeometry`, while Python's custom pad model focuses on polygon primitives and does not lower all non-polygon/arc custom pad primitives. |
-| **6** | **Pad/via backdrill, tertiary drill, post-machining & teardrop copper in `FabView`** | Rust `PcbView` parses these metadata fields on pads/vias, but `FabView` / `FabViewData` does not yet emit separate backdrill/tertiary drill files, post-machining passes, or teardrop copper geometry. |
-| **7** | **PCB barcodes, images, dimensions, tables & `text_box`es in `FabView`; barcodes & board images in Plotter IR** | `FabView` / `FabViewData` lowers copper, mask, paste, silkscreen, tracks, pads, vias, zones, and stroke/font text — not PCB barcodes, raster images, dimensions, tables, or `text_box`es. Board Plotter IR lowers dimensions, tables, and `text_box`es, but does **not** yet lower PCB barcodes or board raster images (images are lowered in schematic Plotter IR only). |
-| **8** | **Zone fill smoothing & new fill modes (no zone re-fill engine)** | KiCad's cached `(filled_polygon ...)` geometry is lowered verbatim into Gerbers, IPC-2581B, SVG, and STEP. `kicad-monkey` does **not** run a copper-zone re-fill or smoothing engine. |
-| **9** | **Extended text `effects` / `font` / `justify` tokens** | Core KiCad 7–10 text sizing, bold/italic, mirror, thickness, line spacing, and justification are supported; newly added KiCad 11 `effects`/`font`/`justify` tokens are not yet modeled. |
+| **1** | **Custom DRC rules (`.kicad_dru`) & schematic/PCB constraints** | `.kicad_dru` files are not parsed or evaluated; clearance and constraint checks stay in KiCad. |
+| **2** | **Schematic `rule_area` extended shapes & constraints** | Rectangular and polygonal `rule_area` outlines draw in Plotter IR; other shapes and constraint options are not yet supported. |
+| **3** | **Standalone `.kicad_mod` extended items** | Standard `fp_line`, `fp_arc`, `fp_circle`, `fp_ellipse`, `fp_ellipse_arc`, `fp_rect`, `fp_poly`, and `fp_curve` are supported across Python and Rust; newer extended standalone `.kicad_mod` items (such as embedded zones or tables) are not rendered in standalone footprint IR. |
+| **4** | **Non-polygon custom pad shapes in Python** | Rust reads all custom pad shapes into `PcbPadPrimitiveGeometry`, while Python's custom pad model focuses on polygons and does not yet handle every arc or non-polygon shape. |
+| **5** | **Pad/via backdrill, tertiary drill, post-machining & teardrop copper in `FabView`** | Rust `PcbView` reads these fields on pads and vias, but `FabView` / `FabViewData` does not yet generate separate backdrill/tertiary drill files, post-machining passes, or teardrop copper geometry. |
+| **6** | **PCB barcodes, images, dimensions, tables & `text_box`es in `FabView`; barcodes & board images in Plotter IR** | `FabView` / `FabViewData` renders copper, mask, paste, silkscreen, tracks, pads, vias, zones, and stroke/font text — not PCB barcodes, raster images, dimensions, tables, or `text_box`es. Board Plotter IR renders dimensions, tables, and `text_box`es, but does **not** yet render PCB barcodes or board raster images (images render in schematic Plotter IR only). |
+| **7** | **Zone fill smoothing & new fill modes (no zone re-fill engine)** | KiCad's cached `(filled_polygon ...)` geometry goes straight into Gerbers, IPC-2581B, SVG, and STEP. `kicad-monkey` does **not** run a copper-zone re-fill or smoothing engine. |
+| **8** | **Extended text `effects`, `font`, and `justify` options** | Core KiCad 7–11 text options (size, bold/italic with the KiCad 11 1.6x bold stroke multiplier, mirror, thickness, line spacing, and alignment) are supported; other newly added KiCad 11 options are not yet handled. |
+| **9** | **Net chains (`net_chain`)** | KiCad 11 net-chain blocks are kept unchanged on read and write, but are not yet exposed as typed schematic or PCB objects. |
 
 ---
 
 ## 3D STEP Models & WRL-Only Models
 
-Embedded `kicad-embed://` STEP/STP payloads are always preferred. When a footprint references an external STEP/STP path (or a `.wrl` path with a `.step`/`.stp` sibling), `kcr toon`, `kcr pcb-svg`, `kcr fab`, `kcr vdoc`, `k3`, and `KiCadFabView` resolve it automatically via installed KiCad `kicad_common.json` path variables, environment variables, and project-relative paths. For strict portable CI runs, pass `--embedded-only` on `pcb-svg`, `toon`, and footprint-mode `vdoc`, or set `KCR_EMBEDDED_MODELS_ONLY=1` to enforce embedded-only resolution across Python `KiCadFabView`, `fab`, and board-mode `vdoc` as well.
+Embedded `kicad-embed://` STEP/STP models are always preferred. When a footprint references an external STEP/STP path (or a `.wrl` path with a `.step`/`.stp` sibling), `kcr toon`, `kcr pcb-svg`, `kcr fab`, `kcr vdoc`, `k3`, and `KiCadFabView` resolve it automatically via installed KiCad `kicad_common.json` path variables, environment variables, and project-relative paths. For portable CI runs, pass `--embedded-only` on `pcb-svg`, `toon`, and footprint-mode `vdoc`, or set `KCR_EMBEDDED_MODELS_ONLY=1` to use only embedded models across Python `KiCadFabView`, `fab`, and board-mode `vdoc` as well.
 
-Legacy `.wrl`-only models without a `.step`/`.stp` sibling are not converted to STEP and fall back to body or pad outlines. Use `kcr pcb embed-models` to embed external STEP models into a `.kicad_pcb` or `.kicad_mod` in KiCad 10.0.8 native format for cross-machine portability — see [Embedding 3D STEP Models](pcb.md#embedding-3d-step-models).
+Legacy `.wrl`-only models without a `.step`/`.stp` sibling are not converted to STEP and fall back to extruded body, fab, or pad outlines. Use `kcr pcb embed-models` to embed external STEP models into a `.kicad_pcb` or `.kicad_mod` in KiCad 10.0.8 native format so your project renders the same on any machine — see [Embedding 3D STEP Models](pcb.md#embedding-3d-step-models).
 
 ---
 
@@ -78,12 +85,12 @@ Legacy `.wrl`-only models without a `.step`/`.stp` sibling are not converted to 
 
 Python (`kicad-monkey` / `kcr`) and Rust (`kicad-monkey-*` / `k3`) are completely independent implementations (pure Python and pure Rust, with no FFI bridge):
 
-- **CLI parity (`kcr` vs. `k3`)**: Ten performance-critical workflows (`bom`, `design`, `fab`/`gerbz`/`ipc2581`, `jlc`, `pcb-layer-step`, `pcb-svg`, `pnp`, `toon`, `vdoc`/`virtual-doc`, `version`) ship in both `kcr` and `k3`; formatted `.xlsx` workbooks and desktop/library utilities remain Python-only. See the canonical [Native Rust CLI (`k3`) Parity Guide](cli/k3.md) for the complete command-by-command matrix and flag differences.
-- **Virtual-layer parity (`KiCadFabView` vs. `kicad-monkey-fab`)**: Pure-Rust `kicad-monkey-fab` omits Geometer STEP HLR outlines and uses streamlined cutout/pin-1/pad-label styling compared to Python `KiCadFabView`. See the [Python vs. Native Rust (`kicad-monkey-fab`) Parity Matrix](virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and [Fabrication & Virtual Layers in Rust](rust/fab.md).
-- **Public Rust workspace**: The public `wavenumber-eng/kicad_monkey` repository builds the six pure-Rust library/codegen crates with zero external native sidecars; prebuilt `k3` binaries (`kicad-cruncher-cli`) are packaged separately.
+- **Shared CLI commands (`kcr` vs. `k3`)**: Ten performance-critical workflows (`bom`, `design`, `fab`/`gerbz`/`ipc2581`, `jlc`, `pcb-layer-step`, `pcb-svg`, `pnp`, `toon`, `vdoc`/`virtual-doc`, `version`) ship in both `kcr` and `k3`; formatted `.xlsx` workbooks and desktop/library utilities remain Python-only. See the [Native Rust CLI (`k3`) Guide](cli/k3.md) for the full command comparison and flag differences.
+- **Virtual layers (`KiCadFabView` vs. `kicad-monkey-fab`)**: Pure-Rust `kicad-monkey-fab` omits Geometer STEP HLR outlines and uses streamlined cutout, pin-1, and pad-label styling compared to Python `KiCadFabView` (both Python and Rust include KiCad 11 extruded 3D bodies on `ASSEMBLY_OUTLINES_TOP` and `ASSEMBLY_OUTLINES_BOTTOM`). See the [Python vs. Native Rust (`kicad-monkey-fab`) Comparison](virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and [Fabrication & Virtual Layers in Rust](rust/fab.md).
+- **Public Rust workspace**: The public `wavenumber-eng/kicad_monkey` repository builds the six pure-Rust library and codegen crates with no external native dependencies; prebuilt `k3` binaries (`kicad-cruncher-cli`) are packaged separately.
 
 ---
 
 ## Local Desktop IPC (`kcr daemon` / `kcr plugin`)
 
-Local IPC desktop workflows (`kcr daemon` / `kcr plugin` / `kcr kicad`) are experimental workstation helpers. Every headless manufacturing, SVG, Toon, design-review, and `vdoc` workflow runs cross-platform with zero KiCad installation required.
+Local IPC desktop workflows (`kcr daemon` / `kcr plugin` / `kcr kicad`) are experimental workstation helpers. Every headless manufacturing, SVG, Toon, design-review, and `vdoc` workflow runs cross-platform with no KiCad installation required.

@@ -119,6 +119,7 @@ from .kicad_pcb_gr_arc import GrArc
 from .kicad_pcb_gr_circle import GrCircle
 from .kicad_pcb_gr_poly import GrPoly
 from .kicad_pcb_gr_curve import GrCurve
+from .kicad_pcb_gr_ellipse import GrEllipse, GrEllipseArc
 from .kicad_pcb_graphics import GrTextBox  # GrTextBox doesn't need _to_poly
 
 from .kicad_footprint_transform import FIRST_FOOTPRINT_TRANSFORM_VERSION
@@ -201,6 +202,8 @@ _PCB_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "gr_circles",
     "gr_polys",
     "gr_curves",
+    "gr_ellipses",
+    "gr_ellipse_arcs",
     "gr_text_boxes",
     "images",
     "barcodes",
@@ -229,6 +232,8 @@ _PCB_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "GrCircle": "gr_circles",
     "GrPoly": "gr_polys",
     "GrCurve": "gr_curves",
+    "GrEllipse": "gr_ellipses",
+    "GrEllipseArc": "gr_ellipse_arcs",
     "GrTextBox": "gr_text_boxes",
     "Image": "images",
     "Barcode": "barcodes",
@@ -250,7 +255,7 @@ _PCB_KNOWN_ELEMENTS = {
     'general', 'paper', 'title_block', 'layers', 'setup', 'net',
     'property', 'variants',  # Board-level custom metadata / variant registry
     'gr_text', 'gr_line', 'gr_rect', 'gr_arc', 'gr_circle', 'gr_poly',
-    'gr_curve', 'gr_text_box', 'barcode', 'image', 'table',
+    'gr_curve', 'gr_ellipse', 'gr_ellipse_arc', 'gr_text_box', 'barcode', 'image', 'table',
     'footprint', 'module', 'zone', 'dimension', 'segment', 'via', 'arc',
     'group', 'generated', 'embedded_fonts', 'embedded_files',
 }
@@ -265,6 +270,8 @@ _PCB_COLLECTION_PARSERS: tuple[tuple[str, str, Any], ...] = (
     ('gr_circle', 'gr_circles', GrCircle),
     ('gr_poly', 'gr_polys', GrPoly),
     ('gr_curve', 'gr_curves', GrCurve),
+    ('gr_ellipse', 'gr_ellipses', GrEllipse),
+    ('gr_ellipse_arc', 'gr_ellipse_arcs', GrEllipseArc),
     ('gr_text_box', 'gr_text_boxes', GrTextBox),
     ('barcode', 'barcodes', Barcode),
     ('image', 'images', Image),
@@ -528,6 +535,8 @@ _PCB_GRAPHIC_SEXP_ATTRS: tuple[str, ...] = (
     'gr_circles',
     'gr_polys',
     'gr_curves',
+    'gr_ellipses',
+    'gr_ellipse_arcs',
     'gr_text_boxes',
     'gr_texts',
 )
@@ -738,6 +747,8 @@ class KiCadPcb:
         self.gr_circles: list = []
         self.gr_polys: list = []
         self.gr_curves: list = []
+        self.gr_ellipses: list = []
+        self.gr_ellipse_arcs: list = []
         self.gr_text_boxes: list = []
 
         # Images, barcodes, tables
@@ -1119,6 +1130,8 @@ class KiCadPcb:
             'gr_circles',
             'gr_polys',
             'gr_curves',
+            'gr_ellipses',
+            'gr_ellipse_arcs',
         ):
             for item in getattr(self, collection_name, []) or []:
                 if str(getattr(item, 'layer', '') or '').strip() == layer_name:

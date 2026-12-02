@@ -3,7 +3,7 @@
 //! Matches KiCad's STEP exporter, Python `KiCadFabView` / `fab/virtual/_assembly.py`,
 //! `kicad_cruncher_pcb_model_pose.py`, and `pcbe` `typed_model_resources.rs`.
 
-use crate::geom::{CoordNm, LayerSide, mm_to_nm};
+use crate::geom::{CoordNm, LayerSide, Ring2D, mm_to_nm};
 use serde::{Deserialize, Serialize};
 
 /// Models sit this far above the board surface, as KiCad draws them.
@@ -21,6 +21,20 @@ pub struct FabBody3D {
     pub offset_mm: [f64; 3],
     pub rotate_deg: [f64; 3],
     pub scale: [f64; 3],
+    pub hidden: bool,
+}
+
+/// One KiCad v11 procedural extruded 3D body island extracted onto [`crate::FabViewData`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FabExtrudedBody {
+    pub component_id: String,
+    pub side: LayerSide,
+    pub outer: Ring2D,
+    #[serde(default)]
+    pub holes: Vec<Ring2D>,
+    pub standoff_nm: i64,
+    pub height_nm: i64,
+    pub color_rgba: [f64; 4],
     pub hidden: bool,
 }
 

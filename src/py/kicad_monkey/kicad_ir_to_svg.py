@@ -335,6 +335,16 @@ def _render_plot_image_op(p: dict, *, ctx: KiCadSvgRenderContext) -> str:
         'preserveAspectRatio="none"',
         f'href="data:{mime};base64,{html.escape(data_b64, quote=True)}"',
     ]
+    rotate_deg = float(p.get("rotate_deg", 0.0) or 0.0)
+    if abs(rotate_deg) > 1e-9:
+        cx_u = fmt_user_number(ctx.to_user_x(center_x_nm))
+        cy_u = fmt_user_number(ctx.to_user_y(center_y_nm))
+        attrs.append(f'transform="rotate({fmt_user_number(-rotate_deg)} {cx_u} {cy_u})"')
+    opacity = p.get("opacity")
+    if opacity is not None:
+        op_f = float(opacity)
+        if op_f < 1.0 - 1e-9:
+            attrs.append(f'opacity="{fmt_user_number(op_f)}"')
     return "<image " + " ".join(attrs) + " />"
 
 

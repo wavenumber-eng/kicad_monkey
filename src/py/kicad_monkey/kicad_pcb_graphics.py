@@ -32,6 +32,7 @@ from .kicad_pcb_gr_arc import GrArc
 from .kicad_pcb_gr_circle import GrCircle
 from .kicad_pcb_gr_poly import GrPoly
 from .kicad_pcb_gr_curve import GrCurve
+from .kicad_pcb_gr_ellipse import GrEllipse, GrEllipseArc
 
 
 @dataclass
@@ -450,5 +451,7 @@ __all__ = [
     'GrCircle',
     'GrPoly',
     'GrCurve',
+    'GrEllipse',
+    'GrEllipseArc',
     'GrTextBox',
 ]

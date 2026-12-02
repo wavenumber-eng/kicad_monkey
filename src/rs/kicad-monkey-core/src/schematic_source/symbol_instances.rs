@@ -43,6 +43,10 @@ pub struct SchematicSymbolInstanceVariant {
     pub on_board: Option<bool>,
     pub in_pos_files: Option<bool>,
     pub fields: Vec<SchematicSymbolVariantField>,
+    #[serde(default)]
+    pub symbol_override: Option<String>,
+    #[serde(default)]
+    pub pin_map_override: Option<crate::pin_maps::PinMapOverride>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -196,6 +200,8 @@ fn parse_variant(
             "in_pos_files",
             "field",
             "value",
+            "symbol_override",
+            "pin_map_override",
         ],
         source_path,
     )?;
@@ -206,6 +212,12 @@ fn parse_variant(
     {
         fields.push(parse_variant_field(text, field, source_path)?);
     }
+    let symbol_override = child_scalar(text, &spans, "symbol_override", source_path)?;
+    let pin_map_override = spans
+        .iter()
+        .find(|span| span.depth == 1 && span.head.as_deref() == Some("pin_map_override"))
+        .map(|span| crate::pin_maps::parse_pin_map_override(text, span, source_path))
+        .transpose()?;
     Ok(SchematicSymbolInstanceVariant {
         name: child_scalar(text, &spans, "name", source_path)?.unwrap_or_default(),
         dnp: optional_boolean(text, &spans, "dnp", source_path)?,
@@ -214,6 +226,8 @@ fn parse_variant(
         on_board: optional_boolean(text, &spans, "on_board", source_path)?,
         in_pos_files: optional_boolean(text, &spans, "in_pos_files", source_path)?,
         fields,
+        symbol_override,
+        pin_map_override,
     })
 }
 

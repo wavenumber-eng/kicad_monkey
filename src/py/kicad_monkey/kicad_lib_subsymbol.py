@@ -55,6 +55,8 @@ class LibSubSymbol:
     polylines: List['SymPolyline'] = field(default_factory=list)
     rectangles: List['SymRectangle'] = field(default_factory=list)
     beziers: List['SymBezier'] = field(default_factory=list)
+    ellipses: List['SymEllipse'] = field(default_factory=list)
+    ellipse_arcs: List['SymEllipseArc'] = field(default_factory=list)
     texts: List['SymText'] = field(default_factory=list)
     text_boxes: List['SymTextBox'] = field(default_factory=list)
     pins: List['SymPin'] = field(default_factory=list)
@@ -71,6 +73,7 @@ class LibSubSymbol:
         from .kicad_sym_polyline import SymPolyline
         from .kicad_sym_rectangle import SymRectangle
         from .kicad_sym_bezier import SymBezier
+        from .kicad_sym_ellipse import SymEllipse, SymEllipseArc
         from .kicad_sym_text import SymText
         from .kicad_sym_text_box import SymTextBox
 
@@ -100,6 +103,8 @@ class LibSubSymbol:
         polylines = [SymPolyline.from_sexp(e) for e in reader.take_all('polyline')]
         rectangles = [SymRectangle.from_sexp(e) for e in reader.take_all('rectangle')]
         beziers = [SymBezier.from_sexp(e) for e in reader.take_all('bezier')]
+        ellipses = [SymEllipse.from_sexp(e) for e in reader.take_all('ellipse')]
+        ellipse_arcs = [SymEllipseArc.from_sexp(e) for e in reader.take_all('ellipse_arc')]
         texts = [SymText.from_sexp(e) for e in reader.take_all('text')]
         text_boxes = [SymTextBox.from_sexp(e) for e in reader.take_all('text_box')]
         pins = [SymPin.from_sexp(e) for e in reader.take_all('pin')]
@@ -114,6 +119,8 @@ class LibSubSymbol:
             polylines=polylines,
             rectangles=rectangles,
             beziers=beziers,
+            ellipses=ellipses,
+            ellipse_arcs=ellipse_arcs,
             texts=texts,
             text_boxes=text_boxes,
             pins=pins,
@@ -143,6 +150,10 @@ class LibSubSymbol:
             result.append(rect.to_sexp())
         for bezier in self.beziers:
             result.append(bezier.to_sexp())
+        for ellipse in self.ellipses:
+            result.append(ellipse.to_sexp())
+        for earc in self.ellipse_arcs:
+            result.append(earc.to_sexp())
         for text in self.texts:
             result.append(text.to_sexp())
         for tbox in self.text_boxes:
@@ -158,7 +169,8 @@ class LibSubSymbol:
         from .kicad_geometry import BoundingBox
         bbox = BoundingBox()
         for elem_list in [self.arcs, self.circles, self.polylines,
-                          self.rectangles, self.beziers, self.pins,
+                          self.rectangles, self.beziers, self.ellipses,
+                          self.ellipse_arcs, self.pins,
                           self.texts, self.text_boxes]:
             for elem in elem_list:
                 bbox.merge(elem.get_bounds())

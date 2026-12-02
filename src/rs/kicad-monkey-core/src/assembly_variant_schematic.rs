@@ -216,6 +216,9 @@ pub(super) fn resolve(
                 .and_then(|flags| flags.in_pos_files)
                 .unwrap_or(placed.in_pos_files);
             if let Some(variant) = &variant {
+                if let Some(lib_id) = &variant.symbol_override {
+                    effective.lib_id = lib_id.clone();
+                }
                 for field in &variant.fields {
                     effective
                         .fields

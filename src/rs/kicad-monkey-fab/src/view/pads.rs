@@ -39,7 +39,7 @@ pub fn emit_pad(
 ) {
     let kind_lc = pad.kind.to_ascii_lowercase();
     let role = match kind_lc.as_str() {
-        "smd" => LandRole::SmdPad,
+        "smd" | "non_component" => LandRole::SmdPad,
         "np_thru_hole" => LandRole::NonPlatedPad,
         _ => LandRole::PlatedPad,
     };

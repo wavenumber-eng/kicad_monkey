@@ -70,7 +70,10 @@ from .kicad_pcb_footprint import (
     FpRect,
     FpPoly,
     FpCurve,
+    FpEllipse,
+    FpEllipseArc,
     Model,
+    ExtrudedModel,
     EmbeddedFile,
 )
 
@@ -88,11 +91,14 @@ _FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "fp_rects",
     "fp_polys",
     "fp_curves",
+    "fp_ellipses",
+    "fp_ellipse_arcs",
     "pads",
     "zones",
     "net_tie_pad_groups",
     "jumper_pad_groups",
     "models",
+    "extruded_models",
     "embedded_files",
 )
 
@@ -197,6 +203,9 @@ def _append_footprint_file_body(result: list, footprint: "KiCadFootprint") -> No
         "fp_circles",
         "fp_rects",
         "fp_polys",
+        "fp_curves",
+        "fp_ellipses",
+        "fp_ellipse_arcs",
         "pads",
         "zones",
     ):
@@ -219,6 +228,7 @@ def _append_footprint_file_embedded_data(result: list, footprint: "KiCadFootprin
         result.append(ef_elem)
 
     _append_serialized_objects(result, footprint.models)
+    _append_serialized_objects(result, getattr(footprint, 'extruded_models', ()))
 
 
 @public_api
@@ -271,6 +281,8 @@ class KiCadFootprint:
         self.fp_rects: list = []
         self.fp_polys: list = []
         self.fp_curves: list = []
+        self.fp_ellipses: list = []
+        self.fp_ellipse_arcs: list = []
         self.fp_texts: list = []
         self.fp_text_boxes: list = []
 
@@ -287,6 +299,8 @@ class KiCadFootprint:
 
         # 3D models
         self.models: list = []
+        self.extruded_models: list = []
+        self._wrapped_in_lib: bool = False
 
         # Embedded files
         self.embedded_fonts: bool = False
@@ -323,21 +337,72 @@ class KiCadFootprint:
         return cls.from_sexp(sexp)
 
     @classmethod
+    def from_library_file(cls, path: Union[str, Path]) -> List['KiCadFootprint']:
+        """Load one or more footprints from a ``.kicad_mod`` or ``kicad_footprint_lib`` file."""
+        return cls.from_library_string(Path(path).read_text(encoding='utf-8'))
+
+    @classmethod
+    def from_library_string(cls, content: str) -> List['KiCadFootprint']:
+        """Parse one or more footprints from a string (bare ``footprint`` or ``kicad_footprint_lib``)."""
+        return cls.from_library_sexp(parse_sexp(content))
+
+    @classmethod
+    def from_library_sexp(cls, sexp: list) -> List['KiCadFootprint']:
+        """Parse all footprints from a ``kicad_footprint_lib`` or bare ``footprint`` S-expression."""
+        if not sexp:
+            raise ValueError("Empty footprint S-expression")
+        if sexp[0] == 'kicad_footprint_lib':
+            lib_ver = int(get_value(sexp, 'version', KICAD_FOOTPRINT_FILE_VERSION))
+            lib_gen = unquote_string(get_value(sexp, 'generator', KICAD_FOOTPRINT_GENERATOR))
+            lib_gen_ver = unquote_string(get_value(sexp, 'generator_version', KICAD_GENERATOR_VERSION))
+            fp_nodes = find_all_elements(sexp, 'footprint') + find_all_elements(sexp, 'module')
+            if not fp_nodes:
+                raise ValueError("Expected at least one 'footprint' child inside 'kicad_footprint_lib'")
+            out: List[KiCadFootprint] = []
+            for node in fp_nodes:
+                fp = cls._from_footprint_sexp(
+                    node,
+                    default_version=lib_ver,
+                    default_generator=lib_gen,
+                    default_generator_version=lib_gen_ver,
+                    wrapped_in_lib=True,
+                )
+                out.append(fp)
+            return out
+        return [cls._from_footprint_sexp(sexp)]
+
+    @classmethod
     def from_sexp(cls, sexp: list) -> 'KiCadFootprint':
-        """Parse from s-expression list."""
-        if sexp[0] != 'footprint':
+        """Parse from s-expression list (bare ``footprint`` or KiCad v11 ``kicad_footprint_lib``)."""
+        if sexp and sexp[0] == 'kicad_footprint_lib':
+            return cls.from_library_sexp(sexp)[0]
+        return cls._from_footprint_sexp(sexp)
+
+    @classmethod
+    def _from_footprint_sexp(
+        cls,
+        sexp: list,
+        *,
+        default_version: int = KICAD_FOOTPRINT_FILE_VERSION,
+        default_generator: str = KICAD_FOOTPRINT_GENERATOR,
+        default_generator_version: str = KICAD_GENERATOR_VERSION,
+        wrapped_in_lib: bool = False,
+    ) -> 'KiCadFootprint':
+        """Parse a single ``(footprint ...)`` (or legacy ``(module ...)``) s-expression list."""
+        if sexp[0] not in ('footprint', 'module'):
             raise ValueError(f"Expected 'footprint', got '{sexp[0]}'")
 
         fp = cls()
         fp._raw_sexp = sexp
+        fp._wrapped_in_lib = wrapped_in_lib
 
         # Name (first argument after 'footprint')
         fp.name = unquote_string(sexp[1])
 
-        # Header metadata
-        fp.version = int(get_value(sexp, 'version', KICAD_FOOTPRINT_FILE_VERSION))
-        fp.generator = unquote_string(get_value(sexp, 'generator', KICAD_FOOTPRINT_GENERATOR))
-        fp.generator_version = unquote_string(get_value(sexp, 'generator_version', KICAD_GENERATOR_VERSION))
+        # Header metadata (inheriting outer kicad_footprint_lib header when omitted)
+        fp.version = int(get_value(sexp, 'version', default_version))
+        fp.generator = unquote_string(get_value(sexp, 'generator', default_generator))
+        fp.generator_version = unquote_string(get_value(sexp, 'generator_version', default_generator_version))
 
         # Flags
         fp.locked = has_flag(sexp, 'locked') or get_value(sexp, 'locked') == 'yes'
@@ -366,6 +431,8 @@ class KiCadFootprint:
         fp.fp_rects = [FpRect.from_sexp(e) for e in find_all_elements(sexp, 'fp_rect')]
         fp.fp_polys = [FpPoly.from_sexp(e) for e in find_all_elements(sexp, 'fp_poly')]
         fp.fp_curves = [FpCurve.from_sexp(e) for e in find_all_elements(sexp, 'fp_curve')]
+        fp.fp_ellipses = [FpEllipse.from_sexp(e) for e in find_all_elements(sexp, 'fp_ellipse')]
+        fp.fp_ellipse_arcs = [FpEllipseArc.from_sexp(e) for e in find_all_elements(sexp, 'fp_ellipse_arc')]
         fp.fp_texts = [FpText.from_sexp(e) for e in find_all_elements(sexp, 'fp_text')]
         fp.fp_text_boxes = [FpTextBox.from_sexp(e) for e in find_all_elements(sexp, 'fp_text_box')]
 
@@ -400,7 +467,9 @@ class KiCadFootprint:
                         fp.jumper_pad_groups.append(group)
 
         # 3D Models
-        fp.models = [Model.from_sexp(m) for m in find_all_elements(sexp, 'model')]
+        raw_models = find_all_elements(sexp, 'model')
+        fp.models = [Model.from_sexp(m) for m in raw_models if not Model.is_extruded_sexp(m)]
+        fp.extruded_models = [ExtrudedModel.from_sexp(m) for m in raw_models if Model.is_extruded_sexp(m)]
 
         # Embedded files
         fp.embedded_fonts = get_value(sexp, 'embedded_fonts') == 'yes'
@@ -428,6 +497,7 @@ class KiCadFootprint:
             "version", "generator", "generator_version", "locked", "placed",
             "layer", "uuid", "descr", "tags", "attr", "property",
             "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
+            "fp_ellipse", "fp_ellipse_arc",
             "fp_text", "fp_text_box", "pad", "zone", "net_tie_pad_groups",
             "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups",
             "model", "embedded_fonts", "embedded_files",
@@ -473,7 +543,14 @@ class KiCadFootprint:
         15. model elements
         """
         result = ['footprint', QuotedString(self.name)]
-        _append_footprint_file_header(result, self)
+        if getattr(self, '_wrapped_in_lib', False):
+            if self.locked:
+                result.append(['locked', 'yes'])
+            if self.placed:
+                result.append(['placed', 'yes'])
+            result.append(['layer', QuotedString(self.layer)])
+        else:
+            _append_footprint_file_header(result, self)
         _append_footprint_file_identity(result, self)
         _append_footprint_file_properties(result, self)
         _append_footprint_file_pad_groups(result, self)
@@ -483,6 +560,14 @@ class KiCadFootprint:
         _append_serialized_objects(result, getattr(self, 'unknown_elements', ()))
         for atom in getattr(self, '_unknown_atoms', ()):
             result.append(atom)
+        if getattr(self, '_wrapped_in_lib', False):
+            return [
+                'kicad_footprint_lib',
+                ['version', self.version],
+                ['generator', QuotedString(self.generator)],
+                ['generator_version', QuotedString(self.generator_version)],
+                result,
+            ]
         return result
 
     def to_string(self) -> str:

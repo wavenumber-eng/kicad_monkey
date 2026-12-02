@@ -1013,6 +1013,8 @@ class KiCadFabView(FabView):
             rects=pcb.gr_rects or (),
             polys=pcb.gr_polys or (),
             curves=getattr(pcb, "gr_curves", None) or (),
+            ellipses=getattr(pcb, "gr_ellipses", None) or (),
+            ellipse_arcs=getattr(pcb, "gr_ellipse_arcs", None) or (),
             fp=None,
             comp_id=None,
         )
@@ -1035,7 +1037,7 @@ class KiCadFabView(FabView):
                 pad_uid = str(getattr(pad, "uuid", "") or "") or UNSET
                 role: FabLandRole = (
                     "smd_pad"
-                    if pad_type == "smd"
+                    if pad_type in ("smd", "non_component")
                     else ("non_plated_pad" if pad_type == "np_thru_hole" else "plated_pad")
                 )
                 # Copper layers: KiCad np_thru_hole pads emit copper only when an annular ring
@@ -1345,6 +1347,8 @@ class KiCadFabView(FabView):
                 rects=fp.fp_rects or (),
                 polys=fp.fp_polys or (),
                 curves=getattr(fp, "fp_curves", None) or (),
+                ellipses=getattr(fp, "fp_ellipses", None) or (),
+                ellipse_arcs=getattr(fp, "fp_ellipse_arcs", None) or (),
                 fp=fp,
                 comp_id=comp_id,
             )
@@ -1617,16 +1621,24 @@ class KiCadFabView(FabView):
                         )
                 continue
 
+            from ...kicad_ellipse_math import effective_stroke_thickness_mm
+
             font = getattr(effects, "font", None)
             size_x = float(getattr(font, "size_x", 1.27) or 0.0)
             size_y = float(getattr(font, "size_y", 1.27) or 0.0)
             if size_x <= 0.0 or size_y <= 0.0:
                 continue
-            eff_thick = (
-                float(font.effective_thickness)
-                if font is not None and hasattr(font, "effective_thickness")
-                else max(0.15, min(size_x, size_y) / 8.0)
-            )
+            if font is not None and hasattr(font, "thickness"):
+                eff_thick = effective_stroke_thickness_mm(
+                    font.thickness,
+                    size_x,
+                    size_y,
+                    bold=bool(getattr(font, "bold", False)),
+                    face=getattr(font, "face", None),
+                    file_version=getattr(self._pcb, "version", None),
+                )
+            else:
+                eff_thick = max(0.15, min(size_x, size_y) / 8.0)
             if fp is not None and not fp.transform.is_unit_scale:
                 size_x *= abs(fp.transform.scale_x)
                 size_y *= abs(fp.transform.scale_y)
@@ -1777,6 +1789,8 @@ class KiCadFabView(FabView):
         rects: Sequence[Any],
         polys: Sequence[Any],
         curves: Sequence[Any] = (),
+        ellipses: Sequence[Any] = (),
+        ellipse_arcs: Sequence[Any] = (),
         fp: Footprint | None,
         comp_id: str | None,
     ) -> None:
@@ -2145,6 +2159,98 @@ class KiCadFabView(FabView):
                     self._append_stroke_or_dot(
                         fab_key,
                         _swept_line(sampled[idx], sampled[idx + 1], w_nm),
+                        kind="route",
+                        component=comp_val,
+                        source=src_uid,
+                    )
+        from kicad_monkey.kicad_ellipse_math import sample_ellipse_points_mm
+
+        for item in ellipses:
+            fab_keys = self._graphic_item_fab_keys(item)
+            if not fab_keys:
+                continue
+            pts_local = sample_ellipse_points_mm(
+                float(item.center_x),
+                float(item.center_y),
+                float(item.major_radius),
+                float(item.minor_radius),
+                float(item.rotation_angle),
+                close=False,
+            )
+            if len(pts_local) < 3:
+                continue
+            bpts_nm = [xform(px, py) for px, py in pts_local]
+            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            if _is_item_filled(item):
+                ring = _ring_from_points_nm_oriented(bpts_nm, ccw=True)
+                if ring is not None:
+                    region = GeomPlanarRegion(outer=ring, holes=[])
+                    for fab_key in fab_keys:
+                        self._areas[fab_key].append(
+                            FabArea(
+                                kind="region",
+                                component=comp_val,
+                                source=src_uid,
+                                shape=region,
+                                placement=id_affine,
+                            )
+                        )
+            else:
+                w_nm = scaled_width_nm(item)
+                n_pts = len(bpts_nm)
+                edges = [_swept_line(bpts_nm[i], bpts_nm[(i + 1) % n_pts], w_nm) for i in range(n_pts)]
+                for fab_key in fab_keys:
+                    for edge in edges:
+                        self._append_stroke_or_dot(
+                            fab_key, edge, kind="route", component=comp_val, source=src_uid
+                        )
+        for item in ellipse_arcs:
+            fab_keys = self._graphic_item_fab_keys(item)
+            if not fab_keys:
+                continue
+            pts_local = sample_ellipse_points_mm(
+                float(item.center_x),
+                float(item.center_y),
+                float(item.major_radius),
+                float(item.minor_radius),
+                float(item.rotation_angle),
+                float(item.start_angle),
+                float(item.end_angle),
+                close=False,
+            )
+            if len(pts_local) < 2:
+                continue
+            bpts_mm = [board_mm(px, py) for px, py in pts_local]
+            w_nm = scaled_width_nm(item)
+            src_uid = str(getattr(item, "uuid", "") or "") or UNSET
+            s_sh = getattr(item, "start_shape", None)
+            e_sh = getattr(item, "end_shape", None)
+            if has_active_endings(s_sh, e_sh):
+                tangents = polyline_tangents(bpts_mm)
+                if tangents is not None:
+                    lw_mm = w_nm / 1_000_000.0
+                    short = shorten_polyline_mm(bpts_mm, s_sh, e_sh, lw_mm)
+                    if short is not None and len(short) >= 2:
+                        snm = [_pt_up(px, py) for px, py in short]
+                        for fab_key in fab_keys:
+                            for idx in range(len(snm) - 1):
+                                self._append_stroke_or_dot(
+                                    fab_key,
+                                    _swept_line(snm[idx], snm[idx + 1], w_nm),
+                                    kind="route",
+                                    component=comp_val,
+                                    source=src_uid,
+                                )
+                    st, et = tangents
+                    emit_ending_fab(bpts_mm[0], st, s_sh, lw_mm, fab_keys, src_uid)
+                    emit_ending_fab(bpts_mm[-1], et, e_sh, lw_mm, fab_keys, src_uid)
+                    continue
+            bpts_nm = [_pt_up(px, py) for px, py in bpts_mm]
+            for fab_key in fab_keys:
+                for idx in range(len(bpts_nm) - 1):
+                    self._append_stroke_or_dot(
+                        fab_key,
+                        _swept_line(bpts_nm[idx], bpts_nm[idx + 1], w_nm),
                         kind="route",
                         component=comp_val,
                         source=src_uid,
@@ -2722,6 +2828,51 @@ class KiCadFabView(FabView):
                         override_colour=False,
                     )
                 )
+            extruded_list = list(getattr(fp, "extruded_models", None) or ())
+            if extruded_list:
+                from ._extruded_outline import (
+                    build_extruded_outline_regions_nm,
+                    extruded_color_and_opacity,
+                    extruded_z_span_nm,
+                )
+
+                for e_idx, em in enumerate(extruded_list):
+                    if getattr(em, "hidden", None) is True:
+                        continue
+                    regions = build_extruded_outline_regions_nm(fp, em)
+                    if not regions:
+                        continue
+                    min_z_nm, max_z_nm = extruded_z_span_nm(em)
+                    hex_colour, ext_opacity = extruded_color_and_opacity(em)
+                    em_rot = getattr(em, "rotate", (0.0, 0.0, 0.0)) or (0.0, 0.0, 0.0)
+                    rot_z_mdeg = int(round(float(em_rot[2]) * 1000.0))
+                    for part_idx, region in enumerate(regions):
+                        body_id = f"body:{comp_id}:ext:{e_idx}:{part_idx}"
+                        bodies.append(
+                            FabBody(
+                                id=body_id,
+                                component=comp_id,
+                                kind="extruded",
+                                model_name=f"extruded:{getattr(em, 'layer', 'auto')}",
+                                pose=FabBodyPose(
+                                    origin=Coordinate2D(tx_nm, ty_nm),
+                                    rotation=0,
+                                    rotation_x=0,
+                                    rotation_y=0,
+                                    rotation_z=rot_z_mdeg,
+                                    dz=min_z_nm,
+                                    side=side,
+                                    resolved_rotation_z=rot_z_mdeg,
+                                ),
+                                projection=side,
+                                outline=region,
+                                min_z=min_z_nm,
+                                max_z=max_z_nm,
+                                colour=hex_colour,
+                                opacity=ext_opacity,
+                                override_colour=True,
+                            )
+                        )
         self._models_cache = tuple(models_by_sha.values())
         self._bodies_cache = tuple(bodies)
 

@@ -1,0 +1,11 @@
+{
+  "meta": {
+    "filename": "v11_sch_ellipses_pin_maps_and_variants.kicad_pro",
+    "version": 3
+  },
+  "schematic": {
+    "drawing": {
+      "default_line_thickness": 6.0
+    }
+  }
+}

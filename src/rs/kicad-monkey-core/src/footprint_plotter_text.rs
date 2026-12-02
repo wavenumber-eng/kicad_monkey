@@ -278,13 +278,17 @@ pub(crate) fn operation_from_effects(
         size_y_nm: mm_to_nm(input.effects.font.size_y)?,
         h_align: h_align.unwrap_or(input.default_h),
         v_align: v_align.unwrap_or(input.default_v),
-        pen_width_nm: input
-            .effects
-            .font
-            .thickness
-            .map(mm_to_nm)
-            .transpose()?
-            .unwrap_or(0),
+        pen_width_nm: match input.effects.font.thickness {
+            Some(thickness) => crate::ellipse_math::apply_v11_bold_stroke_multiplier_nm(
+                mm_to_nm(thickness)?,
+                mm_to_nm(input.effects.font.size_x)?,
+                mm_to_nm(input.effects.font.size_y)?,
+                input.effects.font.bold,
+                input.effects.font.face.as_deref(),
+                crate::ellipse_math::active_file_version(),
+            ),
+            None => 0,
+        },
         italic: input.effects.font.italic,
         bold: input.effects.font.bold,
         mirror: input.effects.justify.iter().any(|token| token == "mirror"),

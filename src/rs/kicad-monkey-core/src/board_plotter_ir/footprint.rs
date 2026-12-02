@@ -766,14 +766,25 @@ fn append_graphics(
     budget: &mut BudgetTracker,
 ) -> Result<(), Error> {
     let families = [
-        (PcbGraphicKind::Line, "fp_line", "line"),
-        (PcbGraphicKind::Arc, "fp_arc", "arc"),
-        (PcbGraphicKind::Circle, "fp_circle", "circle"),
-        (PcbGraphicKind::Rect, "fp_rect", "rect"),
-        (PcbGraphicKind::Poly, "fp_poly", "poly"),
-        (PcbGraphicKind::Curve, "fp_curve", "curve"),
+        (PcbGraphicKind::Line, "fp_line", "fp_line", "line"),
+        (PcbGraphicKind::Arc, "fp_arc", "fp_arc", "arc"),
+        (PcbGraphicKind::Circle, "fp_circle", "fp_circle", "circle"),
+        (PcbGraphicKind::Rect, "fp_rect", "fp_rect", "rect"),
+        (PcbGraphicKind::Poly, "fp_poly", "fp_poly", "poly"),
+        (PcbGraphicKind::Curve, "fp_curve", "fp_curve", "curve"),
+        (PcbGraphicKind::Ellipse, "fp_ellipse", "fp_poly", "poly"),
+        (
+            PcbGraphicKind::EllipseArc,
+            "fp_ellipse_arc",
+            "fp_poly",
+            "poly",
+        ),
     ];
-    for (kind, data_ref, graphic_kind) in families {
+    let mut poly_index = graphics
+        .iter()
+        .filter(|item| item.graphic.kind == PcbGraphicKind::Poly)
+        .count();
+    for (kind, parse_head, data_ref, graphic_kind) in families {
         for (index, graphic) in graphics
             .iter()
             .filter(|item| item.graphic.kind == kind)
@@ -781,14 +792,14 @@ fn append_graphics(
         {
             let remaining_operations = budget.remaining_operations()?;
             let prescaled = !context.footprint.is_unit_scale()
-                && matches!(
-                    kind,
-                    PcbGraphicKind::Line | PcbGraphicKind::Arc | PcbGraphicKind::Curve
-                )
-                && crate::line_ending::has_active_endings(
-                    graphic.graphic.start_shape.as_ref(),
-                    graphic.graphic.end_shape.as_ref(),
-                );
+                && (matches!(kind, PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc)
+                    || (matches!(
+                        kind,
+                        PcbGraphicKind::Line | PcbGraphicKind::Arc | PcbGraphicKind::Curve
+                    ) && crate::line_ending::has_active_endings(
+                        graphic.graphic.start_shape.as_ref(),
+                        graphic.graphic.end_shape.as_ref(),
+                    )));
             let fp_scale = if prescaled {
                 [
                     context.footprint.effective_scale_x(),
@@ -800,7 +811,7 @@ fn append_graphics(
             let additions = footprint_graphic_operations_from_range(
                 context.source,
                 graphic.graphic.source_range.clone(),
-                data_ref,
+                parse_head,
                 fp_scale,
                 remaining_operations,
                 budget.remaining_points()?,
@@ -819,14 +830,22 @@ fn append_graphics(
                 };
                 let metadata_sub_index =
                     matches!(kind, PcbGraphicKind::Line | PcbGraphicKind::Arc).then_some(sub_index);
+                let child_index =
+                    if matches!(kind, PcbGraphicKind::Ellipse | PcbGraphicKind::EllipseArc) {
+                        let assigned = poly_index;
+                        poly_index += 1;
+                        assigned
+                    } else {
+                        index
+                    };
                 append_child_geometry(
                     context,
                     ChildDescriptor {
                         source_uuid: graphic.graphic.uuid.as_deref(),
                         data_ref,
                         primitive: "footprint-graphic",
-                        object_id: &format!("{graphic_kind}:{index}"),
-                        index,
+                        object_id: &format!("{graphic_kind}:{child_index}"),
+                        index: child_index,
                         sub_index: metadata_sub_index,
                         layer,
                         text_role: None,

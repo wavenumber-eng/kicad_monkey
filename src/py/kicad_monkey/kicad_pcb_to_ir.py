@@ -500,12 +500,13 @@ def _text_op_from_render_cache_request(
     effects: Any,
     *,
     footprint: "Footprint | None" = None,
+    file_version: int | None = None,
 ) -> KiCadPlotterOp | None:
     params = request.text_params
     if params is None:
         return None
 
-    kwargs = _effects_to_text_kwargs(effects)
+    kwargs = _effects_to_text_kwargs(effects, file_version=file_version)
     op = KiCadPlotterOp.text(
         x=mm_to_nm(float(getattr(params, "position_x", 0.0))),
         y=mm_to_nm(float(getattr(params, "position_y", 0.0))),
@@ -578,7 +579,7 @@ def _kicad_knockout_box(
     return [_kicad_rotate_point(corner, origin, angle_deg) for corner in corners]
 
 
-def _knockout_margin_nm(font: Any) -> int:
+def _knockout_margin_nm(font: Any, *, file_version: int | None = None) -> int:
     """KiCad 10.0.8's knockout margin in nm, with its integer rounding.
 
     The pen (``GetEffectiveTextPenWidth``, common/eda_text.cpp:424-442) clamped
@@ -586,10 +587,20 @@ def _knockout_margin_nm(font: Any) -> int:
     common/gr_text.cpp:73-96), then the larger of half the pen and a ninth of
     the text height (``GetKnockoutTextMargin``, include/gr_text.h:95-98).
     """
+    from .kicad_ellipse_math import effective_stroke_thickness_mm
+
     size_x = mm_to_nm(float(font.size_x))
     size_y = mm_to_nm(float(font.size_y))
+    eff_mm = effective_stroke_thickness_mm(
+        getattr(font, "thickness", None),
+        float(font.size_x),
+        float(font.size_y),
+        bold=bool(getattr(font, "bold", False)),
+        face=getattr(font, "face", None),
+        file_version=file_version,
+    )
     pen = min(
-        mm_to_nm(float(font.effective_thickness)),
+        mm_to_nm(eff_mm),
         _kiround(min(abs(size_x), abs(size_y)) * 0.25),
     )
     return max(_kiround(pen / 2.0), _kiround(size_y / 9.0))
@@ -816,7 +827,8 @@ def gr_text_to_op(text: "GrText", board: "KiCadPcb | None" = None) -> KiCadPlott
     """
     if getattr(text, "hide", False) or not getattr(text, "text", ""):
         return None
-    kwargs = _effects_to_text_kwargs(text.effects)
+    file_version = getattr(board, "version", None) if board is not None else None
+    kwargs = _effects_to_text_kwargs(text.effects, file_version=file_version)
     font = text.effects.font if text.effects else None
     cache_request = None
     resolved_text = (
@@ -865,7 +877,7 @@ def gr_text_to_op(text: "GrText", board: "KiCadPcb | None" = None) -> KiCadPlott
         # ``GetDrawRotation`` its angle (pcbnew/pcb_text.cpp:219-238).
         op = _apply_knockout_to_text_op(
             op,
-            knockout_margin_nm=_knockout_margin_nm(text.font),
+            knockout_margin_nm=_knockout_margin_nm(text.font, file_version=file_version),
             frame_angle_deg=float(getattr(text, "at_angle", 0.0)),
         )
     return op
@@ -1349,6 +1361,30 @@ def gr_curve_to_record(curve: "GrCurve") -> KiCadPlotterRecord:
     )
 
 
+def gr_ellipse_to_record(ellipse: Any) -> KiCadPlotterRecord:
+    from .kicad_footprint_to_ir import fp_ellipse_to_ops
+
+    return KiCadPlotterRecord(
+        uuid=ellipse.uuid or "",
+        kind="gr_poly",
+        object_id="gr_ellipse",
+        operations=[_op_with_pcb_layer(op, ellipse.layer) for op in fp_ellipse_to_ops(ellipse)],
+        extras={"layer": ellipse.layer},
+    )
+
+
+def gr_ellipse_arc_to_record(earc: Any) -> KiCadPlotterRecord:
+    from .kicad_footprint_to_ir import fp_ellipse_arc_to_ops
+
+    return KiCadPlotterRecord(
+        uuid=earc.uuid or "",
+        kind="gr_poly",
+        object_id="gr_ellipse_arc",
+        operations=[_op_with_pcb_layer(op, earc.layer) for op in fp_ellipse_arc_to_ops(earc)],
+        extras={"layer": earc.layer},
+    )
+
+
 def gr_text_to_record(text: "GrText", board: "KiCadPcb | None" = None) -> KiCadPlotterRecord:
     op = gr_text_to_op(text, board=board)
     return KiCadPlotterRecord(
@@ -1370,11 +1406,13 @@ def gr_text_box_to_ops(
 ) -> list[KiCadPlotterOp]:
     """Convert a board-level ``gr_text_box`` into optional border and text ops."""
     variables = board_text_variables(board) if board is not None else None
+    file_version = getattr(board, "version", None) if board is not None else None
     ops = fp_text_box_to_ops(
         text_box,
         variables=variables,
         default_h_align=KiCadHorizAlign.CENTER,
         default_v_align=KiCadVertAlign.CENTER,
+        file_version=file_version,
     )
     font = text_box.effects.font if text_box.effects else None
     if not (font and font.face):
@@ -2189,6 +2227,7 @@ def table_cell_text_to_op(
     if not cell.text or cell.effects is None:
         return None
     font = cell.effects.font if cell.effects else None
+    file_version = getattr(board, "version", None) if board is not None else None
     if not (cell.render_cache or (font and font.face)):
         return None
     request = render_cache_request_for_table_cell(
@@ -2198,9 +2237,15 @@ def table_cell_text_to_op(
         object_path=object_path,
         include_text_params=bool(font and font.face),
     )
-    op = _text_op_from_render_cache_request(request, cell.effects)
+    op = _text_op_from_render_cache_request(request, cell.effects, file_version=file_version)
     if op is None:
         return None
+    if getattr(cell, "knockout", False) and font is not None:
+        op = _apply_knockout_to_text_op(
+            op,
+            knockout_margin_nm=_knockout_margin_nm(font, file_version=file_version),
+            frame_angle_deg=float(getattr(cell, "angle", 0.0) or 0.0),
+        )
     return _op_with_pcb_layer(op, cell.layer)
 
 
@@ -2327,7 +2372,19 @@ def _dimension_stroke_text_ops(
         mirror=mirror,
         italic=bool(font.italic),
     )
-    thickness_nm = mm_to_nm(font.effective_thickness)
+    from .kicad_ellipse_math import current_file_version, effective_stroke_thickness_mm
+
+    eff_version = current_file_version()
+    thickness_nm = mm_to_nm(
+        effective_stroke_thickness_mm(
+            font.thickness,
+            float(font.size_x),
+            float(font.size_y),
+            bold=bool(font.bold),
+            face=font.face,
+            file_version=eff_version,
+        )
+    )
     ops: list[KiCadPlotterOp] = []
     for polyline in polylines:
         if len(polyline) < 2:
@@ -3089,6 +3146,49 @@ def pcb_footprint_to_record(
             if use_prescale:
                 prescaled_indices.add(len(ops))
             ops.append(_op_with_pcb_layer(op, curve.layer))
+    poly_index = len(getattr(footprint, "fp_polys", ()) or ())
+    for ellipse in getattr(footprint, "fp_ellipses", ()) or ():
+        from .kicad_footprint_to_ir import fp_ellipse_to_ops
+
+        e_ops = fp_ellipse_to_ops(ellipse, scale=fp_scale)
+        for raw_op in e_ops:
+            op = _op_with_footprint_graphic_metadata(
+                raw_op,
+                footprint,
+                ellipse,
+                data_ref="fp_poly",
+                graphic_kind="poly",
+                object_id=f"poly:{poly_index}",
+                index=poly_index,
+                sub_index=None,
+                layer=ellipse.layer,
+                component_attrs=component_attrs,
+            )
+            poly_index += 1
+            if not tf.is_unit_scale:
+                prescaled_indices.add(len(ops))
+            ops.append(_op_with_pcb_layer(op, ellipse.layer))
+    for earc in getattr(footprint, "fp_ellipse_arcs", ()) or ():
+        from .kicad_footprint_to_ir import fp_ellipse_arc_to_ops
+
+        ea_ops = fp_ellipse_arc_to_ops(earc, scale=fp_scale)
+        for raw_op in ea_ops:
+            op = _op_with_footprint_graphic_metadata(
+                raw_op,
+                footprint,
+                earc,
+                data_ref="fp_poly",
+                graphic_kind="poly",
+                object_id=f"poly:{poly_index}",
+                index=poly_index,
+                sub_index=None,
+                layer=earc.layer,
+                component_attrs=component_attrs,
+            )
+            poly_index += 1
+            if not tf.is_unit_scale:
+                prescaled_indices.add(len(ops))
+            ops.append(_op_with_pcb_layer(op, earc.layer))
     for pad_index, pad in enumerate(footprint.pads):
         pad_orient_offset = -float(getattr(footprint, "at_angle", 0.0) or 0.0)
         flashed_layers = (
@@ -3187,6 +3287,29 @@ def pcb_to_ir(
     footprint contributes one record with all of its properties /
     fp_texts / graphics / pads in canonical footprint order.
     """
+    from .kicad_ellipse_math import reset_active_file_version, set_active_file_version
+
+    token = set_active_file_version(getattr(pcb, "version", None))
+    try:
+        return _pcb_to_ir_inner(
+            pcb,
+            source_path=source_path,
+            document_id=document_id,
+            primary_errors=primary_errors,
+            layer_flash_resolver=layer_flash_resolver,
+        )
+    finally:
+        reset_active_file_version(token)
+
+
+def _pcb_to_ir_inner(
+    pcb: "KiCadPcb",
+    *,
+    source_path: str | None = None,
+    document_id: str | None = None,
+    primary_errors=None,
+    layer_flash_resolver: PcbLayerFlashResolver | None = None,
+) -> KiCadPlotterDocument:
     records: list[KiCadPlotterRecord] = []
     net_table = pcb.net_table()
     net_name_to_classes = _net_class_snapshot(pcb)
@@ -3205,6 +3328,10 @@ def pcb_to_ir(
         records.append(gr_poly_to_record(poly))
     for curve in pcb.gr_curves:
         records.append(gr_curve_to_record(curve))
+    for ellipse in getattr(pcb, "gr_ellipses", ()) or ():
+        records.append(gr_ellipse_to_record(ellipse))
+    for earc in getattr(pcb, "gr_ellipse_arcs", ()) or ():
+        records.append(gr_ellipse_arc_to_record(earc))
     for text in pcb.gr_texts:
         records.append(gr_text_to_record(text, board=pcb))
     for text_box in getattr(pcb, "gr_text_boxes", []) or []:

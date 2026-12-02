@@ -272,7 +272,7 @@ def effective_uuid_text(text: str) -> tuple[str, list[RepeatedUuid]]:
                     and len(heads) == 4
                     and (version or 0) < PIN_UUID_MIN_VERSION
                 )
-                pending_uuid = "" if (old_pin or parent == "ellipse") else parent
+                pending_uuid = "" if (old_pin or parent in ("ellipse", "ellipse_arc")) else parent
             continue
         if pending_version:
             pending_version = False

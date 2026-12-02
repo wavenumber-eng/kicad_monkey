@@ -250,6 +250,14 @@ fn emit_text_item(
         return;
     }
     let (h_align, v_align, mirrored) = parse_justify(&spec.effects.justify);
+    let effective_thick = kicad_monkey_core::ellipse_math::effective_v11_bold_stroke_width_mm(
+        font.thickness.filter(|&t| t > 0.0),
+        size_x,
+        size_y,
+        font.bold,
+        font.face.as_deref(),
+        kicad_monkey_core::ellipse_math::active_file_version(),
+    );
     let request = StrokeTextRequest {
         text: spec.text,
         position_x_mm: spec.x_mm,
@@ -262,7 +270,7 @@ fn emit_text_item(
         mirrored,
         italic: font.italic,
         bold: font.bold,
-        stroke_width_mm: font.thickness.filter(|&t| t > 0.0),
+        stroke_width_mm: Some(effective_thick),
     };
     let line_spacing = font.line_spacing.filter(|&s| s.is_finite() && s > 0.0);
     let Ok(output) =

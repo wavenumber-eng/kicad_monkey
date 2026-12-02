@@ -1389,13 +1389,13 @@ def _scan_footprint_file_models(
     selector = SexpSelector(
         heads={"embedded_files", "model"},
         min_depth=1,
-        max_depth=1,
+        max_depth=2,
     )
     for span in iter_sexp_form_spans(text, selector, source_path=path):
         sexp = span.parse()
         if not isinstance(sexp, list) or not sexp:
             continue
-        if sexp[0] == "model":
+        if sexp[0] == "model" and not Model.is_extruded_sexp(sexp):
             models.append(Model.from_sexp(sexp))
         elif sexp[0] == "embedded_files":
             for child in sexp[1:]:

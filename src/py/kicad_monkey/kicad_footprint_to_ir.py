@@ -382,6 +382,96 @@ def fp_poly_to_ops(poly: "FpPoly") -> list[KiCadPlotterOp]:
     return [fp_poly_to_op(poly)]
 
 
+def fp_ellipse_to_ops(
+    ellipse: Any,
+    *,
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> list[KiCadPlotterOp]:
+    """Convert an :class:`FpEllipse` (or :class:`GrEllipse`) into a ``PlotPoly`` op."""
+    from .kicad_ellipse_math import sample_ellipse_points_mm
+
+    sx, sy = scale
+    pts = sample_ellipse_points_mm(
+        float(ellipse.center_x),
+        float(ellipse.center_y),
+        float(ellipse.major_radius),
+        float(ellipse.minor_radius),
+        float(ellipse.rotation_angle),
+        close=True,
+    )
+    if len(pts) < 3:
+        return []
+    lin_scale = 0.5 * (abs(sx) + abs(sy))
+    width_nm = max(0, int(round(stroke_width_nm(ellipse.stroke) * lin_scale)))
+    nm_pts = [(mm_to_nm(x * sx), mm_to_nm(y * sy)) for x, y in pts]
+    return [
+        KiCadPlotterOp.plot_poly(
+            points=nm_pts,
+            fill=fp_fill_to_kicad_fill(ellipse.fill),
+            width_nm=width_nm,
+        )
+    ]
+
+
+def fp_ellipse_arc_to_ops(
+    arc: Any,
+    *,
+    scale: tuple[float, float] = (1.0, 1.0),
+) -> list[KiCadPlotterOp]:
+    """Convert an :class:`FpEllipseArc` (or :class:`GrEllipseArc`) into ``PlotPoly`` + line-ending ops."""
+    from .kicad_ellipse_math import sample_ellipse_points_mm
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        polyline_tangents,
+        shorten_polyline_mm,
+    )
+
+    sx, sy = scale
+    pts = sample_ellipse_points_mm(
+        float(arc.center_x),
+        float(arc.center_y),
+        float(arc.major_radius),
+        float(arc.minor_radius),
+        float(arc.rotation_angle),
+        float(arc.start_angle),
+        float(arc.end_angle),
+        close=False,
+    )
+    if len(pts) < 2:
+        return []
+    spts = [(x * sx, y * sy) for x, y in pts]
+    lin_scale = 0.5 * (abs(sx) + abs(sy))
+    width_nm = max(0, int(round(stroke_width_nm(arc.stroke) * lin_scale)))
+    s_sh = getattr(arc, "start_shape", None)
+    e_sh = getattr(arc, "end_shape", None)
+    if has_active_endings(s_sh, e_sh):
+        tangents = polyline_tangents(spts)
+        if tangents is not None:
+            lw_mm = width_nm / 1_000_000.0
+            short = shorten_polyline_mm(spts, s_sh, e_sh, lw_mm)
+            ops: list[KiCadPlotterOp] = []
+            if short is not None and len(short) >= 2:
+                ops.append(
+                    KiCadPlotterOp.plot_poly(
+                        points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
+                        fill=KiCadFillType.NO_FILL,
+                        width_nm=width_nm,
+                    )
+                )
+            st, et = tangents
+            ops.extend(line_ending_plot_poly_ops(spts[0], st, s_sh, lw_mm))
+            ops.extend(line_ending_plot_poly_ops(spts[-1], et, e_sh, lw_mm))
+            return ops
+    return [
+        KiCadPlotterOp.plot_poly(
+            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in spts],
+            fill=KiCadFillType.NO_FILL,
+            width_nm=width_nm,
+        )
+    ]
+
+
 def fp_curve_to_ops(
     curve: Any,
     *,
@@ -450,6 +540,7 @@ def fp_text_to_op(
     text: "FpText",
     *,
     variables: dict[str, str] | None = None,
+    file_version: int | None = None,
 ) -> KiCadPlotterOp | None:
     """
     Convert an :class:`FpText` into a ``Text`` op.
@@ -460,7 +551,7 @@ def fp_text_to_op(
     resolved_text = _resolved_fp_text_value(text.text_type, text.text, variables)
     if text.hide or not resolved_text:
         return None
-    kwargs = _effects_to_text_kwargs(text.effects)
+    kwargs = _effects_to_text_kwargs(text.effects, file_version=file_version)
     return KiCadPlotterOp.text(
         x=mm_to_nm(text.at_x),
         y=mm_to_nm(text.at_y),
@@ -476,10 +567,11 @@ def fp_text_box_to_ops(
     variables: dict[str, str] | None = None,
     default_h_align: KiCadHorizAlign = KiCadHorizAlign.LEFT,
     default_v_align: KiCadVertAlign = KiCadVertAlign.TOP,
+    file_version: int | None = None,
 ) -> List[KiCadPlotterOp]:
     """Convert an ``fp_text_box`` into optional border and text ops."""
     ops: List[KiCadPlotterOp] = []
-    if text_box.border:
+    if getattr(text_box, "border", False):
         ops.append(
             KiCadPlotterOp.rect(
                 x1=mm_to_nm(text_box.start_x),
@@ -497,7 +589,7 @@ def fp_text_box_to_ops(
     if not text_box.text:
         return ops
 
-    kwargs = _effects_to_text_kwargs(text_box.effects)
+    kwargs = _effects_to_text_kwargs(text_box.effects, file_version=file_version)
     h_align = kwargs.get("h_align", default_h_align)
     v_align = kwargs.get("v_align", default_v_align)
     kwargs["h_align"] = h_align
@@ -573,7 +665,11 @@ def _wrap_text_box_lines(
     return lines
 
 
-def property_to_op(prop: "Property") -> KiCadPlotterOp | None:
+def property_to_op(
+    prop: "Property",
+    *,
+    file_version: int | None = None,
+) -> KiCadPlotterOp | None:
     """
     Convert a footprint :class:`Property` into a ``Text`` op.
 
@@ -582,7 +678,7 @@ def property_to_op(prop: "Property") -> KiCadPlotterOp | None:
     """
     if prop.hide or not prop.value or not getattr(prop, "graphical", True):
         return None
-    kwargs = _effects_to_text_kwargs(prop.effects)
+    kwargs = _effects_to_text_kwargs(prop.effects, file_version=file_version)
     return KiCadPlotterOp.text(
         x=mm_to_nm(prop.at_x),
         y=mm_to_nm(prop.at_y),
@@ -1066,6 +1162,12 @@ def footprint_to_record(footprint: "KiCadFootprint", *, primary_errors=None) -> 
     for curve in getattr(footprint, "fp_curves", ()) or ():
         for op in fp_curve_to_ops(curve):
             ops.append(_op_with_layer(op, curve.layer))
+    for ellipse in getattr(footprint, "fp_ellipses", ()) or ():
+        for op in fp_ellipse_to_ops(ellipse):
+            ops.append(_op_with_layer(op, ellipse.layer))
+    for earc in getattr(footprint, "fp_ellipse_arcs", ()) or ():
+        for op in fp_ellipse_arc_to_ops(earc):
+            ops.append(_op_with_layer(op, earc.layer))
     for pad in footprint.pads:
         ops.extend(
             _op_with_pad_mask_hints(
@@ -1109,7 +1211,13 @@ def footprint_to_ir(
     geometry op for the footprint, in KiCad's canonical emit order.
     A footprint has no unit/style axis, so a single record is sufficient.
     """
-    record = footprint_to_record(footprint)
+    from .kicad_ellipse_math import reset_active_file_version, set_active_file_version
+
+    token = set_active_file_version(getattr(footprint, "version", None))
+    try:
+        record = footprint_to_record(footprint)
+    finally:
+        reset_active_file_version(token)
     return KiCadPlotterDocument(
         records=[record],
         source_path=source_path,

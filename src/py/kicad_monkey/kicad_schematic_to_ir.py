@@ -2734,6 +2734,7 @@ def _graphic_shape_style(stroke, fill) -> tuple[KiCadLineStyle, int, str | None,
 def schematic_polyline_to_ops(poly: "SchPolyline") -> List[KiCadPlotterOp]:
     if len(poly.points) < 2:
         return []
+    from .kicad_ellipse_math import normalize_filled_polyline_points
     from .kicad_line_ending import (
         has_active_endings,
         line_ending_plot_poly_ops,
@@ -2744,18 +2745,22 @@ def schematic_polyline_to_ops(poly: "SchPolyline") -> List[KiCadPlotterOp]:
     line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
         poly.stroke, poly.fill
     )
+    fill_mode = sym_fill_to_kicad_fill(poly.fill.type)
+    pts = normalize_filled_polyline_points(
+        poly.points, is_filled=fill_mode != KiCadFillType.NO_FILL
+    )
     start_shape = getattr(poly, "start_shape", None)
     end_shape = getattr(poly, "end_shape", None)
-    tangents = polyline_tangents(poly.points) if has_active_endings(start_shape, end_shape) else None
+    tangents = polyline_tangents(pts) if has_active_endings(start_shape, end_shape) else None
     if tangents is not None:
         lw_mm = width_nm / 1_000_000.0
-        short = shorten_polyline_mm(poly.points, start_shape, end_shape, lw_mm)
+        short = shorten_polyline_mm(pts, start_shape, end_shape, lw_mm)
         ops: List[KiCadPlotterOp] = []
         if short is not None and len(short) >= 2:
             body_op = styled_plotter_op(
                 KiCadPlotterOp.plot_poly(
                     points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
-                    fill=sym_fill_to_kicad_fill(poly.fill.type),
+                    fill=fill_mode,
                     width_nm=width_nm,
                 ),
                 stroke_color=stroke_color,
@@ -2766,20 +2771,20 @@ def schematic_polyline_to_ops(poly: "SchPolyline") -> List[KiCadPlotterOp]:
         st, et = tangents
         ops.extend(
             line_ending_plot_poly_ops(
-                poly.points[0], st, start_shape, lw_mm, stroke_color=stroke_color
+                pts[0], st, start_shape, lw_mm, stroke_color=stroke_color
             )
         )
         ops.extend(
             line_ending_plot_poly_ops(
-                poly.points[-1], et, end_shape, lw_mm, stroke_color=stroke_color
+                pts[-1], et, end_shape, lw_mm, stroke_color=stroke_color
             )
         )
         return ops
 
     op = styled_plotter_op(
         KiCadPlotterOp.plot_poly(
-            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in poly.points],
-            fill=sym_fill_to_kicad_fill(poly.fill.type),
+            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in pts],
+            fill=fill_mode,
             width_nm=width_nm,
         ),
         stroke_color=stroke_color,
@@ -2881,6 +2886,96 @@ def schematic_circle_to_ops(circle: "SchCircle") -> List[KiCadPlotterOp]:
             cy=mm_to_nm(circle.center_y),
             diameter_nm=mm_to_nm(circle.radius * 2.0),
             fill=sym_fill_to_kicad_fill(circle.fill.type),
+            width_nm=width_nm,
+        ),
+        stroke_color=stroke_color,
+        fill_color=fill_color,
+        line_style=line_style,
+    )
+    return _split_graphic_fill_outline_op(op)
+
+
+def schematic_ellipse_to_ops(ellipse: Any) -> List[KiCadPlotterOp]:
+    from .kicad_ellipse_math import sample_ellipse_points_mm
+
+    pts = sample_ellipse_points_mm(
+        float(ellipse.center_x),
+        float(ellipse.center_y),
+        float(ellipse.major_radius),
+        float(ellipse.minor_radius),
+        float(ellipse.rotation_angle),
+        close=True,
+    )
+    if len(pts) < 3:
+        return []
+    line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
+        ellipse.stroke, ellipse.fill
+    )
+    op = styled_plotter_op(
+        KiCadPlotterOp.plot_poly(
+            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in pts],
+            fill=sym_fill_to_kicad_fill(ellipse.fill.type),
+            width_nm=width_nm,
+        ),
+        stroke_color=stroke_color,
+        fill_color=fill_color,
+        line_style=line_style,
+    )
+    return _split_graphic_fill_outline_op(op)
+
+
+def schematic_ellipse_arc_to_ops(earc: Any) -> List[KiCadPlotterOp]:
+    from .kicad_ellipse_math import sample_ellipse_points_mm
+    from .kicad_line_ending import (
+        has_active_endings,
+        line_ending_plot_poly_ops,
+        polyline_tangents,
+        shorten_polyline_mm,
+    )
+
+    pts = sample_ellipse_points_mm(
+        float(earc.center_x),
+        float(earc.center_y),
+        float(earc.major_radius),
+        float(earc.minor_radius),
+        float(earc.rotation_angle),
+        float(earc.start_angle),
+        float(earc.end_angle),
+        close=False,
+    )
+    if len(pts) < 2:
+        return []
+    line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
+        earc.stroke, earc.fill
+    )
+    s_sh = getattr(earc, "start_shape", None)
+    e_sh = getattr(earc, "end_shape", None)
+    if has_active_endings(s_sh, e_sh):
+        tangents = polyline_tangents(pts)
+        if tangents is not None:
+            lw_mm = width_nm / 1_000_000.0
+            short = shorten_polyline_mm(pts, s_sh, e_sh, lw_mm)
+            ops: List[KiCadPlotterOp] = []
+            if short is not None and len(short) >= 2:
+                body_op = styled_plotter_op(
+                    KiCadPlotterOp.plot_poly(
+                        points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
+                        fill=sym_fill_to_kicad_fill(earc.fill.type),
+                        width_nm=width_nm,
+                    ),
+                    stroke_color=stroke_color,
+                    fill_color=fill_color,
+                    line_style=line_style,
+                )
+                ops.extend(_split_graphic_fill_outline_op(body_op))
+            st, et = tangents
+            ops.extend(line_ending_plot_poly_ops(pts[0], st, s_sh, lw_mm, stroke_color=stroke_color))
+            ops.extend(line_ending_plot_poly_ops(pts[-1], et, e_sh, lw_mm, stroke_color=stroke_color))
+            return ops
+    op = styled_plotter_op(
+        KiCadPlotterOp.plot_poly(
+            points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in pts],
+            fill=sym_fill_to_kicad_fill(earc.fill.type),
             width_nm=width_nm,
         ),
         stroke_color=stroke_color,
@@ -3638,11 +3733,13 @@ def _placed_pin_to_ops_kicad_plot(
                 num_y = midpoint_y
                 kwargs["v_align"] = KiCadVertAlign.TOP
 
+            from .kicad_pin_maps import format_stacked_pin_display
+
             ops.append(
                 KiCadPlotterOp.text(
                     x=num_x,
                     y=num_y,
-                    text=pin.number,
+                    text=format_stacked_pin_display(pin.number),
                     orient_deg=text_orient,
                     **kwargs,
                 )
@@ -5318,6 +5415,30 @@ def _append_schematic_graphics_records(
         catch.keep(records, "rectangle", rect, lambda: _graphic_rectangle_record(rect))
     for bez in getattr(schematic, "beziers", ()) or ():
         catch.keep(records, "bezier", bez, lambda: _graphic_bezier_record(bez))
+    for ellipse in getattr(schematic, "ellipses", ()) or ():
+        catch.keep(
+            records,
+            "ellipse",
+            ellipse,
+            lambda: KiCadPlotterRecord(
+                uuid=ellipse.uuid or "",
+                kind="graphic_polyline",
+                object_id=ellipse.uuid or "",
+                operations=schematic_ellipse_to_ops(ellipse),
+            ),
+        )
+    for earc in getattr(schematic, "ellipse_arcs", ()) or ():
+        catch.keep(
+            records,
+            "ellipse_arc",
+            earc,
+            lambda: KiCadPlotterRecord(
+                uuid=earc.uuid or "",
+                kind="graphic_polyline",
+                object_id=earc.uuid or "",
+                operations=schematic_ellipse_arc_to_ops(earc),
+            ),
+        )
     for area in getattr(schematic, "rule_areas", ()) or ():
         catch.keep(records, "rule_area", area, lambda: _rule_area_record(area))
     for img in getattr(schematic, "images", ()) or ():
@@ -5442,6 +5563,39 @@ def schematic_to_ir(
     Coordinates are KiCad internal-unit nm; the Y axis is "down" (no
     flip — schematic file coords are already screen-Y).
     """
+    from .kicad_ellipse_math import reset_active_file_version, set_active_file_version
+
+    token = set_active_file_version(getattr(schematic, "version", None))
+    try:
+        return _schematic_to_ir_inner(
+            schematic,
+            source_path=source_path,
+            document_id=document_id,
+            sheet_index=sheet_index,
+            sheet_count=sheet_count,
+            sheet_path=sheet_path,
+            sheet_instance_path=sheet_instance_path,
+            sheet_name=sheet_name,
+            project_vars=project_vars,
+            diagnostics=diagnostics,
+        )
+    finally:
+        reset_active_file_version(token)
+
+
+def _schematic_to_ir_inner(
+    schematic: "KiCadSchematic",
+    *,
+    source_path: Optional[str] = None,
+    document_id: Optional[str] = None,
+    sheet_index: int = 1,
+    sheet_count: int = 1,
+    sheet_path: str = "/",
+    sheet_instance_path: Optional[str] = None,
+    sheet_name: str = "",
+    project_vars: Optional[dict] = None,
+    diagnostics: Optional[list] = None,
+) -> KiCadPlotterDocument:
     _register_embedded_fonts_for_schematic(schematic, source_path)
     (
         text_offset_ratio,

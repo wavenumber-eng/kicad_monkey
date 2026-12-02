@@ -33,7 +33,9 @@ pub mod compiled_schematic_graph;
 pub mod configuration;
 pub mod design_json;
 pub mod document_metadata;
+pub mod ellipse_math;
 mod embedded_resource;
+pub mod extruded_outline;
 pub mod schematic_annotation_source;
 pub mod schematic_connection_source;
 pub mod schematic_documentation_source;
@@ -49,6 +51,7 @@ pub mod footprint_plot_contract;
 mod footprint_plotter_text;
 mod footprint_text;
 pub mod line_ending;
+pub mod pin_maps;
 mod source_arc;
 mod source_dimension;
 mod source_font;
@@ -191,19 +194,20 @@ pub use model_resolution::{
 pub use pcb::{
     PcbAnnularRingStats, PcbBarcode, PcbBoardMetadata, PcbBoardText, PcbBoardVariant,
     PcbComponentClassRef, PcbCounts, PcbDimension, PcbDocument, PcbDrillLayerSpan,
-    PcbDrillProperties, PcbEdit, PcbEmbeddedFile, PcbFamily, PcbFootprint, PcbFootprintGraphic,
-    PcbFootprintMemberOwner, PcbFootprintPrimaryBatch, PcbFootprintPrimaryFieldResults,
-    PcbFootprintProperty, PcbFootprintText, PcbFootprintTextBox, PcbFootprintTransform,
-    PcbFootprintZone, PcbFrontBackOptionalBool, PcbGeneratedItem, PcbGraphic, PcbGraphicKind,
-    PcbGroup, PcbHole, PcbHoleOwner, PcbHoleShape, PcbImage, PcbLayer, PcbLimits,
-    PcbModelReference, PcbNet, PcbNetRef, PcbPad, PcbPadCustomOptions, PcbPadCustomPrimitive,
-    PcbPadDrill, PcbPadNameGroup, PcbPadPolygonPoint, PcbPadPrimitiveGeometry, PcbPadstack,
-    PcbPadstackLayer, PcbPoint, PcbPolygonPoint, PcbPostMachiningProperties, PcbProfileOwner,
-    PcbProfilePrimitive, PcbProperty, PcbResolvedPadCopperLayer, PcbRoutingArc, PcbSegment,
-    PcbSelection, PcbSetup, PcbStackup, PcbStackupLayer, PcbStackupSubLayer, PcbTable,
-    PcbTableCell, PcbTeardropParameters, PcbVia, PcbViaStack, PcbViaStackLayer, PcbView, PcbZone,
-    PcbZoneFilledPolygon, PcbZoneKeepout, PcbZoneLayerConnections, PcbZoneLayerProperty,
-    PcbZonePlacement, PcbZonePlacementSource, PcbZonePolygon, resolve_pad_copper_layer,
+    PcbDrillProperties, PcbEdit, PcbEmbeddedFile, PcbExtrudedLayer, PcbExtrudedModel, PcbFamily,
+    PcbFootprint, PcbFootprintGraphic, PcbFootprintMemberOwner, PcbFootprintPrimaryBatch,
+    PcbFootprintPrimaryFieldResults, PcbFootprintProperty, PcbFootprintText, PcbFootprintTextBox,
+    PcbFootprintTransform, PcbFootprintZone, PcbFrontBackOptionalBool, PcbGeneratedItem,
+    PcbGraphic, PcbGraphicKind, PcbGroup, PcbHole, PcbHoleOwner, PcbHoleShape, PcbImage, PcbLayer,
+    PcbLimits, PcbModelReference, PcbNet, PcbNetRef, PcbPad, PcbPadCustomOptions,
+    PcbPadCustomPrimitive, PcbPadDrill, PcbPadNameGroup, PcbPadPolygonPoint,
+    PcbPadPrimitiveGeometry, PcbPadstack, PcbPadstackLayer, PcbPoint, PcbPolygonPoint,
+    PcbPostMachiningProperties, PcbProfileOwner, PcbProfilePrimitive, PcbProperty,
+    PcbResolvedPadCopperLayer, PcbRoutingArc, PcbSegment, PcbSelection, PcbSetup, PcbStackup,
+    PcbStackupLayer, PcbStackupSubLayer, PcbTable, PcbTableCell, PcbTeardropParameters, PcbVia,
+    PcbViaStack, PcbViaStackLayer, PcbView, PcbZone, PcbZoneFilledPolygon, PcbZoneKeepout,
+    PcbZoneLayerConnections, PcbZoneLayerProperty, PcbZonePlacement, PcbZonePlacementLink,
+    PcbZonePlacementSource, PcbZonePolygon, resolve_pad_copper_layer,
 };
 pub use pcb_authoring::{
     AuthoredBackdrill, AuthoredBarcode, AuthoredBarcodeEccLevel, AuthoredBarcodeKind,

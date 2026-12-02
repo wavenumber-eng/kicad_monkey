@@ -446,7 +446,14 @@ pub(super) fn text_style(
         .unwrap_or_else(|| role_color.to_owned());
     let explicit_thickness = effects.font.thickness;
     let mut pen_width_nm = match explicit_thickness {
-        Some(value) if value > 0.0 => mm_to_nm(value)?,
+        Some(value) if value > 0.0 => crate::ellipse_math::apply_v11_bold_stroke_multiplier_nm(
+            mm_to_nm(value)?,
+            size_x_nm,
+            size_y_nm,
+            effects.font.bold,
+            effects.font.face.as_deref(),
+            crate::ellipse_math::active_file_version(),
+        ),
         _ if effects.font.bold => round_to_100(size_x_nm as f64 / 5.0)?,
         _ => DEFAULT_TEXT_PEN_WIDTH_NM,
     };

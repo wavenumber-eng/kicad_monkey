@@ -77,6 +77,7 @@ pub struct SchematicDocumentationTableCell<'a> {
     pub frame: Result<SchematicDocumentationNativeBoxFrame, SourceBundleError>,
     pub stroke: Result<Option<SchematicDocumentationStroke>, SourceBundleError>,
     pub fill: Result<Option<SchematicDocumentationFill>, SourceBundleError>,
+    pub knockout: Result<Option<bool>, SourceBundleError>,
     pub flags: Result<SchematicDocumentationFlags, SourceBundleError>,
 }
 
@@ -168,6 +169,7 @@ impl<'a> SchematicDocumentationReader<'_, 'a> {
             facet(native_head.and_then(|()| native_box::native_frame(&fields, &mut self.budget)))?;
         let stroke = facet(facts::stroke(&fields, &mut self.budget))?;
         let fill = facet(facts::fill(&fields, &mut self.budget))?;
+        let knockout = facet(facts::optional_flag(&fields, "knockout", &mut self.budget))?;
         let flags = facet(facts::flags(&fields, &mut self.budget))?;
         Ok(SchematicDocumentationTableCell {
             selector: source.selector(),
@@ -178,6 +180,7 @@ impl<'a> SchematicDocumentationReader<'_, 'a> {
             frame,
             stroke,
             fill,
+            knockout,
             flags,
         })
     }

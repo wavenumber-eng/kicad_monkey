@@ -33,6 +33,20 @@ pub enum SchematicDocumentationGeometry {
         end: SchematicNativeLoadedPoint,
     },
     Bezier([SchematicNativeLoadedPoint; 4]),
+    Ellipse {
+        center: SchematicNativeLoadedPoint,
+        major_radius: SchematicNativeLoadedNumber,
+        minor_radius: SchematicNativeLoadedNumber,
+        rotation_angle_degrees: f64,
+    },
+    EllipseArc {
+        center: SchematicNativeLoadedPoint,
+        major_radius: SchematicNativeLoadedNumber,
+        minor_radius: SchematicNativeLoadedNumber,
+        rotation_angle_degrees: f64,
+        start_angle_degrees: f64,
+        end_angle_degrees: f64,
+    },
     Image {
         at: Option<SchematicNativeLoadedPoint>,
     },
@@ -323,6 +337,8 @@ pub(super) fn geometry(
             mid: required_point(fields, "mid", budget)?,
             end: required_point(fields, "end", budget)?,
         },
+        K::Ellipse => ellipse_geometry(fields, false, budget)?,
+        K::EllipseArc => ellipse_geometry(fields, true, budget)?,
         K::Image => G::Image {
             at: point(fields, "at", budget)?,
         },
@@ -334,6 +350,65 @@ pub(super) fn geometry(
             ));
         }
     }))
+}
+
+fn ellipse_geometry(
+    fields: &Fields<'_>,
+    is_arc: bool,
+    budget: &mut Budget<'_>,
+) -> Result<SchematicDocumentationGeometry, SourceBundleError> {
+    let label = if is_arc { "ellipse_arc" } else { "ellipse" };
+    let center = required_point(fields, "center", budget)?;
+    let major_radius = crate::schematic_native_load::loaded_number(
+        one_number(
+            &fields
+                .form("major_radius", budget)?
+                .ok_or_else(|| content(fields.path, format!("{label} major_radius required")))?,
+            fields.path,
+        )?,
+        fields.path,
+    )?;
+    let minor_radius = crate::schematic_native_load::loaded_number(
+        one_number(
+            &fields
+                .form("minor_radius", budget)?
+                .ok_or_else(|| content(fields.path, format!("{label} minor_radius required")))?,
+            fields.path,
+        )?,
+        fields.path,
+    )?;
+    let rotation_angle_degrees = fields
+        .form("rotation_angle", budget)?
+        .map(|form| one_number(&form, fields.path))
+        .transpose()?
+        .unwrap_or(0.0);
+    if is_arc {
+        let start_angle_degrees = fields
+            .form("start_angle", budget)?
+            .map(|form| one_number(&form, fields.path))
+            .transpose()?
+            .unwrap_or(0.0);
+        let end_angle_degrees = fields
+            .form("end_angle", budget)?
+            .map(|form| one_number(&form, fields.path))
+            .transpose()?
+            .unwrap_or(90.0);
+        Ok(SchematicDocumentationGeometry::EllipseArc {
+            center,
+            major_radius,
+            minor_radius,
+            rotation_angle_degrees,
+            start_angle_degrees,
+            end_angle_degrees,
+        })
+    } else {
+        Ok(SchematicDocumentationGeometry::Ellipse {
+            center,
+            major_radius,
+            minor_radius,
+            rotation_angle_degrees,
+        })
+    }
 }
 fn color(form: &Sexp, path: &str) -> Result<KiCadColor, SourceBundleError> {
     if list(form).len() != 5 {
@@ -431,6 +506,34 @@ pub(super) fn fill(
         .map(|form| color(form, fields.path))
         .transpose()?;
     Ok(Some(SchematicDocumentationFill { kind, color }))
+}
+pub(super) fn line_ending(
+    fields: &Fields<'_>,
+    key: &str,
+    budget: &mut Budget<'_>,
+) -> Result<Option<crate::line_ending::LineEnding>, SourceBundleError> {
+    let Some(form) = fields.form(key, budget)? else {
+        return Ok(None);
+    };
+    Ok(crate::line_ending::parse_line_ending_sexp(&form))
+}
+pub(super) fn optional_flag(
+    fields: &Fields<'_>,
+    key: &str,
+    budget: &mut Budget<'_>,
+) -> Result<Option<bool>, SourceBundleError> {
+    let Some(form) = fields.form(key, budget)? else {
+        return Ok(None);
+    };
+    match list(&form) {
+        [_] => Ok(Some(true)),
+        [_, value] => match text(value) {
+            Some("yes") => Ok(Some(true)),
+            Some("no") => Ok(Some(false)),
+            _ => Err(content(fields.path, format!("{key} requires yes/no"))),
+        },
+        _ => Err(content(fields.path, format!("{key} requires yes/no"))),
+    }
 }
 pub(super) fn effects(
     fields: &Fields<'_>,

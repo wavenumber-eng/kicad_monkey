@@ -90,6 +90,7 @@ class PadType(Enum):
     SMD = "smd"
     CONNECT = "connect"
     NP_THRU_HOLE = "np_thru_hole"
+    NON_COMPONENT = "non_component"
 
 
 class PadShape(Enum):
