@@ -4,8 +4,9 @@
 use crate::embedded_resource::decoded_data;
 use crate::embedded_resource::{EmbeddedFile, EmbeddedFileOwner, encoded_data, metadata_from_span};
 use crate::pcb::{
-    PcbExtrudedModel, PcbFootprint, PcbGraphic, PcbLimits, PcbModelReference, PcbPad, PcbZone,
-    StandaloneFootprintCounts, standalone_extruded_model_from_span, standalone_footprint_from_span,
+    PcbConstraint, PcbExtrudedModel, PcbFootprint, PcbGraphic, PcbLimits, PcbModelReference,
+    PcbPad, PcbZone, StandaloneFootprintCounts, standalone_constraint_from_span,
+    standalone_extruded_model_from_span, standalone_footprint_from_span,
     standalone_graphic_from_span, standalone_is_extruded_model_span, standalone_model_from_span,
     standalone_pad_from_span, standalone_zone_from_span,
 };
@@ -20,8 +21,8 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::ops::Range;
 
-/// Ignored ceilings, defaulting to `usize::MAX`: KiCad reads and plots boards
-/// and footprints without them (#612). Request hosts still pass caller values.
+/// Optional parse limits, defaulting to `usize::MAX` (no limit). Retained for
+/// callers that still configure explicit caps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FootprintLimits {
     pub max_source_bytes: usize,
@@ -189,6 +190,7 @@ pub struct FootprintView<'a> {
     extruded_models: Vec<FormSpan>,
     graphics: Vec<FormSpan>,
     zones: Vec<FormSpan>,
+    constraints: Vec<FormSpan>,
     embedded_files: Vec<FormSpan>,
     pad_count: usize,
     pub(crate) limits: FootprintLimits,
@@ -264,6 +266,7 @@ struct FootprintChildren {
     extruded_models: Vec<FormSpan>,
     graphics: Vec<FormSpan>,
     zones: Vec<FormSpan>,
+    constraints: Vec<FormSpan>,
     embedded_files: Vec<FormSpan>,
     pad_count: usize,
 }
@@ -349,6 +352,7 @@ impl<'a> FootprintView<'a> {
                 extruded_models: children.extruded_models,
                 graphics: children.graphics,
                 zones: children.zones,
+                constraints: children.constraints,
                 embedded_files: children.embedded_files,
                 pad_count: children.pad_count,
                 limits,
@@ -357,7 +361,7 @@ impl<'a> FootprintView<'a> {
         Ok(views)
     }
 
-    /// Decode the footprint name without materializing its child forms.
+    /// Decode the footprint name without parsing its child elements.
     pub fn name(&self) -> Result<Cow<'a, str>, Error> {
         let text = self.root.text(self.source)?;
         (|| {
@@ -439,7 +443,20 @@ impl<'a> FootprintView<'a> {
             .map(move |span| standalone_zone_from_span(self.source, span, limits))
     }
 
-    /// Inspect standalone-footprint resource declarations without decoding payloads.
+    /// Decode the footprint's KiCad 11 `(constraint ...)` entries in source order.
+    pub fn constraints(&self) -> impl Iterator<Item = Result<PcbConstraint, Error>> + '_ {
+        let limits = self.pcb_limits();
+        self.constraints
+            .iter()
+            .map(move |span| standalone_constraint_from_span(self.source, span, limits))
+    }
+
+    /// Number of KiCad 11 `(constraint ...)` entries on this standalone footprint.
+    pub fn constraint_count(&self) -> usize {
+        self.constraints.len()
+    }
+
+    /// List embedded-file declarations in the footprint without decoding their data.
     pub fn embedded_files(&self) -> impl Iterator<Item = Result<EmbeddedFile, Error>> + '_ {
         self.embedded_files.iter().map(|span| {
             metadata_from_span(self.source, span, EmbeddedFileOwner::StandaloneFootprint)
@@ -631,6 +648,7 @@ fn partition_children(
         extruded_models: Vec::new(),
         graphics: Vec::new(),
         zones: Vec::new(),
+        constraints: Vec::new(),
         embedded_files: Vec::new(),
         pad_count: 0,
     };
@@ -661,6 +679,7 @@ fn partition_children(
                 children.graphics.push(span);
             }
             (1, Some("zone")) => children.zones.push(span),
+            (1, Some("constraint")) => children.constraints.push(span),
             (2, Some("file"))
                 if span.path.ends_with(&[
                     "footprint".to_owned(),
@@ -704,6 +723,7 @@ fn footprint_child_selector(wrapped: bool) -> Selector {
         &["fp_poly"],
         &["fp_curve"],
         &["zone"],
+        &["constraint"],
         &["embedded_files", "file"],
     ];
     Selector {

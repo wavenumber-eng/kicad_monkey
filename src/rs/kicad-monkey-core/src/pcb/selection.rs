@@ -39,6 +39,10 @@ pub enum PcbFamily {
     NetChains,
     /// Board-level live drill maps (`(drill_map ...)`, KiCad v11 `20260901`).
     DrillMaps,
+    /// Board-level geometric constraints (`(constraint ...)`, KiCad v11 `20260624`).
+    Constraints,
+    /// Footprint-owned geometric constraints (`(constraint ...)`, KiCad v11 `20260624`).
+    FootprintConstraints,
 }
 
 /// A compact, allocation-free set of requested PCB families.
@@ -46,7 +50,7 @@ pub enum PcbFamily {
 pub struct PcbSelection(u64);
 
 impl PcbSelection {
-    const FAMILY_COUNT: u32 = PcbFamily::DrillMaps as u32 + 1;
+    const FAMILY_COUNT: u32 = PcbFamily::FootprintConstraints as u32 + 1;
     const ALL_MASK: u64 = (1u64 << Self::FAMILY_COUNT) - 1;
 
     pub const fn none() -> Self {
@@ -98,6 +102,7 @@ impl PcbSelection {
             | family_mask(PcbFamily::FootprintTransforms)
             | family_mask(PcbFamily::FootprintEmbeddedFiles)
             | family_mask(PcbFamily::FootprintZones)
+            | family_mask(PcbFamily::FootprintConstraints)
             | family_mask(PcbFamily::Profile),
     );
 

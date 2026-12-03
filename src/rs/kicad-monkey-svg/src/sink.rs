@@ -11,7 +11,7 @@ pub(crate) struct SvgSink {
 }
 
 impl SvgSink {
-    /// KiCad writes plots of any size, so the sink has no ceilings (#612).
+    /// KiCad writes plots of any size, so the sink imposes no size cap.
     pub(crate) fn new() -> Self {
         Self {
             output: String::new(),

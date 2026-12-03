@@ -1,4 +1,4 @@
-//! Generated transport types for KiCad Monkey operation boundaries.
+//! TypeSpec-generated wire types and validators for KiCad Monkey.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -423,7 +423,7 @@ impl fmt::Display for PositiveU32Error {
 
 impl std::error::Error for PositiveU32Error {}
 
-/// Nonempty stable ASCII identifier for font entries and oracle cases.
+/// Nonempty ASCII identifier for font entries and test cases.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
 #[serde(transparent)]
 pub struct StableTextId(String);
@@ -490,7 +490,7 @@ impl fmt::Display for StableTextIdError {
 
 impl std::error::Error for StableTextIdError {}
 
-/// Validated, payload-exclusive generic node ready for conversion by adapters.
+/// Validated generic S-expression node ready for conversion.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValidatedNode {
     List(Vec<Self>),
@@ -500,8 +500,7 @@ pub enum ValidatedNode {
     Float(f64),
 }
 
-/// A semantically validated build request. KiCad builds S-expressions of any
-/// size, so the request carries no ceilings (#612).
+/// A validated build request with no size cap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidatedBuildRequest {
     pub root: ValidatedNode,
@@ -538,7 +537,7 @@ impl From<cad_text_realization::ValidationError> for ValidationError {
     }
 }
 
-/// Enforce identity and the `Node.kind` payload union.
+/// Validate contract version headers and each `Node.kind` value.
 pub fn validate_build_request(
     request: SExpressionBuildRequestA0,
 ) -> Result<ValidatedBuildRequest, ValidationError> {

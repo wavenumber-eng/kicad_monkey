@@ -20,11 +20,13 @@ from kicad_cruncher._cruncher_console import CruncherUI
 from kicad_cruncher.config_json import load_json_config
 from kicad_cruncher.kicad_cruncher_cache import KcrCache, add_cache_arguments, command_cache
 from kicad_cruncher.kicad_cruncher_geometer_workers import GeometerWorkers
+from kicad_cruncher.kicad_cruncher_model_art import svg_path_d
 from kicad_cruncher.kicad_cruncher_pcb_board_occlusion import board_designators
 from kicad_cruncher.kicad_cruncher_pcb_designator_pads import (
     footprint_pad_box,
     footprint_pad_shapes,
 )
+from kicad_cruncher.kicad_cruncher_pcb_illustration import IllustrationSegmentBezier
 from kicad_cruncher.kicad_cruncher_pcb_model_pose import (
     Matrix4,
     board_world_to_svg,
@@ -57,6 +59,7 @@ from kicad_cruncher.kicad_cruncher_pcb_svg_config import (
 from kicad_cruncher.kicad_cruncher_pcb_svg_projection import (
     _AssemblyProjectedArc,
     _AssemblyProjectedGeometry,
+    _AssemblyProjectedPath,
     _AssemblyProjectionOptions,
     _get_assembly_projection_cache,
     _ProjectionRequest,
@@ -1690,6 +1693,7 @@ def _assembly_projection_options(
             str(style["outline_algorithm"]) if style.get("outline_algorithm") else None
         ),
         fast=_fast_projection_controls(style),
+        curves=_curve_projection_controls(style),
         round_digits=_style_int(styles, "assembly_hlr", "round_digits", 3),
         include_visible=_style_bool(styles, "assembly_hlr", "include_visible", True),
         include_outline=_style_bool(styles, "assembly_hlr", "include_outline", True),
@@ -1707,6 +1711,15 @@ def _fast_projection_controls(style: dict[str, object]) -> dict[str, object] | N
     if not isinstance(value, dict):
         raise ValueError("assembly_hlr.fast must be an object")
     return value
+
+
+def _curve_projection_controls(style: dict[str, object]) -> dict[str, object] | None:
+    controls: dict[str, object] = {}
+    if "line_mode" in style and style["line_mode"] is not None:
+        controls["line_mode"] = style["line_mode"]
+    if "arc_tolerance_mm" in style and style["arc_tolerance_mm"] is not None:
+        controls["arc_tolerance_mm"] = style["arc_tolerance_mm"]
+    return controls or None
 
 
 def _optional_style_float(style: dict[str, object], key: str) -> float | None:
@@ -1845,11 +1858,27 @@ def _projected_geometry_to_svg(
     bbox: BoundingBox,
 ) -> list[str]:
     if mode == "detail":
+        paths = projected.detail_paths or projected.outline_paths
         segments = projected.detail_line_segments or projected.outline_line_segments
         arcs = projected.detail_arcs or projected.outline_arcs
     else:
+        paths = projected.outline_paths or projected.detail_paths
         segments = projected.outline_line_segments or projected.detail_line_segments
         arcs = projected.outline_arcs or projected.detail_arcs
+    if paths:
+        subpaths = [
+            svg_path_d(
+                path.points,
+                path.segs,
+                lambda p: board_world_to_svg(p, bbox=bbox),
+                scale=1.0,
+                det_positive=False,
+            )
+            for path in paths
+        ]
+        combined = "".join(d for d in subpaths if d)
+        if combined:
+            return [f'<path d="{combined}"/>']
     lines: list[str] = []
     for start, end in segments:
         x1, y1 = board_world_to_svg(start, bbox=bbox)
@@ -1906,11 +1935,25 @@ def _projected_geometry_to_footprint_board_world(
             full_circle=value.full_circle,
         )
 
+    def path(value: _AssemblyProjectedPath) -> _AssemblyProjectedPath:
+        segs = tuple(
+            IllustrationSegmentBezier(control_points=tuple(point(cp) for cp in seg.control_points))
+            if isinstance(seg, IllustrationSegmentBezier)
+            else seg
+            for seg in value.segs
+        )
+        return _AssemblyProjectedPath(
+            points=tuple(point(p) for p in value.points),
+            segs=segs,
+        )
+
     return _AssemblyProjectedGeometry(
         outline_line_segments=tuple(segment(item) for item in projected.outline_line_segments),
         outline_arcs=tuple(arc(item) for item in projected.outline_arcs),
         detail_line_segments=tuple(segment(item) for item in projected.detail_line_segments),
         detail_arcs=tuple(arc(item) for item in projected.detail_arcs),
+        outline_paths=tuple(path(item) for item in projected.outline_paths),
+        detail_paths=tuple(path(item) for item in projected.detail_paths),
     )
 
 
@@ -2398,7 +2441,7 @@ def add_pcb_svg_option_arguments(parser: argparse.ArgumentParser) -> None:
         dest="pcb_svg_scale",
         type=float,
         default=None,
-        help=f"SVG display scale for A0 outputs (default: config or {PCB_DEFAULT_SVG_SCALE})",
+        help=f"SVG display scale (default: config or {PCB_DEFAULT_SVG_SCALE})",
     )
     parser.add_argument(
         "--size-unit",
@@ -2406,7 +2449,7 @@ def add_pcb_svg_option_arguments(parser: argparse.ArgumentParser) -> None:
         dest="pcb_svg_size_unit",
         type=str,
         default=None,
-        help="SVG width/height unit suffix for A0 outputs",
+        help="SVG width/height unit suffix",
     )
     parser.add_argument(
         "--clean-output",
@@ -2433,17 +2476,17 @@ def register_parser(
         "pcb-svg",
         help="generate PCB SVG design views and optional layer outputs",
         description=(
-            "Generate configured A0 KiCad PCB SVG design views and optional layer outputs "
-            "from .kicad_pcb or .kicad_pro files. The command uses <stem>.pcb.svg.config "
-            "JSON/JSONC configs and supports geometer-backed assembly HLR overlays."
+            "Generate configured KiCad PCB SVG design views and optional layer outputs "
+            "from .kicad_pcb or .kicad_pro files. Uses <stem>.pcb.svg.config "
+            "JSON/JSONC configs and supports Geometer-backed assembly HLR and 3D illustration layers."
         ),
         epilog=(
             "Examples:\n"
-            "  kicad-cruncher pcb-svg board.kicad_pcb\n"
-            "  kicad-cruncher pcb-svg project.kicad_pro --views assembly-top\n"
-            "  kicad-cruncher pcb-svg board.kicad_pcb --config board.pcb.svg.config "
+            "  kcr pcb-svg board.kicad_pcb\n"
+            "  kcr pcb-svg project.kicad_pro --views top_assy_view\n"
+            "  kcr pcb-svg board.kicad_pcb --config board.pcb.svg.config "
             "-o output/pcb-svg\n"
-            "  kicad-cruncher pcb-svg board.kicad_pcb --layers F.Cu,Edge.Cuts --views layers"
+            "  kcr pcb-svg board.kicad_pcb --layers F.Cu,Edge.Cuts --views layers"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

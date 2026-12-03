@@ -1,6 +1,6 @@
 # Practical Rust Cookbook
 
-Four focused, API-verified recipes for embedding `kicad-monkey-core`, `kicad-monkey-fab`, and `kicad-monkey-svg` in Rust applications. Every type, method, and field below matches the workspace crates verbatim.
+Four focused, API-verified recipes for embedding `kicad-monkey-core`, `kicad-monkey-fab`, and `kicad-monkey-svg` in Rust applications. Every type, method, and field below matches the current workspace crates directly.
 
 ---
 
@@ -23,7 +23,7 @@ pub fn inspect_board(pcb_path: &Path) -> Result<(), Box<dyn std::error::Error>> 
         meta.version, meta.generator, meta.thickness, counts.footprints, counts.nets,
     );
 
-    // Physical stackup (when authored under `(setup (stackup ...))`)
+    // Physical stackup (when present under `(setup (stackup ...))`)
     if let Some(setup) = view.setup()?
         && let Some(stackup) = setup.stackup
     {
@@ -64,6 +64,8 @@ pub fn inspect_board(pcb_path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 ```
+
+KiCad 11 board additions are available on `PcbView` through the same lazy iterators: `.constraints()`, `.footprint_constraints()`, `.net_chains()`, `.extruded_models()`, `.stackup_tables()`, `.drill_charts()`, `.drill_maps()`, and `.footprint_transforms()`.
 
 ---
 
@@ -111,7 +113,7 @@ pub fn rename_net_losslessly(
 }
 ```
 
-Every byte outside `patch.start_offset..patch.end_offset` — including unknown top-level KiCad 11 forms, embedded 3D models, and existing indentation — passes through verbatim.
+Every byte outside `patch.start_offset..patch.end_offset` — including unrecognized future syntax, embedded 3D models, and existing indentation — stays untouched byte-for-byte.
 
 ---
 
@@ -158,7 +160,7 @@ Need in-memory bytes instead of disk writes (for an HTTP API or archive builder)
 
 ## 4. Direct Typed SVG Rendering (`kicad-monkey-svg`) for Boards, Footprints, Symbols & Schematics
 
-`kicad-monkey-svg` renders frozen Plotter IR contracts straight from `kicad-monkey-core` into deterministic SVG strings — no JSON round-trip, no browser, and no `kicad-cli`:
+`kicad-monkey-svg` turns Plotter IR documents straight from `kicad-monkey-core` into reproducible SVG strings — no JSON round-trip, no browser, and no `kicad-cli`:
 
 ```rust
 use kicad_monkey_core::{
@@ -241,4 +243,4 @@ Inspect `rendered.metrics`, `rendered.visible_bounds`, and `rendered.warnings` o
 - [Rust Workspace Overview](index.md) — dependency DAG and workspace build commands.
 - [Crate-by-Crate Reference](crates.md) — full entry points for all 6 crates.
 - [Fabrication & Virtual Layers (`kicad-monkey-fab`)](fab.md) — `FabViewData`, virtual layers, and `vdoc` baking.
-- [Native Rust CLI (`k3`) Parity Guide](../cli/k3.md) — turnkey CLI workflows built on these crates.
+- [Native Rust CLI (`k3`) Guide](../cli/k3.md) — ready-to-run CLI workflows built on these crates.

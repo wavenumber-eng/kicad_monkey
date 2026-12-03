@@ -23,7 +23,7 @@ kcr fab [-h] [--doc PCBDOC] [--config CONFIG]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in the standalone `k3` Rust binary (`kicad-cruncher-cli`) on top of `kicad-monkey-fab` (`FabViewData`). See the [Native Rust CLI (`k3`) Parity Guide](../k3.md) for flag-level differences (such as `k3`'s separate `--drill`/`--no-drill` toggles).
+Implemented natively in the standalone `k3` Rust binary (`kicad-cruncher-cli`) on top of `kicad-monkey-fab` (`FabViewData`). See the [Native Rust CLI (`k3`) Guide](../k3.md) for flag-level differences (such as `k3`'s separate `--drill`/`--no-drill` toggles).
 
 ```sh
 k3 fab [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [-o OUTPUT] [--stem STEM] [--variant VARIANT] [--all] [--gerbers | --no-gerbers] [--drill | --no-drill] [--ipc2581] [--svg] [--layer-svgs] [--pnp] [--bom] [--micro-step] [--virtual-layers LIST | --no-virtual-layers] [--bake] [--force-bake] [--dry-run] [--aux-origin] [--no-silk] [--x1] [file]
@@ -59,7 +59,7 @@ k3 fab [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [-o OUT
 | `--examples` `EXAMPLES` | Max diagnostic examples printed per code (default: 3) |
 | `--dry-run` | Compute all outputs and report counts without writing files |
 | `--live` | Read the open KiCad PCB snapshot over IPC (no Ctrl+S needed) |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
@@ -289,6 +289,6 @@ kcr ipc2581 board.kicad_pcb -o output/ipc2581
 
 - [FabView & Writers Guide](../../fab.md)
 - [Virtual Fab Layers](../../virtual_layers.md)
-- [Native Rust CLI (k3) Parity](../k3.md)
+- [Native Rust CLI (k3)](../k3.md)
 - [kcr vdoc](vdoc.md)
 - [Rust Workspace](../../rust/index.md)

@@ -1,7 +1,7 @@
 # KiCad Cruncher native CLI for Windows x64
 
 This archive contains the pure-Rust `kicad-cruncher.exe` and `kcr.exe`
-entry points plus the qualified Geometer 2026.11.22 `geometer.exe` sidecar used
+entry points plus the qualified Geometer 2026.12.4 `geometer.exe` sidecar used
 for native model illustration. Put the extracted directory before Python
 tool-script directories on `PATH` to make the native implementation canonical
 for these supported commands:

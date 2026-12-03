@@ -1,6 +1,6 @@
 [package]
 name = "kicad-monkey-svg"
-description = "Bounded deterministic SVG serialization for frozen KiCad Monkey Plotter-IR"
+description = "Direct SVG renderer for KiCad Monkey Plotter IR documents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

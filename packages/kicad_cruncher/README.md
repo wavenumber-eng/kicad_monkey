@@ -1,7 +1,7 @@
 # KiCad Cruncher (`kcr`)
 
 `kicad-cruncher` (short alias **`kcr`**) is a cross-platform command-line
-application for **KiCad >= 7** (KiCad 7–10) manufacturing, visualization,
+application for **KiCad 7–11** manufacturing, visualization,
 library hygiene, and design-review workflows. It builds on the public
 `kicad-monkey` package and keeps higher-level CLI behavior outside the core
 library.
@@ -54,20 +54,22 @@ Run `kcr <command> --help` for full options.
 | --- | --- |
 | `fab` | Generate analytic Gerber X2/X1, Excellon NC Drill (`G85` slots & multi-span), IPC-2581 Rev B, PCB SVG, Pick-and-Place, BOM, pure Micro-STEP, and all 17 virtual fab layers from `KiCadFabView` (`fab.jsonc`). Aliases: `gerbz`, `ipc2581`. |
 | `vdoc` | Clean legacy documentation layers and bake virtual fab layers onto `F.Fab`/`B.Fab`/`User.*` across boards (`.kicad_pcb`), footprints (`.kicad_mod`), and `.pretty` libraries (`--preset`, `--fab-only`, `--clean-only`, `--clear-only`). Alias: `virtual-doc`. |
-| `bom` | Generate KiCad BOM outputs with shared field alias coalescing, variant-aware DNP handling, grouped JSON/CSV/XLSX review tables, and JLC BOM rows. |
+| `bom` | Generate KiCad BOM outputs with shared field-name mapping, variant-aware DNP handling, grouped JSON/CSV/XLSX review tables, and JLC BOM rows. |
 | `pnp` | Generate KiCad pick-and-place JSON, CSV, XLSX, and JLC CPL outputs using component-center coordinates relative to the aux axis / drill-place origin. |
 | `jlc` | Generate paired JLCPCB BOM and CPL upload files (CSV/XLSX) and optional Gerbers + NC Drill. |
 | `pcb-layer-step` | Generate self-contained ISO 10303-21 Micro-STEP alignment models directly from `KiCadFabView` (zero Geometer/OCCT dependency). |
-| `pcb-svg` | Render configured physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), 3D wireframe HLR, and all 17 virtual fab layers. |
-| `toon` | Render shaded top/bottom PCB illustrations with solder-mask themes, 3D models, physical clipping, assembly labels, and variant filtering. |
-| `design` | Generate an agent-ready design review bundle with compiled schematic graph, schematic SVGs, PCB copper SVGs, netlists, manifest, and README. Aliases: `design-review`, `dr`. |
-| `pcb` | PCB utilities: `kcr pcb clean` (safe documentation-layer cleanup) and `kcr pcb embed-models` (native KiCad 10.0.8 zstd + MMH3-128 STEP model embedding with `--refs`, `--update-project-library`, `--re-embed`, `--prune-unused`, and KiCad `.lck` lock protection). |
+| `pcb-svg` | Render configured physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), Geometer `2026.12.4` C0 3D wireframe HLR, and all 17 virtual fab layers. |
+| `toon` | Render shaded top/bottom PCB illustrations with solder-mask themes, Geometer `2026.12.4` C0 3D models, physical clipping, assembly labels, and variant filtering. |
+| `design` | Generate a structured design review bundle with compiled schematic graph, schematic SVGs, PCB copper SVGs, netlists, manifest, and README. Aliases: `design-review`, `dr`. |
+| `pcb` | PCB maintenance & co-design: `clean`, `embed-models` (native KiCad 10.0.8 STEP embedding), `inspect`, `props`, `rules`, `focus`, and `place-silk`. |
+| `sch` | Schematic co-design: preview and apply batch symbol property and visibility edits (`props`). |
+| `variant` | Inspect and edit KiCad board DNP/fitted assembly variant states (`edit`). |
 | `health` | Audit project assets, embedded vs external 3D model references (`--require-embedded`), and project-listed local libraries. |
-| `kicad` | Inspect local KiCad installs, running processes, and resolved 3D model path variables (`kcr kicad prefs`). |
-| `project` | Scaffold a new KiCad project (`.kicad_pro`, `.kicad_sch`, `.kicad_pcb`, library tables, title block, text variables). |
+| `kicad` | Inspect local KiCad installs, running processes, live IPC sessions (`live`), and resolved 3D model path variables (`kcr kicad prefs`). |
+| `project` | Scaffold a new KiCad project (`create`) or inspect project text variables (`vars`). |
 | `project-lib` | Extract project-local symbol and footprint libraries (`--relink-sources`, `--embed-board-models`). Aliases: `project-library`, `project-local-lib`, `local-library`. |
 | `lib-extract` | Extract cleaned symbols, footprints, optional models, and separated metadata JSON. Alias: `library-extract`. |
-| `megamaid` | Non-destructive project dissection bundle (libraries, embedded assets, models, design review artifacts, netlists, SVGs, manifest, README). |
+| `megamaid` | Non-destructive project dissection bundle (libraries, embedded assets, models, design review files, netlists, SVGs, manifest, README). |
 | `daemon` | Experimental local KiCad IPC daemon workflow. |
 | `plugin` | Experimental local KiCad IPC plugin installer. |
 | `version` | Print `kicad-cruncher` and `kicad-monkey` versions. |
@@ -150,26 +152,30 @@ matches nothing; a reversed range (`U15-U5`) still matches. A config overlays
 the one commented default,
 `resources/pcb.svg.default.jsonc`, which both languages read, and
 `global.canvas` gives each board one canvas for every view and layer output.
-See the `pcb-svg` CLI design page for the part rules, the canvas and pad
+See the [`kcr pcb-svg` CLI guide](https://wavenumber-eng.github.io/kicad_monkey/cli/commands/pcb-svg.html) for part rules, canvas framing, and pad
 geometry; a custom pad's anchor is a circle of diameter `size_x` unless
 `(anchor rect)`.
 
 ```powershell
-kicad-cruncher pcb-svg board.kicad_pcb
-kicad-cruncher pcb-svg project.kicad_pro --views assembly-top
-kicad-cruncher pcb-svg board.kicad_pcb --config board.pcb.svg.config -o output/pcb-svg
+kcr pcb-svg board.kicad_pcb
+kcr pcb-svg project.kicad_pro --views top_assy_view
+kcr pcb-svg board.kicad_pcb --config board.pcb.svg.config -o output/pcb-svg
 ```
 
 `pcb-svg` composes KiCad Monkey enriched physical layer SVG with explicit
-virtual layers. `BOARD_OUTLINE` and `BOARD_CUTOUTS` are synthesized from closed
-`Edge.Cuts` regions, with derived arc/curve/circle smoothness controlled by
+virtual layers. `BOARD_OUTLINE` and `BOARD_CUTOUTS` are built from closed
+`Edge.Cuts` loops, with derived arc/curve/circle smoothness controlled by
 `styles.board_outline.max_*_segment_mm`, `DRILLS` and `SLOTS` preserve KiCad
 Monkey hole metadata, `PIN1_TOP`/`PIN1_BOTTOM` add configurable pad-linked
 marker groups, `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_TOP`/`SOLDERMASK_FILM_BOTTOM`
 and `ILLUSTRATION_TOP`/`ILLUSTRATION_BOTTOM` draw the board, its mask films and
 shaded models in any view, and
-`ASSEMBLY_HLR_TOP`/`ASSEMBLY_HLR_BOTTOM` append geometer-backed STEP hidden-line
-overlays or footprint-bound fallbacks. The assembly silhouette mode is named
+`ASSEMBLY_HLR_TOP`/`ASSEMBLY_HLR_BOTTOM` append Geometer `2026.12.4` C0 STEP
+hidden-line overlays or footprint-bound fallbacks. Both `styles.assembly_hlr`
+and `styles.illustration` emit grouped SVG `<path>` elements with true circular
+arcs by default (`line_mode: "arcs"`, `arc_tolerance_mm: 0.005`), and accept
+`line_mode` set to `"arcs"`, `"lines"`, or `"curves"` plus `arc_tolerance_mm`
+(`0.000001` to `1.0` mm). The assembly silhouette mode is named
 `outline` and uses Geometer's mesh-shadow outline algorithm by default. Use
 `outline`; legacy `simple` config values are no longer accepted. Default assembly views include
 only top and bottom assembly outputs. They include board cutouts, drills, slots,
@@ -189,7 +195,7 @@ Assembly designator style overrides can target exact refs, prefixes, wildcards,
 or ranges, then each component; `min_font_size_mm`, `rotation_aspect_threshold`
 and `rotation_direction` are no longer used and warn when set.
 
-The Python and standalone native `toon` commands writes portable, digest-indexed SVGs and a
+The Python and standalone native `toon` commands write portable, digest-indexed SVGs and a
 `manifest.json` to `./output/toon/` by default. It replaces that directory only
 after every requested side has rendered successfully. Bottom views are mirrored
 for presentation, and standard pad mask apertures honor resolved board,
@@ -266,21 +272,21 @@ and schedules cache misses over a bounded Geometer pool (`--workers`, default
 4). Successful geometry is cached across invocations; failures are retried and
 are never positive cache entries. The default cache is `.kcr/cache` in the
 project folder (the `.kicad_pro`'s folder, else the board's), laid out as
-`<product>/<product version>/<key>.json`; Toon's product is
+`<product>/c0/<key>.json`; Toon's product is
 `geometer-illustration`. Python and Rust compute the same keys and share these
 entries. `--cache-dir` moves the cache and `--no-cache` disables only the
 persistent layer. A fully warm render does not launch Geometer. `pcb-svg`
-persists its HLR projections in the same cache (`geometer-hlr`, shared by
+persists its HLR projections in the same cache (`geometer-hlr/c0`, shared by
 Python and Rust) and runs its misses on its own pool (`pcb-svg --workers N`,
-1 to 64, default 4). See the `toon` and `pcb-svg`
-CLI design pages for the key rule, bad entries and cleaning.
+1 to 64, default 4). See the [`toon`](https://wavenumber-eng.github.io/kicad_monkey/cli/commands/toon.html) and [`pcb-svg`](https://wavenumber-eng.github.io/kicad_monkey/cli/commands/pcb-svg.html)
+CLI guides for cache details and configuration options.
 
-`--timings PATH` writes the portable `kicad_cruncher.toon_timings.a0` JSON
-contract with phase durations, requested/started workers, cache mode and hit
-counts, request counts, warnings, output sizes, SVG digests, and the portable
+`--timings PATH` writes a `kicad_cruncher.toon_timings.a0` JSON timing report
+with phase durations, requested/started workers, cache mode and hit
+counts, request counts, warnings, output sizes, SVG digests, and the
 resolved-config digest also recorded in the Toon manifest.
 
-The command discovers the qualified Geometer executable via `wn-geometer` or
+The command discovers the Geometer executable via `wn-geometer==2026.12.4` or
 `GEOMETER_EXECUTABLE`. Both `kcr toon` and `kcr pcb-svg` (as well as `kcr fab`
 and `kcr vdoc`) prefer embedded `kicad-embed://` STEP/STP models and
 automatically resolve external STEP/STP files (plus `.wrl` → `.step`/`.stp`

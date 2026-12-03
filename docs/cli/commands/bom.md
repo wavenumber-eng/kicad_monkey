@@ -20,10 +20,10 @@ kcr bom [-h] [-o OUTPUT]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` for CSV, grouped CSV, JLC CSV, and JSON formats; Python `kcr bom` additionally writes formatted `.xlsx` spreadsheets.
+Implemented natively in `k3` for CSV, grouped CSV, JLC CSV, and JSON formats; Python `kcr bom` additionally writes formatted `.xlsx` spreadsheets and applies `bom.config` templates and field mappings.
 
 ```sh
-k3 bom [-o OUTPUT] [--format {csv,grouped-csv,jlc-csv,json,raw-json,grouped-json,generic-json}] [--config PATH] [--write-config [PATH]] [--variant NAME | --all-variants] [file]
+k3 bom [-o OUTPUT] [--format {csv,grouped-csv,jlc-csv,json,raw-json,grouped-json,generic-json,legacy-json}] [--config PATH] [--write-config [PATH]] [--variant NAME | --all-variants] [file]
 ```
 
 ## Positional Arguments
@@ -43,7 +43,7 @@ k3 bom [-o OUTPUT] [--format {csv,grouped-csv,jlc-csv,json,raw-json,grouped-json
 | `--variant` `VARIANT` | Filter by specific variant name |
 | `--all-variants` | Generate BOM for all variants (plus base) |
 | `--live` | Read the open KiCad PCB snapshot over IPC for BOM generation |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 

@@ -1,6 +1,6 @@
 [package]
 name = "kicad-monkey-core"
-description = "KiCad source parsing, round-trip, and close-to-format operations"
+description = "Pure-Rust KiCad 7–11 file parser, lossless patcher, schematic compiler, and Plotter IR library"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

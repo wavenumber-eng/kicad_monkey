@@ -24,10 +24,10 @@ kcr toon [-h] [-o OUTPUT] [--side {top,bottom,both}]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` on top of `kicad-monkey-fab` with solder-mask themes (`saved`, `white`, `black`, `blue`, `red`, `purple`, `yellow`, `green`), variant DNP filtering, and persistent `.kcr/cache` caching.
+Implemented natively in `k3` on top of `kicad-monkey-fab` with solder-mask themes (`saved`, `white`, `black`, `blue`, `red`, `purple`, `yellow`, `green`), Geometer `2026.12.4` C0 chained paths and circular arcs (`line_mode` / `arc_tolerance_mm`), variant DNP filtering, and shared `.kcr/cache/geometer-illustration/c0/` caching.
 
 ```sh
-k3 toon [-o OUTPUT] [--doc BOARD] [--side {top,bottom,both}] [--assembly] [--footprint REF] [--variant NAME | --all-variants] [--theme THEME | --soldermask-color #RRGGBB] [--embedded-only] [--config PATH] [--write-config PATH] [--workers N] [--cache-dir PATH | --no-cache] [--timings PATH] [file]
+k3 toon [-o OUTPUT] [--doc BOARD] [--side {top,bottom,both}] [--assembly] [--footprint REF] [--variant NAME | --all-variants] [--theme THEME | --soldermask-color #RRGGBB] [--config PATH] [--write-config PATH] [--embedded-only] [--workers N] [--cache-dir PATH | --no-cache] [--timings PATH] [file]
 ```
 
 ## Positional Arguments
@@ -56,7 +56,7 @@ k3 toon [-o OUTPUT] [--doc BOARD] [--side {top,bottom,both}] [--assembly] [--foo
 | `--cache-dir` `CACHE_DIR` | Persistent cache directory (default: .kcr/cache beside the project or board). Mutually exclusive with `--no-cache`. |
 | `--no-cache` | Disable the persistent cache; reuse within this run remains. Mutually exclusive with `--cache-dir`. |
 | `--live` | Render Toon SVGs from the open KiCad PCB snapshot over IPC |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--timings` `TIMINGS` | Write a JSON timing breakdown report to this file path |
 | `--no-color` | Disable ANSI colors and animated spinners |
@@ -81,7 +81,9 @@ kcr toon virtual_fab_layers.kicad_pcb --side top --theme black --assembly -o out
 
 ## How It Works
 
-`kcr toon` is a turnkey illustrated PCB preset built directly on the [`kcr pcb-svg`](pcb-svg.md) compositor (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
+`kcr toon` is a ready-to-use illustrated PCB preset built on top of [`kcr pcb-svg`](pcb-svg.md) (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded Geometer `2026.12.4` C0 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), caches 3D projections under `.kcr/cache/geometer-illustration/c0/`, and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
+
+By default, 3D illustration linework uses Geometer `C0` chained `<path>` elements with circular arcs (`styles.illustration.line_mode: "arcs"`, `styles.illustration.arc_tolerance_mm: 0.005` in `toon.config`). You can switch `line_mode` to `"lines"` (chained polylines only) or `"curves"` (polylines + circular arcs + cubic Beziers) and tune `arc_tolerance_mm` (`0.000001` to `1.0` mm) globally or per view.
 
 Unlike `kcr pcb-svg`, `kcr toon` does **not** write generated per-board `components` entries into `toon.config`; instead, it applies the board's assembly part rules (`component_entries(pcb)`) **in memory beneath `config.components`** so `toon.config` stays clean and portable across boards.
 
@@ -132,7 +134,7 @@ Unlike `kcr pcb-svg`, `kcr toon` does **not** write generated per-board `compone
    - `-o` / `--output` must not contain the input board, project, `toon.config`, or cache directory.
    - `--config` must not point to the board or project file itself.
    - `--timings <PATH>` must be a separate file path outside `-o`, inputs, and cache directories.
-   - `--workers` is bounded to `1..64` (default `4`); `--cache-dir` and `--no-cache` are mutually exclusive; `--embedded-only` (or `KCR_EMBEDDED_MODELS_ONLY=1`) restricts 3D STEP resolution to `kicad-embed://` payloads only (see [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)).
+   - `--workers` is bounded to `1..64` (default `4`); `--cache-dir` and `--no-cache` are mutually exclusive; `--embedded-only` (or `KCR_EMBEDDED_MODELS_ONLY=1`) restricts 3D STEP resolution to `kicad-embed://` models only (see [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)).
 
 ## Quick Examples
 
@@ -161,5 +163,5 @@ kcr toon board.kicad_pcb --embedded-only -o output/toon
 - [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)
 - [kcr pcb-svg](pcb-svg.md)
 - [Virtual Fab Layers](../../virtual_layers.md)
-- [Native Rust CLI (k3) Parity](../k3.md)
+- [Native Rust CLI (k3)](../k3.md)
 - [Rust Workspace](../../rust/index.md)

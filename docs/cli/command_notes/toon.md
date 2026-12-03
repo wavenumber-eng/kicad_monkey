@@ -18,7 +18,9 @@ kcr toon virtual_fab_layers.kicad_pcb --side top --theme black --assembly -o out
 
 ## How It Works
 
-`kcr toon` is a turnkey illustrated PCB preset built directly on the [`kcr pcb-svg`](pcb-svg.md) compositor (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
+`kcr toon` is a ready-to-use illustrated PCB preset built on top of [`kcr pcb-svg`](pcb-svg.md) (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded Geometer `2026.12.4` C0 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), caches 3D projections under `.kcr/cache/geometer-illustration/c0/`, and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
+
+By default, 3D illustration linework uses Geometer `C0` chained `<path>` elements with circular arcs (`styles.illustration.line_mode: "arcs"`, `styles.illustration.arc_tolerance_mm: 0.005` in `toon.config`). You can switch `line_mode` to `"lines"` (chained polylines only) or `"curves"` (polylines + circular arcs + cubic Beziers) and tune `arc_tolerance_mm` (`0.000001` to `1.0` mm) globally or per view.
 
 Unlike `kcr pcb-svg`, `kcr toon` does **not** write generated per-board `components` entries into `toon.config`; instead, it applies the board's assembly part rules (`component_entries(pcb)`) **in memory beneath `config.components`** so `toon.config` stays clean and portable across boards.
 
@@ -69,4 +71,4 @@ Unlike `kcr pcb-svg`, `kcr toon` does **not** write generated per-board `compone
    - `-o` / `--output` must not contain the input board, project, `toon.config`, or cache directory.
    - `--config` must not point to the board or project file itself.
    - `--timings <PATH>` must be a separate file path outside `-o`, inputs, and cache directories.
-   - `--workers` is bounded to `1..64` (default `4`); `--cache-dir` and `--no-cache` are mutually exclusive; `--embedded-only` (or `KCR_EMBEDDED_MODELS_ONLY=1`) restricts 3D STEP resolution to `kicad-embed://` payloads only (see [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)).
+   - `--workers` is bounded to `1..64` (default `4`); `--cache-dir` and `--no-cache` are mutually exclusive; `--embedded-only` (or `KCR_EMBEDDED_MODELS_ONLY=1`) restricts 3D STEP resolution to `kicad-embed://` models only (see [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)).

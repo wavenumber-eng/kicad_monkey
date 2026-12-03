@@ -33,7 +33,7 @@ kcr health [-h] [-o OUTPUT] [--fail-on-issues]
 | `--show-all` | Show every table row instead of truncating after 15 rows |
 | `--json` | Also print the machine-readable JSON report to stdout |
 | `--live` | Audit the open KiCad PCB snapshot over IPC |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 

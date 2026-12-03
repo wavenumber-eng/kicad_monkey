@@ -451,6 +451,30 @@ def drop_removed_designator_keys(config: object) -> None:
         log.warning("assembly_designators.box_fill_ratio %s is outside 0.05 to 1; clamped", text)
 
 
+def _validate_curve_style_fields(style: Mapping[str, object], *, prefix: str) -> None:
+    if "line_mode" in style and style["line_mode"] is not None:
+        raw_mode = style["line_mode"]
+        if not isinstance(raw_mode, str) or raw_mode.strip().lower() not in {
+            "lines",
+            "arcs",
+            "curves",
+        }:
+            raise ValueError(
+                f"{prefix}.line_mode must be one of ['arcs', 'curves', 'lines'], got {raw_mode!r}"
+            )
+    if "arc_tolerance_mm" in style and style["arc_tolerance_mm"] is not None:
+        raw_tol = style["arc_tolerance_mm"]
+        if isinstance(raw_tol, bool) or not isinstance(raw_tol, int | float):
+            raise ValueError(
+                f"{prefix}.arc_tolerance_mm must be a positive number, got {raw_tol!r}"
+            )
+        tol = float(raw_tol)
+        if not math.isfinite(tol) or tol < 1e-6 or tol > 1.0:
+            raise ValueError(
+                f"{prefix}.arc_tolerance_mm must be finite in [1e-6, 1.0], got {raw_tol!r}"
+            )
+
+
 def merge_pcb_svg_styles(
     base: dict[str, dict[str, object]],
     override: Mapping[str, object] | None,
@@ -471,6 +495,9 @@ def merge_pcb_svg_styles(
                 merged[str(name)] = merge_label_style(target, raw_style)
             else:
                 target.update(raw_style)
+    for style_name in ("illustration", "assembly_hlr"):
+        if style_name in merged:
+            _validate_curve_style_fields(merged[style_name], prefix=f"styles.{style_name}")
     return merged
 
 
@@ -866,6 +893,16 @@ class _PcbSvgComponentOverride:
                 raise ValueError(
                     f"components.{designator}.illustration.opacity must be from 0 to 1"
                 )
+        assembly_hlr = (
+            _coerce_object_mapping(
+                data.get("assembly_hlr"),
+                field_name=f"components.{designator}.assembly_hlr",
+            )
+            or {}
+        )
+        _validate_curve_style_fields(
+            assembly_hlr, prefix=f"components.{designator}.assembly_hlr"
+        )
         return cls(
             illustration=dict(illustration),
             side=_coerce_component_side(
@@ -881,11 +918,7 @@ class _PcbSvgComponentOverride:
                     field_name=f"components.{designator}.projection",
                 )
             ),
-            assembly_hlr=_coerce_object_mapping(
-                data.get("assembly_hlr"),
-                field_name=f"components.{designator}.assembly_hlr",
-            )
-            or {},
+            assembly_hlr=assembly_hlr,
             assembly_designators=_coerce_object_mapping(
                 data.get("assembly_designators"),
                 field_name=f"components.{designator}.assembly_designators",

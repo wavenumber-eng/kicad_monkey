@@ -4,10 +4,11 @@
 
 Each release has its own Markdown file under `docs/releases/`.
 
-Total releases: `40`
+Total releases: `41`
 
 | Version | Notes | Summary |
 | --- | --- | --- |
+| [`2026.12.4`](2026.12.4.md) | - | This release brings **KiCad 11 (`10.99.0`) format support** across both Python and Rust, upgrades 3D illustration and assembly HLR rendering to **Geometer `2026.12.4` (`C0` chained paths and circular arcs)** for noticeably smaller, cleaner SVGs, and adds schematic-only design JSON export (`include_pcb=False`). |
 | [`2026.11.30`](2026.11.30.md) | Breaking | This major release introduces the analytic **`KiCadFabView`** and pure-Rust **`kicad-monkey-fab`** fabrication engines with all **17 Virtual Fab Layers**, turnkey **`kcr fab`** and **`kcr vdoc`** commands, pure **Micro-STEP** export, and native KiCad 10.0.8 3D STEP embedding (**`kcr pcb embed-models`**, `#90`). It also unifies the standalone native Rust CLI as **`k3`**, folds **Toon** into `pcb-svg` with a shared project-local **`.kcr/cache`**, accelerates Python S-expression parsing **~4×**, aligns off-board netlists with `kicad-cli 10.0.8`, and ships the **Blue Phosphor** static documentation site. |
 | [`2026.11.24`](2026.11.24.md) | Breaking | This release completes the move to direct, ceiling-free Rust and Python pipelines by removing the legacy native transport layer and ignored `*Limits` ceilings while extracting `cad-text-realization` as a CAD-neutral crate. It also migrates design review to governed **Design B0**, delivers full **Python Toon** parity, adds a typed `.kicad_sym` writer with KiCad 10.0.8 native embedded-file encoding, and enables never-stop schematic diagnostics. |
 | [`2026.10.6`](2026.10.6.md) | - | This additive release expands source-faithful PCB and project readers across Python and Rust, adding exact project text variables, repeated footprint `attr` accumulation, bounded multiline stroke text, integer-IU dimension measurements, effective PCB arc geometry, and KiCad built-in stroke-font classification. |

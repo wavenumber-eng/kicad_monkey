@@ -692,6 +692,29 @@
                 "detail_width_mm": {
                     "type": "number",
                     "exclusiveMinimum": 0
+                },
+                "line_mode": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "lines"
+                        },
+                        {
+                            "type": "string",
+                            "const": "arcs"
+                        },
+                        {
+                            "type": "string",
+                            "const": "curves"
+                        }
+                    ],
+                    "description": "Geometer C0 curve output mode: \"lines\" (chained polylines), \"arcs\" (polylines + circular arcs, default), or \"curves\" (polylines + circular arcs + cubic Beziers)."
+                },
+                "arc_tolerance_mm": {
+                    "type": "number",
+                    "minimum": 0.000001,
+                    "maximum": 1,
+                    "description": "Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005)."
                 }
             },
             "unevaluatedProperties": {}
@@ -969,6 +992,29 @@
                     "type": "number",
                     "minimum": 0,
                     "maximum": 1
+                },
+                "line_mode": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "lines"
+                        },
+                        {
+                            "type": "string",
+                            "const": "arcs"
+                        },
+                        {
+                            "type": "string",
+                            "const": "curves"
+                        }
+                    ],
+                    "description": "Geometer C0 curve output mode: \"lines\" (chained polylines), \"arcs\" (polylines + circular arcs, default), or \"curves\" (polylines + circular arcs + cubic Beziers)."
+                },
+                "arc_tolerance_mm": {
+                    "type": "number",
+                    "minimum": 0.000001,
+                    "maximum": 1,
+                    "description": "Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005)."
                 }
             },
             "unevaluatedProperties": {}

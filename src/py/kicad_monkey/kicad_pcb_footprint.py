@@ -38,6 +38,8 @@ from .kicad_pcb_other import (
     FootprintVariant,
     FootprintVariantField,
     Group,
+    Constraint,
+    ConstraintMember,
     Image,
     PadNameGroup,
     Table,
@@ -87,6 +89,7 @@ _PCB_FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "dimensions",
     "zones",
     "groups",
+    "constraints",
     "variants",
     "models",
     "extruded_models",
@@ -116,6 +119,7 @@ _PCB_FOOTPRINT_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "Dimension": "dimensions",
     "Zone": "zones",
     "Group": "groups",
+    "Constraint": "constraints",
     "FootprintVariant": "variants",
     "Model": "models",
     "ExtrudedModel": "extruded_models",
@@ -141,6 +145,7 @@ _FOOTPRINT_TO_SEXP_COLLECTIONS: tuple[str, ...] = (
     "fp_ellipse_arcs",
     "zones",
     "groups",
+    "constraints",
     "variants",
     "pads",
     "models",
@@ -265,6 +270,7 @@ class Footprint:
     dimensions: List[Dimension] = field(default_factory=list)
     zones: List[Zone] = field(default_factory=list)
     groups: List[Group] = field(default_factory=list)
+    constraints: List[Constraint] = field(default_factory=list)
     variants: List[FootprintVariant] = field(default_factory=list)
     models: List[Model] = field(default_factory=list)
     extruded_models: List[ExtrudedModel] = field(default_factory=list)
@@ -337,6 +343,7 @@ class Footprint:
         dimensions = [Dimension.from_sexp(d) for d in find_all_elements(sexp, 'dimension')]
         zones = [Zone.from_sexp(z) for z in find_all_elements(sexp, 'zone')]
         groups = [Group.from_sexp(g) for g in find_all_elements(sexp, 'group')]
+        constraints = [Constraint.from_sexp(c) for c in find_all_elements(sexp, 'constraint')]
         variants = [FootprintVariant.from_sexp(v) for v in find_all_elements(sexp, 'variant')]
         raw_models = find_all_elements(sexp, 'model')
         models = [Model.from_sexp(m) for m in raw_models if not Model.is_extruded_sexp(m)]
@@ -399,7 +406,7 @@ class Footprint:
             "property", "custom_property", "pad", "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
             "fp_ellipse", "fp_ellipse_arc",
             "fp_text", "fp_text_box", "image", "table", "barcode", "dimension", "zone", "group",
-            "variant", "model", "embedded_fonts", "embedded_files", "net_tie_pad_groups",
+            "constraint", "variant", "model", "embedded_fonts", "embedded_files", "net_tie_pad_groups",
             "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups", "solder_mask_margin",
             "solder_paste_margin", "solder_paste_margin_ratio", "clearance", "zone_connect",
         }
@@ -440,6 +447,7 @@ class Footprint:
             dimensions=dimensions,
             zones=zones,
             groups=groups,
+            constraints=constraints,
             variants=variants,
             models=models,
             extruded_models=extruded_models,

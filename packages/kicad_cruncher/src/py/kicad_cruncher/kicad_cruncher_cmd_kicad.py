@@ -797,7 +797,7 @@ def register_parser(
     parser = subparsers.add_parser(
         "kicad",
         help="Inspect and manage local KiCad installs and processes",
-        description="Discover installed KiCad versions, inspect running processes, manage preferences, and launch or stop KiCad applications.",
+        description="Discover installed KiCad versions, inspect running processes and live IPC sessions, check preferences, and launch or stop KiCad applications.",
     )
     kicad_subparsers = parser.add_subparsers(dest="kicad_action", metavar="<kicad-action>")
 

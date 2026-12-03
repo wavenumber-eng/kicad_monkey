@@ -9,9 +9,19 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from geometer._generated.contracts.codecs import decode_hlr_projection_options_a0_json
+from geometer import ModelHlrProjectionRequestC0, decode_contract_json
 
 from .kicad_cruncher_geometer_workers import GeometerWorkers, HlrJob
+from .kicad_cruncher_pcb_illustration import (
+    DEFAULT_ARC_TOLERANCE_MM,
+    DEFAULT_LINE_MODE,
+    IllustrationSegment,
+    IllustrationSegmentArc,
+    IllustrationSegmentBezier,
+    IllustrationSegmentLine,
+    normalize_arc_tolerance_mm,
+    normalize_line_mode,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -28,6 +38,7 @@ class _AssemblyProjectionOptions:
     projection_algorithm: str | None = None
     outline_algorithm: str | None = None
     fast: Mapping[str, object] | None = None
+    curves: Mapping[str, object] | None = None
     round_digits: int = 3
     include_visible: bool = True
     include_outline: bool = True
@@ -53,16 +64,26 @@ class _AssemblyProjectedArc:
 
 
 @dataclass(frozen=True)
+class _AssemblyProjectedPath:
+    points: tuple[tuple[float, float], ...]
+    segs: tuple[IllustrationSegment, ...]
+
+
+@dataclass(frozen=True)
 class _AssemblyProjectedGeometry:
     outline_line_segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
     outline_arcs: tuple[_AssemblyProjectedArc, ...]
     detail_line_segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
     detail_arcs: tuple[_AssemblyProjectedArc, ...]
+    outline_paths: tuple[_AssemblyProjectedPath, ...] = ()
+    detail_paths: tuple[_AssemblyProjectedPath, ...] = ()
 
     @property
     def is_empty(self) -> bool:
         return (
-            not self.outline_line_segments
+            not self.outline_paths
+            and not self.detail_paths
+            and not self.outline_line_segments
             and not self.outline_arcs
             and not self.detail_line_segments
             and not self.detail_arcs
@@ -107,6 +128,7 @@ class _AssemblyProjectionCache:
             str(options.projection_algorithm or ""),
             str(options.outline_algorithm or ""),
             json.dumps(dict(options.fast or {}), sort_keys=True, allow_nan=False),
+            json.dumps(_resolved_curves(options.curves), sort_keys=True, allow_nan=False),
             int(max(0, options.round_digits)),
             bool(options.include_visible),
             bool(options.include_outline),
@@ -301,10 +323,24 @@ class _AssemblyProjectionCache:
         return tuple(deduped)
 
 
+def _resolved_curves(raw: Mapping[str, object] | None) -> dict[str, object]:
+    if raw is None:
+        return {
+            "line_mode": DEFAULT_LINE_MODE,
+            "arc_tolerance_mm": DEFAULT_ARC_TOLERANCE_MM,
+        }
+    return {
+        "line_mode": normalize_line_mode(raw.get("line_mode"), DEFAULT_LINE_MODE),
+        "arc_tolerance_mm": normalize_arc_tolerance_mm(
+            raw.get("arc_tolerance_mm"), DEFAULT_ARC_TOLERANCE_MM
+        ),
+    }
+
+
 def hlr_option_controls(
     options: _AssemblyProjectionOptions, *, round_digits: int
 ) -> dict[str, object]:
-    """The A0 request's options apart from views and transform, as Rust's.
+    """The C0 request's options apart from views and transform, as Rust's.
 
     Only controls the style sets are sent; omission selects Geometer's
     defaults, Fast detail and Fast Mesh Shadow outlines.
@@ -315,6 +351,7 @@ def hlr_option_controls(
         "output_bbox": True,
         "strip_root_placement": False,
         "round_digits": round_digits,
+        "curves": _resolved_curves(options.curves),
     }
     for name in (
         "projection_algorithm",
@@ -341,22 +378,25 @@ def _announce(job: HlrJob) -> None:
 
 
 def hlr_request_options(transform_matrix: object, options: _AssemblyProjectionOptions) -> Any:
-    """The ``geometer-hlr/a0`` request options, equal to Rust's ``hlr_options``.
+    """The ``geometer-hlr/c0`` request, equal to Rust's ``hlr_request_options``.
 
     One view ``"view"`` along the side's normal with +Y up; the row-major
     ``model_transform`` is the rotation-free local pose (the footprint turn
-    stays a 2D placement, exact for lines under the vertical camera).
+    stays a 2D placement, exact for lines/curves under the vertical camera).
     """
     bottom = str(options.side).strip().lower() == "bottom"
     direction = [0.0, 0.0, -1.0 if bottom else 1.0]
     payload: dict[str, object] = {
+        "schema": "geometry.model_hlr_projection.request.c0",
         "views": [{"id": "view", "direction": direction, "up": [0.0, 1.0, 0.0]}],
         "model_transform": [
             value for row in _matrix4_for_geometer(transform_matrix) for value in row
         ],
         **hlr_option_controls(options, round_digits=int(max(0, options.round_digits))),
     }
-    return decode_hlr_projection_options_a0_json(json.dumps(payload, allow_nan=False))
+    return decode_contract_json(
+        ModelHlrProjectionRequestC0, json.dumps(payload, allow_nan=False)
+    )
 
 
 def _hlr_job(request: _ProjectionRequest) -> HlrJob:
@@ -372,7 +412,7 @@ def _hlr_job(request: _ProjectionRequest) -> HlrJob:
 def _projected_geometry(
     result: Any, options: _AssemblyProjectionOptions
 ) -> _AssemblyProjectedGeometry:
-    """Model-local projected geometry from one A0 result's single view."""
+    """Model-local projected geometry from one C0 result's single view."""
     round_digits = int(max(0, options.round_digits))
     view = result.views[0] if result.views else None
     outline = view.modes.outline if view is not None else None
@@ -384,10 +424,38 @@ def _projected_geometry(
         outline_arcs=dedupe_arcs(_arcs(outline), round_digits=round_digits),
         detail_line_segments=dedupe_segments(_segments(detail), round_digits=round_digits),
         detail_arcs=dedupe_arcs(_arcs(detail), round_digits=round_digits),
+        outline_paths=_paths(outline),
+        detail_paths=_paths(detail),
     )
     return _normalize_projected_geometry(
         projected, flip_x=str(options.side).strip().lower() == "bottom"
     )
+
+
+def _convert_segment(seg: Any) -> IllustrationSegment:
+    kind = str(getattr(getattr(seg, "kind", None), "value", getattr(seg, "kind", "line")))
+    if kind == "circular_arc_by_radius":
+        direction = str(getattr(seg.direction, "value", seg.direction))
+        return IllustrationSegmentArc(float(seg.radius), direction, bool(seg.major_arc))
+    if kind == "bezier":
+        cps = tuple((float(p[0]), float(p[1])) for p in seg.control_points)
+        return IllustrationSegmentBezier(cps)
+    return IllustrationSegmentLine()
+
+
+def _paths(mode: Any) -> tuple[_AssemblyProjectedPath, ...]:
+    if mode is None:
+        return ()
+    raw_paths = getattr(mode, "paths", None)
+    if not raw_paths:
+        return ()
+    out: list[_AssemblyProjectedPath] = []
+    for path in raw_paths:
+        pts = tuple((float(p[0]), float(p[1])) for p in path.points)
+        segs = tuple(_convert_segment(seg) for seg in path.segs)
+        if len(pts) >= 2 and len(segs) == len(pts) - 1:
+            out.append(_AssemblyProjectedPath(points=pts, segs=segs))
+    return tuple(out)
 
 
 def _segments(mode: Any) -> list[tuple[tuple[float, float], tuple[float, float]]]:
@@ -428,6 +496,7 @@ def _apply_backend_options(
     target["outline_algorithm"] = outline
     if options.fast is not None:
         target["fast"] = dict(options.fast)
+    target["curves"] = _resolved_curves(options.curves)
 
 
 def _matrix4_for_geometer(matrix: object) -> list[list[float]]:
@@ -470,6 +539,27 @@ def _is_nested_sequence(values: Sequence[object]) -> bool:
     )
 
 
+def _flip_segment_x(seg: IllustrationSegment) -> IllustrationSegment:
+    if isinstance(seg, IllustrationSegmentArc):
+        return IllustrationSegmentArc(
+            radius=seg.radius,
+            direction="ccw" if seg.direction == "cw" else "cw",
+            major_arc=seg.major_arc,
+        )
+    if isinstance(seg, IllustrationSegmentBezier):
+        return IllustrationSegmentBezier(
+            control_points=tuple(_flip_point_x(cp) for cp in seg.control_points)
+        )
+    return seg
+
+
+def _flip_path_x(path: _AssemblyProjectedPath) -> _AssemblyProjectedPath:
+    return _AssemblyProjectedPath(
+        points=tuple(_flip_point_x(p) for p in path.points),
+        segs=tuple(_flip_segment_x(s) for s in path.segs),
+    )
+
+
 def _normalize_projected_geometry(
     geometry: _AssemblyProjectedGeometry,
     *,
@@ -488,6 +578,8 @@ def _normalize_projected_geometry(
             for start, end in geometry.detail_line_segments
         ),
         detail_arcs=tuple(_flip_arc_x(arc) for arc in geometry.detail_arcs),
+        outline_paths=tuple(_flip_path_x(path) for path in geometry.outline_paths),
+        detail_paths=tuple(_flip_path_x(path) for path in geometry.detail_paths),
     )
 
 
@@ -517,6 +609,7 @@ def _get_assembly_projection_cache() -> _AssemblyProjectionCache:
 __all__ = [
     "_AssemblyProjectedArc",
     "_AssemblyProjectedGeometry",
+    "_AssemblyProjectedPath",
     "_AssemblyProjectionOptions",
     "_get_assembly_projection_cache",
 ]

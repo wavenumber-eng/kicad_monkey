@@ -742,6 +742,7 @@ pub(super) fn is_known_top_level(head: &str) -> bool {
                 | "via"
                 | "arc"
                 | "group"
+                | "constraint"
                 | "generated"
                 | "embedded_files"
                 | "gr_text"

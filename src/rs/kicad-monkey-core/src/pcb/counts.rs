@@ -52,6 +52,9 @@ impl PcbCounts {
         if !selection.contains(PcbFamily::FootprintZones) {
             self.footprint_zones = 0;
         }
+        if !selection.contains(PcbFamily::FootprintConstraints) {
+            self.footprint_constraints = 0;
+        }
     }
 
     fn retain_routing_selection(&mut self, selection: PcbSelection) {
@@ -111,6 +114,9 @@ impl PcbCounts {
         }
         if !selection.contains(PcbFamily::DrillMaps) {
             self.drill_maps = 0;
+        }
+        if !selection.contains(PcbFamily::Constraints) {
+            self.constraints = 0;
         }
     }
 }

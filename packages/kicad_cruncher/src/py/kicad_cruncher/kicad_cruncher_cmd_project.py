@@ -362,7 +362,7 @@ def register_parser(
     project = subparsers.add_parser(
         "project",
         help="create and manage KiCad projects",
-        description="KiCad project workflows. Use `project create` to scaffold a new project.",
+        description="KiCad project workflows: scaffold a new project (`project create`) or inspect project text variables (`project vars`).",
     )
     project_sub = project.add_subparsers(dest="project_command")
 

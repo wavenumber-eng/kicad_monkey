@@ -246,7 +246,11 @@
         /* Detail algorithm Options: fast, poly, exact. */
         "projection_algorithm": "fast",
         /* Outline algorithm Options: fast-mesh-shadow, mesh-shadow, hlr. */
-        "outline_algorithm": "fast-mesh-shadow"
+        "outline_algorithm": "fast-mesh-shadow",
+        /* Geometer C0 curve output mode Options: lines, arcs, curves. */
+        "line_mode": "arcs",
+        /* Maximum vertex deviation in mm when fitting circular arcs or cubic Beziers (0.000001 to 1.0). */
+        "arc_tolerance_mm": 0.005
       },
       "illustration": {
         /* Enable this feature or output block. */
@@ -255,7 +259,11 @@
         "opacity": 0.25,
         /* Model illustration outline stroke width in mm. */
         "outline_width_mm": 0.025,
-        "detail_width_mm": 0.01375
+        "detail_width_mm": 0.01375,
+        /* Geometer C0 curve output mode Options: lines, arcs, curves. */
+        "line_mode": "arcs",
+        /* Maximum vertex deviation in mm when fitting circular arcs or cubic Beziers (0.000001 to 1.0). */
+        "arc_tolerance_mm": 0.005
       }
     }
   },

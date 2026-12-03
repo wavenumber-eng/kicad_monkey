@@ -1,5 +1,5 @@
-//! Bounded, deterministic CAD text realization: OpenType shaping, glyph
-//! outlines, contour layout and topology, and stroke-font polylines.
+//! CAD text layout and vector outlines: OpenType shaping, glyph outlines,
+//! contour layout, and Newstroke stroke-font polylines.
 //!
 //! [`contract`] is the public text contract (shaping input, shaped glyphs,
 //! outline commands and their primitives). The built-in stroke font is the
@@ -126,7 +126,7 @@ pub struct StrokeTextRequest<'a> {
     pub mirrored: bool,
     pub italic: bool,
     pub bold: bool,
-    /// Authored thickness in millimetres. `None` applies the automatic
+    /// Explicit stroke thickness in millimetres. `None` applies the automatic
     /// normal/bold stroke thickness rule (KiCad's).
     pub stroke_width_mm: Option<f64>,
 }
@@ -238,7 +238,7 @@ impl fmt::Display for StrokeTextError {
 
 impl std::error::Error for StrokeTextError {}
 
-/// Realize text in the built-in stroke font as ordered, disconnected polylines.
+/// Convert text into ordered polylines using the built-in Newstroke font.
 ///
 /// The returned coordinates use the same y-down millimetre space as PCB and
 /// footprint source values. Alignment is applied before mirroring, the source

@@ -45,7 +45,7 @@ k3 jlc [-o OUTPUT] [--units {mm}] [--position-mode {component-center}] [--exclud
 | `--position-mode` `POSITION_MODE` | Placement position mode (default: config value or component-center). Choices: `component-center`. |
 | `--exclude-no-bom` | Exclude placement-eligible parts that are not BOM-eligible from CPL generation |
 | `--live` | Read the open KiCad PCB snapshot over IPC for JLCPCB BOM/CPL |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 

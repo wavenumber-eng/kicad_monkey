@@ -36,6 +36,7 @@ from .kicad_pcb_other import (
     DrillSymbolProfile,
     GeneratedObject,
     Group,
+    Constraint,
     Image,
     Layer,
     Net,
@@ -95,6 +96,7 @@ _PCB_KNOWN_TOP_LEVEL_HEADS = frozenset(
         "via",
         "arc",
         "group",
+        "constraint",
         "generated",
         "embedded_fonts",
         "embedded_files",
@@ -373,6 +375,9 @@ class KiCadPcbProjection:
 
     def groups(self) -> list[Group]:
         return self._top_level_objects("groups", ("group",), Group.from_sexp)
+
+    def constraints(self) -> list[Constraint]:
+        return self._top_level_objects("constraints", ("constraint",), Constraint.from_sexp)
 
     def generated_items(self) -> list[GeneratedObject]:
         return self._top_level_objects("generated_items", ("generated",), GeneratedObject.from_sexp)

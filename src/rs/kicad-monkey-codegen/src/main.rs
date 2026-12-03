@@ -1,4 +1,4 @@
-//! Deterministic Rust projection from TypeSpec-generated JSON Schemas.
+//! Generates Rust contract modules from TypeSpec JSON Schemas.
 
 use anyhow::{Context, Result, bail};
 use schemars::schema::RootSchema;

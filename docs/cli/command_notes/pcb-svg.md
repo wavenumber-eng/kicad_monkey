@@ -1,8 +1,8 @@
 ## How It Works
 
-`kcr pcb-svg` is a declarative PCB SVG compositor that renders physical KiCad layers, board domain layers, Geometer 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also composes all 17 canonical `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
+`kcr pcb-svg` is a config-driven PCB SVG renderer that draws physical KiCad layers, board domain layers, Geometer `2026.12.4` C0 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also draws all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
 
-Outputs are staged into a temporary sibling directory and published atomically into `-o <dir>` (default `./output/pcb-svg`), with a persistent disk cache (`.kcr/cache` beside the input) reused across runs and variants.
+Outputs are staged into a temporary sibling directory and published atomically into `-o <dir>` (default `./output/pcb-svg`), with a persistent disk cache (`.kcr/cache/<product>/c0/` beside the input) shared across Python `kcr`, Rust `k3`, runs, and variants.
 
 ## Input & Config Discovery
 
@@ -20,7 +20,7 @@ Outputs are staged into a temporary sibling directory and published atomically i
 
 ## Overlay Rules & Configuration (`pcb.svg.config`)
 
-Schema contract: `kicad_cruncher.pcb_svg.config.a0`. User configs are overlaid onto the built-in default template (`resources/pcb.svg.default.jsonc`) with three important merge rules:
+Config schema: `kicad_cruncher.pcb_svg.config.a0`. User configs are overlaid onto the built-in default template (`resources/pcb.svg.default.jsonc`) with three important merge rules:
 
 - **Objects merge key-by-key**, while **arrays replace completely** — defining `"views": [...]` in your config replaces the entire 4-view default list (`top_assy_view`, `bottom_assy_view`, `top_diode_view`, `bottom_diode_view`).
 - **`stroke_width_mm` vs `stroke_width_pct` overlay rule**: setting `stroke_width_mm` without `stroke_width_pct` in an overlay object automatically drops an inherited `stroke_width_pct` from the base layer. If **both** are set in the same scope, `stroke_width_pct` wins.
@@ -65,9 +65,17 @@ Schema contract: `kicad_cruncher.pcb_svg.config.a0`. User configs are overlaid o
         "color": "#009EFF",
         "line_width_mm": 0.08,
         "projection_algorithm": "fast",          // "fast" | "poly" | "exact"
-        "outline_algorithm": "fast-mesh-shadow"  // "fast-mesh-shadow" | "mesh-shadow" | "hlr"
+        "outline_algorithm": "fast-mesh-shadow", // "fast-mesh-shadow" | "mesh-shadow" | "hlr"
+        "line_mode": "arcs",                     // "arcs" (default) | "lines" | "curves"
+        "arc_tolerance_mm": 0.005                // 0.000001 to 1.0 mm (arcs & curves)
       },
-      "illustration": { "enabled": true, "opacity": 0.25, "outline_width_mm": 0.025 }
+      "illustration": {
+        "enabled": true,
+        "opacity": 0.25,
+        "outline_width_mm": 0.025,
+        "line_mode": "arcs",                     // "arcs" (default) | "lines" | "curves"
+        "arc_tolerance_mm": 0.005                // 0.000001 to 1.0 mm (arcs & curves)
+      }
     }
   },
 

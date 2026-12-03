@@ -1,6 +1,6 @@
 [package]
 name = "cad-text-realization"
-description = "Bounded deterministic CAD text realization engines"
+description = "KiCad Newstroke vector font and OpenType/TrueType text layout and outline engine"
 version = "2026.10.6"
 edition = "2024"
 rust-version = "1.95"

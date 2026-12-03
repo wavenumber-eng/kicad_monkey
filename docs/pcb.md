@@ -1,6 +1,6 @@
 # KiCadPcb & Board Model
 
-`KiCadPcb` parses modern **KiCad >= 7** (KiCad 7–10, with KiCad 11 tracked as features freeze) `.kicad_pcb` S-expression files into typed Python objects with lossless round-trip serialization. Legacy KiCad 5 and KiCad 6 board formats are outside the supported boundary.
+`KiCadPcb` parses modern **KiCad 7–11** `.kicad_pcb` S-expression files into typed Python objects with lossless round-trip serialization. Older KiCad 5 and KiCad 6 board formats are not supported.
 
 ```python
 from kicad_monkey import KiCadPcb
@@ -43,18 +43,32 @@ layer. KiCad stores the children of a back-side footprint already mirrored.
 
 `at_x`, `at_y`, and `at_angle` remain readable and writable for either format.
 Use those attributes to edit a legacy position while keeping the legacy encoding.
-Assigning `fp.transform` selects the native form. To author native transforms
-on older source, use a board already migrated by KiCad 11 so the header and
+Assigning `fp.transform` selects the native form. If you want to add native transforms
+to an older board, migrate it in KiCad 11 first so the header and
 child coordinate conventions are consistent.
 
 Both Python (`KiCadPcb`, `pcb_to_ir`, `KiCadFabView`, `vdoc`) and Rust (`PcbView`,
-`board_plot_document`, `kicad-monkey-fab`, `k3`) lower scaled footprints — including
+`board_plot_document`, `kicad-monkey-fab`, `k3`) handle scaled footprints — including
 non-uniform `(scale SX SY)` circle/arc ellipse tessellation, pad scale conjugation,
 oval/round drill scaling, text size/thickness scaling, and footprint-owned `vdoc`
 baking. 3D STEP models stay unscaled, matching KiCad 11 C++. Stroke line endings
 (`start_shape` / `end_shape` — `none`, `arrow`, `arrow_open`, `circle`, `square`)
-and footprint Bezier curves (`fp_curve`) are likewise parsed, round-tripped, and
-lowered across Plotter IR and `FabView`.
+and footprint Bezier curves (`fp_curve`) are also parsed, preserved on save, and
+drawn across Plotter IR and `FabView`.
+
+## KiCad 11 Geometric Constraints & Board Additions
+
+KiCad 11 (`20260624`) board and footprint `(constraint ...)` blocks are parsed into typed `Constraint` and `ConstraintMember` objects in Python (`pcb.constraints`, `fp.constraints`, `KiCadPcbProjection.constraints()`, and standalone `KiCadFootprint.constraints`) and `PcbConstraint` / `PcbConstraintMember` / `PcbFootprintConstraint` in Rust (`PcbView::constraints`, `PcbView::footprint_constraints`, `FootprintView::constraints`):
+
+```python
+from kicad_monkey import KiCadPcb
+
+pcb = KiCadPcb.from_file("board.kicad_pcb")
+for c in pcb.constraints:
+    print(c.constraint_type, c.value, c.driving, [(m.item_uuid, m.anchor, m.index) for m in c.members])
+```
+
+Board and footprint models also read and preserve KiCad 11 ellipses and elliptical arcs (`gr_ellipse`, `gr_ellipse_arc`, `fp_ellipse`, `fp_ellipse_arc`), procedural extruded 3D bodies (`(model (type extruded) ...)`), multi-footprint `(kicad_footprint_lib ...)` libraries, non-component pads, linked zones, live `stackup_table` / `drill_chart` / `drill_map` / `drill_symbol_profile` records, `net_chains`, footprint `height`, and `(custom_property ...)` pairs.
 
 ## Key Capabilities
 
@@ -65,7 +79,7 @@ lowered across Plotter IR and `FabView`.
 
 ## Embedding 3D STEP Models
 
-All headless 3D-aware commands (`kcr toon`, `kcr pcb-svg`, `kcr fab`, `kcr vdoc`, and Python `KiCadFabView`) prefer embedded `kicad-embed://...` STEP/STP payloads first and automatically fall back to external STEP/STP files resolved from KiCad's `kicad_common.json` path variables (`${KICAD*_3DMODEL_DIR}`, user path variables), process environment variables, `${KIPRJMOD}`, and `.wrl` → `.step`/`.stp` siblings. Pass `--embedded-only` (or set `KCR_EMBEDDED_MODELS_ONLY=1`) whenever you want strict machine-independent CI rendering that ignores external library paths.
+All headless 3D-aware commands (`kcr toon`, `kcr pcb-svg`, `kcr fab`, `kcr vdoc`, and Python `KiCadFabView`) prefer embedded `kicad-embed://...` STEP/STP models first and automatically fall back to external STEP/STP files resolved from KiCad's `kicad_common.json` path variables (`${KICAD*_3DMODEL_DIR}`, user path variables), process environment variables, `${KIPRJMOD}`, and `.wrl` → `.step`/`.stp` siblings. Pass `--embedded-only` (or set `KCR_EMBEDDED_MODELS_ONLY=1`) whenever you want strict machine-independent CI rendering that ignores external library paths.
 
 | Consumer | `kicad-embed://` STEP/STP | External `.step`/`.stp` (via KiCad Prefs / Env / `.wrl` Sibling) | Fallback When Missing |
 | --- | --- | --- | --- |
@@ -82,7 +96,7 @@ To make a board or footprint library 100% self-contained across machines, embed 
 # 1. Inspect resolved KiCad 3D model path variables from kicad_common.json & environment
 kcr kicad prefs
 
-# 2. Audit embedded vs external STEP/STP references and missing payloads
+# 2. Audit embedded vs external STEP/STP references and missing models
 #    Use --require-embedded to fail CI if any model is not yet kicad-embed://
 kcr health project.kicad_pro --require-embedded --fail-on-issues
 

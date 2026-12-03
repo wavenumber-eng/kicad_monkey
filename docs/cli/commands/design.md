@@ -18,7 +18,7 @@ kcr design [-h] [-o OUTPUT] [--variant VARIANT]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` (aliases `design-review`, `dr`). Produces deterministic schematic SVGs, compiled schematic graph, enriched PCB copper SVGs, netlists, manifest (`kicad_cruncher.design_review_manifest.d0`), and README.
+Implemented natively in `k3` (aliases `design-review`, `dr`). Produces reproducible schematic SVGs, compiled schematic graph, enriched PCB copper SVGs, netlists, manifest (`kicad_cruncher.design_review_manifest.d0`), and README.
 
 ```sh
 k3 design [-o OUTPUT] [--variant NAME] [--doc BOARD] [--include-source-docs] [--no-indexes] [file]
@@ -40,7 +40,7 @@ k3 design [-o OUTPUT] [--variant NAME] [--doc BOARD] [--include-source-docs] [--
 | `--include-source-docs` | Also export raw design JSON, netlist JSON, and .net under source_documents/ |
 | `--no-indexes` | Exclude lookup indexes from raw design JSON when --include-source-docs is set |
 | `--live` | Read the open KiCad PCB snapshot over IPC into the design review bundle |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
@@ -102,5 +102,5 @@ k3 dr project.kicad_pro -o output/design
 
 - [Rendering & Design Review](../rendering.md)
 - [Format Contracts & TypeSpec](../../format_contracts/index.md)
-- [Native Rust CLI (k3) Parity](../k3.md)
+- [Native Rust CLI (k3)](../k3.md)
 - [Rust Workspace](../../rust/index.md)

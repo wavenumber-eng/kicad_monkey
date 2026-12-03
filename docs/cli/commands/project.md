@@ -1,6 +1,6 @@
 # `kcr project`
 
-KiCad project workflows. Use `project create` to scaffold a new project.
+KiCad project workflows: scaffold a new project (`project create`) or inspect project text variables (`project vars`).
 
 | Command | Aliases | Category | Runtime | Config | Guide |
 | --- | --- | --- | --- | --- | --- |
@@ -90,7 +90,7 @@ kcr project vars [-h] [--set KEY=VAL] [--delete KEY]
 | `--delete` `KEY` | Delete project text variable |
 | `--title` `KEY=VAL` | Set title block field (title, rev, company, date, comment1..4) |
 | `--live` | Read or update text variables and title block on the open KiCad board via IPC |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--dry-run` | Plan updates without writing. Mutually exclusive with `--apply`. |
 | `--apply` | Apply updates. Mutually exclusive with `--dry-run`. |
@@ -98,7 +98,7 @@ kcr project vars [-h] [--set KEY=VAL] [--delete KEY]
 
 ## How It Works
 
-`kcr project create` scaffolds a clean KiCad project (`.kicad_pro` + top-level `.kicad_sch`, optional embedded `.wks` worksheet, optional `sym-lib-table`/`fp-lib-table`, and optional blank `.kicad_pcb`) via three front-ends — CLI flags, a JSONC config file, or an interactive `--tui` form — all converging on the same `KiCadProjectCreateOptions` model.
+`kcr project create` scaffolds a clean KiCad project (`.kicad_pro` + top-level `.kicad_sch`, optional embedded `.wks` worksheet, optional `sym-lib-table`/`fp-lib-table`, and optional blank `.kicad_pcb`) via CLI flags, a JSONC config file, or an interactive `--tui` form — all sharing the same `KiCadProjectCreateOptions` model. `kcr project vars` inspects and prints project text variables (`kicad_cruncher.project.vars.a0`).
 
 Running `kcr project` with no subcommand prints help to stderr and exits with code `2`.
 

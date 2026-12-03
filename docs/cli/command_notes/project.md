@@ -1,6 +1,6 @@
 ## How It Works
 
-`kcr project create` scaffolds a clean KiCad project (`.kicad_pro` + top-level `.kicad_sch`, optional embedded `.wks` worksheet, optional `sym-lib-table`/`fp-lib-table`, and optional blank `.kicad_pcb`) via three front-ends — CLI flags, a JSONC config file, or an interactive `--tui` form — all converging on the same `KiCadProjectCreateOptions` model.
+`kcr project create` scaffolds a clean KiCad project (`.kicad_pro` + top-level `.kicad_sch`, optional embedded `.wks` worksheet, optional `sym-lib-table`/`fp-lib-table`, and optional blank `.kicad_pcb`) via CLI flags, a JSONC config file, or an interactive `--tui` form — all sharing the same `KiCadProjectCreateOptions` model. `kcr project vars` inspects and prints project text variables (`kicad_cruncher.project.vars.a0`).
 
 Running `kcr project` with no subcommand prints help to stderr and exits with code `2`.
 

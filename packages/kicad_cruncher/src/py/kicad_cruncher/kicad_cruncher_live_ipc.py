@@ -95,7 +95,7 @@ def add_live_arguments(
         "--ipc-socket",
         metavar="SOCKET",
         default=None,
-        help=f"Select a KiCad IPC socket for --live mode (default: {default_ipc_socket_hint()})",
+        help="KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket)",
     )
     parser.add_argument(
         "--ipc-timeout",

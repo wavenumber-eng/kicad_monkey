@@ -42,10 +42,12 @@ pub use crate::embedded_resource::{
     EmbeddedDataPresence as PcbEmbeddedDataPresence, EmbeddedFile as PcbEmbeddedFile,
     EmbeddedFileOwner as PcbEmbeddedFileOwner,
 };
+pub(crate) use extended::constraint_from_span as standalone_constraint_from_span;
 pub use extended::{
-    PcbBarcode, PcbBoardMetadata, PcbBoardVariant, PcbDrillChartFilter, PcbDrillChartMeta,
-    PcbDrillMap, PcbGeneratedTableColumn, PcbGeneratedTableMeta, PcbImage, PcbNetChain, PcbTable,
-    PcbTableCell, PcbTableKind,
+    PcbBarcode, PcbBoardMetadata, PcbBoardVariant, PcbConstraint, PcbConstraintMember,
+    PcbDrillChartFilter, PcbDrillChartMeta, PcbDrillMap, PcbFootprintConstraint,
+    PcbGeneratedTableColumn, PcbGeneratedTableMeta, PcbImage, PcbNetChain, PcbTable, PcbTableCell,
+    PcbTableKind,
 };
 pub use fabrication::PcbAnnularRingStats;
 pub use footprint_parameters::is_standalone_footprint_custom_property;
@@ -314,6 +316,8 @@ pub struct PcbCounts {
     pub footprint_text_boxes: usize,
     /// Zones and rule areas owned by board footprints.
     pub footprint_zones: usize,
+    /// Geometric constraints owned by board footprints.
+    pub footprint_constraints: usize,
     pub segments: usize,
     pub vias: usize,
     pub zones: usize,
@@ -332,6 +336,7 @@ pub struct PcbCounts {
     pub tables: usize,
     pub table_cells: usize,
     pub groups: usize,
+    pub constraints: usize,
     pub dimensions: usize,
     pub generated_items: usize,
     pub embedded_files: usize,
@@ -885,6 +890,7 @@ struct PcbIndex {
     footprint_texts: Vec<IndexedNestedForm>,
     footprint_text_boxes: Vec<IndexedNestedForm>,
     footprint_zones: Vec<IndexedNestedForm>,
+    footprint_constraints: Vec<IndexedNestedForm>,
     segments: Vec<FormSpan>,
     vias: Vec<FormSpan>,
     zones: Vec<FormSpan>,
@@ -892,6 +898,7 @@ struct PcbIndex {
     arcs: Vec<FormSpan>,
     dimensions: Vec<FormSpan>,
     groups: Vec<FormSpan>,
+    constraints: Vec<FormSpan>,
     generated_items: Vec<FormSpan>,
     embedded_files: Vec<IndexedEmbeddedFile>,
     variants: Vec<FormSpan>,
@@ -922,6 +929,7 @@ pub struct PcbView<'a> {
     footprint_texts: Vec<IndexedNestedForm>,
     footprint_text_boxes: Vec<IndexedNestedForm>,
     footprint_zones: Vec<IndexedNestedForm>,
+    footprint_constraints: Vec<IndexedNestedForm>,
     segments: Vec<FormSpan>,
     vias: Vec<FormSpan>,
     zones: Vec<FormSpan>,
@@ -929,6 +937,7 @@ pub struct PcbView<'a> {
     arcs: Vec<FormSpan>,
     dimensions: Vec<FormSpan>,
     groups: Vec<FormSpan>,
+    constraints: Vec<FormSpan>,
     generated_items: Vec<FormSpan>,
     embedded_files: Vec<IndexedEmbeddedFile>,
     variants: Vec<FormSpan>,
@@ -1001,6 +1010,7 @@ impl<'a> PcbView<'a> {
             footprint_texts: index.footprint_texts,
             footprint_text_boxes: index.footprint_text_boxes,
             footprint_zones: index.footprint_zones,
+            footprint_constraints: index.footprint_constraints,
             segments: index.segments,
             vias: index.vias,
             zones: index.zones,
@@ -1008,6 +1018,7 @@ impl<'a> PcbView<'a> {
             arcs: index.arcs,
             dimensions: index.dimensions,
             groups: index.groups,
+            constraints: index.constraints,
             generated_items: index.generated_items,
             embedded_files: index.embedded_files,
             variants: index.variants,

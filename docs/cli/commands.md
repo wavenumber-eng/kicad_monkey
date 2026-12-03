@@ -1,6 +1,6 @@
 # `kcr` Full Command Reference
 
-One dedicated page per core `kcr` command, generated directly from live `kicad_cruncher._cli.build_parser()` definitions and paired with hand-authored configuration, precedence, and conflict-resolution guides. Both `kicad-cruncher` and `kcr` invoke the same Python CLI; commands marked **Python + Rust** also ship in the standalone native Rust `k3` binary (see the [Native Rust CLI (`k3`) Parity Guide](k3.md)).
+One dedicated page per core `kcr` command, built directly from the live `kcr` CLI parser and paired with configuration, option priority, and flag rules. Both `kicad-cruncher` and `kcr` invoke the same Python CLI; commands marked **Python + Rust** also ship in the standalone native Rust `k3` binary (see the [Native Rust CLI (`k3`) Guide](k3.md)).
 
 ## Fabrication & Manufacturing Outputs
 
@@ -13,17 +13,17 @@ Analytic Gerber X2/X1, Excellon NC drill, IPC-2581B, virtual documentation bakin
 | [`kcr bom`](commands/bom.md) | — | Python + Rust | `./bom.config` in the current working directory | Generate normalized raw, grouped, and JLCPCB Bills of Materials (CSV, JSON, XLSX) with variant support. |
 | [`kcr pnp`](commands/pnp.md) | — | Python + Rust | Optional `./bom.config` in the current working directory | Export variant-aware Pick-and-Place centroid tables (CSV, JSON, JLC CPL) in mm or mils. |
 | [`kcr jlc`](commands/jlc.md) | — | Python + Rust | Optional `./bom.config` in the current working directory | Generate ready-to-upload JLCPCB BOM and CPL workbooks in millimetres. |
-| [`kcr pcb-layer-step`](commands/pcb-layer-step.md) | — | Python + Rust | `<input_dir>/pcb-layer-step.jsonc` | Export pure-Python ISO 10303-21 Micro-STEP copper and outline alignment models. |
+| [`kcr pcb-layer-step`](commands/pcb-layer-step.md) | — | Python + Rust | `<input_dir>/pcb-layer-step.jsonc` | Export self-contained ISO 10303-21 Micro-STEP copper and outline alignment models. |
 
 ## PCB Visualization & Design Review
 
-Configured PCB SVG views, shaded Toon renders, and agent-first design review bundles (available in both Python `kcr` and native Rust `k3`).
+Configured PCB SVG views, shaded Toon renders, and structured design review bundles (available in both Python `kcr` and native Rust `k3`).
 
 | Command | Aliases | Runtime | Config | Summary |
 | --- | --- | --- | --- | --- |
 | [`kcr pcb-svg`](commands/pcb-svg.md) | — | Python + Rust | `<stem>.pcb.svg.config` or `pcb.svg.config` | Render configured multi-layer assembly, diode, and virtual-layer PCB SVGs. |
 | [`kcr toon`](commands/toon.md) | — | Python + Rust | `<board_dir>/toon.config` | Render shaded 3D-illustrated PCB Toon SVGs with soldermask themes and optional assembly labels. |
-| [`kcr design`](commands/design.md) | `design-review`, `dr` | Python + Rust | — | Generate deterministic design-review bundles (schematic/PCB SVGs, compiled graph, netlist, manifest). |
+| [`kcr design`](commands/design.md) | `design-review`, `dr` | Python + Rust | — | Generate reproducible design-review bundles (schematic/PCB SVGs, compiled graph, netlist, manifest). |
 
 ## Projects, Libraries & Assets
 
@@ -31,7 +31,7 @@ Project scaffolding, health checks, local library relinking, asset extraction, 3
 
 | Command | Aliases | Runtime | Config | Summary |
 | --- | --- | --- | --- | --- |
-| [`kcr project`](commands/project.md) | — | Python | Explicit `--config <FILE.jsonc>` only | Scaffold a new KiCad 10 project from CLI flags, a JSONC config, or an interactive TUI. |
+| [`kcr project`](commands/project.md) | — | Python | Explicit `--config <FILE.jsonc>` only | Scaffold a new KiCad project (`create`) or inspect project text variables (`vars`). |
 | [`kcr project-lib`](commands/project-lib.md) | `project-library`, `project-local-lib`, `local-library` | Python | — | Extract project-local symbol/footprint libraries and optionally relink schematic/board references. |
 | [`kcr health`](commands/health.md) | — | Python | — | Run a read-only audit of project assets, missing footprints, and embedded vs. external 3D models. |
 | [`kcr megamaid`](commands/megamaid.md) | — | Python | — | Build a non-destructive project dissection bundle (libraries, models, embedded assets, design review). |

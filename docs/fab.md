@@ -1,15 +1,15 @@
 # Fab & `KiCadFabView`
 
 `Fab` and `KiCadFabView` (along with the pure-Rust `kicad-monkey-fab` `FabViewData`
-engine) are the single canonical PCB fabrication and board-rendering geometry
-surface in `kicad-monkey` and `kicad-cruncher`. Call `pcb.fab(...)` (or
+engine) provide one shared PCB fabrication and board-rendering geometry
+engine across `kicad-monkey` and `kicad-cruncher`. Call `pcb.fab(...)` (or
 `Fab.from_pcb(pcb, ...)`) to build a shared `Fab` context once, then emit
 **Gerber X2/X1**, **Excellon NC Drill**, **IPC-2581 Rev B**, **PCB SVG**,
 **Pick and Place CSV**, **BOM CSV**, and **AP242/AP214 Micro-STEP** — or query
 the normalized board geometry directly with `fab.view(...)`. The same `FabView`
 geometry also backs **`kcr pcb-svg`**, **`kcr toon`**, and **`kcr vdoc`** in
-both Python and Rust so manufacturing deliverables, baked documentation layers,
-and visual review SVGs never drift.
+both Python and Rust so your manufacturing files, baked documentation layers,
+and review SVGs always match.
 
 ## Why `KiCadFabView` Exists
 
@@ -21,8 +21,8 @@ padstack shapes (`circle`, `rect`, `oval`, `roundrect`, `chamfered_rect`,
 tented/untented via mask openings, filled zones, component properties, and net
 ownership.
 
-`KiCadFabView` normalizes the board **once** into whole-nanometre (`int`),
-`+Y`-up canonical geometry and shares that draw stage across every writer and
+`KiCadFabView` converts the board **once** into whole-nanometre (`int`),
+`+Y`-up geometry and shares that draw stage across every exporter and
 board renderer:
 
 ```text
@@ -50,8 +50,8 @@ to_gerbers()      to_nc_drill() to_ipc2581()         to_svg() / to_layer_svgs()
 
 Key design principles:
 
-1. **Single analytic draw stage**: Every writer and board renderer (`fab`,
-   `vdoc`, `pcb-svg`, `toon`) lowers directly from the same normalized
+1. **Single analytic draw stage**: Every exporter and board renderer (`fab`,
+   `vdoc`, `pcb-svg`, `toon`) reads directly from the same normalized
    `KiCadFabView` / `FabViewData`; no consumer re-parses `.kicad_pcb`
    S-expressions or invents divergent mask expansions, pad rotations, or
    virtual-layer rules.
@@ -377,7 +377,7 @@ detection and idempotent `clear_baked_virtual_layers(...)`. See
 [Virtual Fab Layers — Baking to `F.Fab` / `B.Fab` / `User.*`](virtual_layers.md#baking-virtual-layers-to-native-kicad-ffab-bfab-user-layers-vdoc)
 and [`kcr vdoc`](cli/commands/vdoc.md).
 
-## Custom Lowerings With `fab.view()`
+## Building Custom Exporters With `fab.view()`
 
 Request `KiCadFabView` directly whenever you are building a custom exporter,
 DFM/DRC checker, or viewer:

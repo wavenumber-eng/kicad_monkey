@@ -1,8 +1,8 @@
-//! Pure-Rust fabrication output engine for KiCad >= 7 PCBs.
+//! Pure-Rust fabrication output engine for KiCad 7–11 PCBs.
 //!
-//! `kicad-monkey-fab` lowers a [`kicad_monkey_core::PcbView`] directly into a
-//! canonical whole-nanometre, `+Y`-up [`FabViewData`] model and writes
-//! manufacturing deliverables directly from that single semantic model:
+//! `kicad-monkey-fab` converts a [`kicad_monkey_core::PcbView`] into a single
+//! whole-nanometre, `+Y`-up [`FabViewData`] model and writes manufacturing
+//! outputs directly from it:
 //!
 //! - Gerber X2 / X1 (`.GTL`, `.GBL`, `.G1`.., `.GTS`, `.GBS`, `.GTP`, `.GBP`, `.GTO`, `.GBO`, `.GM1`)
 //! - Excellon NC Drill (multi-span PTH/NPTH + `G85` routed oval slots)
@@ -10,7 +10,7 @@
 //! - IPC-2581 Rev B (`.cvg`)
 //! - Pick-and-Place (centroid) CSV and grouped BOM CSV
 //! - Pure-Rust ISO 10303-21 Micro-STEP board substrate
-//! - All 17 canonical virtual fabrication layers
+//! - All 17 virtual fabrication layers
 
 #![forbid(unsafe_code)]
 
@@ -199,7 +199,7 @@ impl KiCadFab {
         Ok(Self { view: data })
     }
 
-    /// Borrow the underlying canonical [`FabViewData`].
+    /// Borrow the underlying [`FabViewData`].
     #[must_use]
     pub fn view(&self) -> &FabViewData {
         &self.view
@@ -253,7 +253,7 @@ impl KiCadFab {
         write_micro_step(&self.view)
     }
 
-    /// Synthesize one virtual fabrication layer by canonical name or alias.
+    /// Build one virtual fabrication layer by key or alias.
     pub fn virtual_layer(&self, name: &str) -> Result<FabLayerItems, FabError> {
         let key = resolve_virtual_layer_key(name)
             .ok_or_else(|| FabError::UnknownVirtualLayer(name.to_owned()))?;

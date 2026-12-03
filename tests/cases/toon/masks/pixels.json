@@ -2,9 +2,9 @@
   "board": "input/toon_masks.kicad_pcb",
   "component": "U1",
   "illustrator": {
-    "uncut": "uncut.b0.json",
-    "clipped": "clipped.b0.json",
-    "rule": "A fake illustrator answers every request for U1's model, in both views: clipped.b0.json when the request has clipping planes, else uncut.b0.json. Both results are one rectangle in view coordinates, x in [-8, 8] and y in [-6, 8], so U1 covers the board region x in [-4, 12], y in [2, 16]. The rectangle is symmetric in x, so one result serves both views; it is not symmetric in y."
+    "uncut": "uncut.c0.json",
+    "clipped": "clipped.c0.json",
+    "rule": "A fake illustrator answers every request for U1's model, in both views: clipped.c0.json when the request has clipping planes, else uncut.c0.json. Both results are one rectangle in view coordinates, x in [-8, 8] and y in [-6, 8], so U1 covers the board region x in [-4, 12], y in [2, 16]. The rectangle is symmetric in x, so one result serves both views; it is not symmetric in y."
   },
   "raster": {
     "dpi": 254,

@@ -159,10 +159,10 @@
       "type": "object",
       "required": ["release", "c_abi_generation", "source_revision"],
       "properties": {
-        "release": {"const": "2026.11.22"},
-        "c_abi_generation": {"const": 20261122},
+        "release": {"const": "2026.12.4"},
+        "c_abi_generation": {"const": 20261204},
         "source_revision": {
-          "const": "1dd57397486dc4bb28c206fb00c25cbf8f79e233"
+          "const": "56f2aa15a6a40a979a554e824b5d971b62126b59"
         }
       },
       "additionalProperties": false

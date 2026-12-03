@@ -66,6 +66,7 @@ fn object_family(head: &str) -> Option<PcbFamily> {
     match head {
         head if graphic_kind(head).is_some() => Some(PcbFamily::Graphics),
         "group" => Some(PcbFamily::Groups),
+        "constraint" => Some(PcbFamily::Constraints),
         "dimension" => Some(PcbFamily::Dimensions),
         "generated" => Some(PcbFamily::GeneratedItems),
         _ => None,
@@ -153,6 +154,12 @@ fn index_object_family(
             span,
             limits.max_groups,
             &mut index.counts.groups,
+        )?,
+        "constraint" => push_counted(
+            &mut index.constraints,
+            span,
+            limits.max_groups,
+            &mut index.counts.constraints,
         )?,
         "dimension" => push_counted(
             &mut index.dimensions,
@@ -320,6 +327,7 @@ pub(super) fn index_footprint(
     index.counts.footprint_texts = index.footprint_texts.len();
     index.counts.footprint_text_boxes = index.footprint_text_boxes.len();
     index.counts.footprint_zones = index.footprint_zones.len();
+    index.counts.footprint_constraints = index.footprint_constraints.len();
     index.counts.footprints += 1;
     Ok(())
 }
@@ -334,6 +342,7 @@ struct FootprintChildCounts {
     models: usize,
     embedded_files: usize,
     zones: usize,
+    constraints: usize,
 }
 
 fn index_footprint_child(
@@ -407,6 +416,13 @@ fn index_footprint_child(
             indexed,
             selection.contains(PcbFamily::FootprintZones),
             limits.max_zones,
+        ),
+        Some("constraint") => retain_nested(
+            &mut counts.constraints,
+            &mut index.footprint_constraints,
+            indexed,
+            selection.contains(PcbFamily::FootprintConstraints),
+            limits.max_groups,
         ),
         Some("embedded_files") => index_footprint_embedded_files(
             source,

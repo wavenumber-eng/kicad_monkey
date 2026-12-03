@@ -268,7 +268,7 @@ def test_operation_contract_errors_abort_and_model_failures_retry(tmp_path, monk
 
     def fail(self, job):
         raise g.GeometerOperationError(
-            "geometry.model_illustration_geometry.b0",
+            "geometry.model_illustration_geometry.c0",
             (SimpleNamespace(code=code, message="failure"),),
         )
 
@@ -323,19 +323,20 @@ def test_invalid_boolean_and_exclusive_cli_controls(tmp_path):
 
 
 def test_degenerate_face_preserves_other_fill_and_real_hole():
-    from geometer._generated.contracts.codecs import decode_mesh_illustration_geometry_b0_json
     from kicad_cruncher.kicad_cruncher_model_art import local_art
 
-    payload = json.loads((TOON_PROJECTION / "degenerate-surface.b0.json").read_text())
-    geometry = decode_mesh_illustration_geometry_b0_json(json.dumps(payload))
+    payload = json.loads((TOON_PROJECTION / "degenerate-surface.c0.json").read_text())
+    geometry = g.decode_contract_json(g.MeshIllustrationGeometryC0, json.dumps(payload))
     primitives, bounds = local_art(geometry, "top")
-    # One even-odd path keeps the outer ring and its hole; the collinear ring goes.
+    # One even-odd path keeps the outer ring and its hole; the collinear region goes.
     assert [(p["kind"], p["fill-rule"]) for p in primitives] == [("path", "evenodd")]
     assert primitives[0]["d"] == "M0 0L4 0L4 -2L0 -2ZM1 -0.5L2 -0.5L2 -1.5L1 -1.5Z"
     assert bounds == pytest.approx((0, -2, 4, 0))
-    payload["surfaces"][0]["layers"][0]["rings"] = payload["surfaces"][0]["layers"][0]["rings"][2:]
+    payload["surfaces"][0]["layers"][0]["regions"] = payload["surfaces"][0]["layers"][0][
+        "regions"
+    ][1:]
     primitives, bounds = local_art(
-        decode_mesh_illustration_geometry_b0_json(json.dumps(payload)), "top"
+        g.decode_contract_json(g.MeshIllustrationGeometryC0, json.dumps(payload)), "top"
     )
     assert primitives == [] and bounds is None
 
@@ -774,7 +775,6 @@ def test_unrequested_label_style_does_not_block_requested_view(tmp_path):
 def test_copies_at_one_rotation_share_one_drawing(tmp_path, monkeypatch):
     """Copies at 0, 0 and 90 degrees make two requests per side; the 0-degree pair
     places one drawing (owner's key rule: model, pose, rotation and side)."""
-    from geometer._generated.contracts.codecs import decode_mesh_illustration_geometry_b0_json
     from kicad_cruncher import kicad_cruncher_pcb_svg_component_layers as render
 
     parts = " ".join(
@@ -784,8 +784,9 @@ def test_copies_at_one_rotation_share_one_drawing(tmp_path, monkeypatch):
     )
     source = tmp_path / "board.kicad_pcb"
     source.write_text(board(parts).to_string())
-    geometry = decode_mesh_illustration_geometry_b0_json(
-        (TOON_PROJECTION / "degenerate-surface.b0.json").read_text()
+    geometry = g.decode_contract_json(
+        g.MeshIllustrationGeometryC0,
+        (TOON_PROJECTION / "degenerate-surface.c0.json").read_text(),
     )
     metadata = SimpleNamespace(empty=False, bounds_mm=[0, 0, 1, 4, 2, 2])
     result = SimpleNamespace(metadata=metadata, geometry=geometry)
@@ -927,10 +928,6 @@ def test_board_masks_paint_the_pixel_vectors_in_both_views(tmp_path, monkeypatch
     each point must show the aperture colour, the surface colour or nothing, in
     the top view and the mirrored bottom view.
     """
-    from geometer._generated.contracts.codecs import (
-        decode_mesh_illustration_geometry_b0_json,
-        decode_model_illustration_geometry_result_b0_json,
-    )
     from kicad_cruncher.kicad_cruncher_pcb_svg_compositor import PcbSvgCompositionRenderCache
     from resvg_py import svg_to_bytes
 
@@ -938,9 +935,11 @@ def test_board_masks_paint_the_pixel_vectors_in_both_views(tmp_path, monkeypatch
     results = {}
     for name in ("uncut", "clipped"):
         pair = json.loads((TOON_MASKS / vectors["illustrator"][name]).read_text())
-        results[name] = g.ModelIllustrationGeometry(
-            decode_model_illustration_geometry_result_b0_json(json.dumps(pair["metadata"])),
-            decode_mesh_illustration_geometry_b0_json(json.dumps(pair["geometry"])),
+        results[name] = g.ModelIllustrationGeometryC0(
+            g.decode_contract_json(
+                g.ModelIllustrationGeometryResultC0, json.dumps(pair["metadata"])
+            ),
+            g.decode_contract_json(g.MeshIllustrationGeometryC0, json.dumps(pair["geometry"])),
         )
     monkeypatch.setattr(
         GeometerWorkers,

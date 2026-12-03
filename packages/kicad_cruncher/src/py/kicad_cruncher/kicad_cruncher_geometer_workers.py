@@ -21,14 +21,12 @@ from pathlib import Path
 from typing import Any
 
 import geometer as g
-from geometer._generated.contracts.codecs import (
-    decode_hlr_projection_result_a0_json,
-    encode_hlr_projection_options_a0_json,
-    encode_hlr_projection_result_a0_json,
-    encode_mesh_illustration_geometry_b0_json,
-    encode_model_illustration_geometry_result_b0_json,
+from geometer import (
+    CONTRACT_CATALOG_SHA256,
+    ModelHlrProjectionResultC0,
+    decode_contract_json,
+    encode_contract_json,
 )
-from geometer._generated.contracts.models import NORMALIZED_CATALOG_SHA256
 
 from ._version import __version__
 from .kicad_cruncher_cache import KcrCache, cache_key
@@ -43,9 +41,9 @@ from .kicad_cruncher_pcb_illustration import (
 )
 
 # Python and Rust pcb-svg share these entries: the key's request is Rust's
-# ``hlr_options`` and the payload is the A0 result both decode.
+# ``hlr_options`` (ModelHlrProjectionRequestC0) and the payload is the C0 result both decode.
 HLR_PRODUCT = "geometer-hlr"
-HLR_OPERATION = "ipc.model-hlr-projection"
+HLR_OPERATION = "ipc.model-hlr-projection.c0"
 HLR_MEDIA_TYPE = "model/step"
 
 # Operation failures that omit one model; any other failure ends the command.
@@ -67,7 +65,7 @@ Progress = Callable[[str | None, int, int, bool], None]
 
 @dataclass(frozen=True)
 class HlrJob:
-    """One model HLR projection: STEP bytes, their SHA-256 and the A0 options."""
+    """One model HLR projection: STEP bytes, their SHA-256 and the C0 request."""
 
     sha256: str
     step: bytes
@@ -78,14 +76,14 @@ class HlrJob:
 
     @property
     def key(self) -> str:
-        return digest(self.sha256.encode() + encode_hlr_projection_options_a0_json(self.options))
+        return digest(self.sha256.encode() + encode_contract_json(self.options))
 
 
 def hlr_cache_key(identity: Mapping[str, object], model_sha256: str, options: Any) -> str:
     """The kcr cache key of one projection, as Rust's ``persistent_key``.
 
     The inputs are the Geometer identity, the operation, the model SHA-256 and
-    the A0 request (media type and options).
+    the C0 request (media type and options).
     """
     return cache_key(
         HLR_PRODUCT,
@@ -95,7 +93,7 @@ def hlr_cache_key(identity: Mapping[str, object], model_sha256: str, options: An
             "model_sha256": model_sha256,
             "request": {
                 "media_type": HLR_MEDIA_TYPE,
-                "options": json.loads(encode_hlr_projection_options_a0_json(options)),
+                "options": json.loads(encode_contract_json(options)),
             },
         },
     )
@@ -164,7 +162,7 @@ class GeometerWorkers:
         if self.cache is None:
             return None
         return self.cache.geometer(
-            lambda: self.executable, release=RELEASE, abi=ABI, catalog=NORMALIZED_CATALOG_SHA256
+            lambda: self.executable, release=RELEASE, abi=ABI, catalog=CONTRACT_CATALOG_SHA256
         )
 
     @staticmethod
@@ -176,10 +174,10 @@ class GeometerWorkers:
         for done, future in enumerate(as_completed(keys), 1):
             progress(keys[future], done, len(keys), future.exception() is not None)
 
-    # Model illustration geometry B0 (Toon).
+    # Model illustration geometry C0 (Toon).
 
     def _persistent_key(self, job: ModelJob) -> str | None:
-        """The kcr cache key: Geometer identity, model SHA-256 and B0 request."""
+        """The kcr cache key: Geometer identity, model SHA-256 and C0 request."""
         identity = self._identity()
         if identity is None:
             return None
@@ -197,7 +195,7 @@ class GeometerWorkers:
         """A cached entry as kcr's view (a shape check), consistent or discarded."""
         result = decode_illustration(payload)
         if not cls._consistent(result):
-            raise ValueError("inconsistent B0 metadata and geometry")
+            raise ValueError("inconsistent C0 metadata and geometry")
         return result
 
     @staticmethod
@@ -229,9 +227,9 @@ class GeometerWorkers:
         return result
 
     def _execute(self, job: ModelJob) -> Any:
-        result = self._client().model_illustration_geometry(job.request, job.step)
+        result = self._client().model_illustration_geometry_c0(job.request, job.step)
         if not self._consistent(result):
-            raise RuntimeError("inconsistent B0 model artwork")
+            raise RuntimeError("inconsistent C0 model artwork")
         persistent = self._persistent_key(job)
         if self.cache is not None and persistent is not None:
             # Geometry remains valid when optional persistence is unavailable.
@@ -239,12 +237,8 @@ class GeometerWorkers:
                 ILLUSTRATION_PRODUCT,
                 persistent,
                 {
-                    "metadata": json.loads(
-                        encode_model_illustration_geometry_result_b0_json(result.metadata)
-                    ),
-                    "geometry": json.loads(
-                        encode_mesh_illustration_geometry_b0_json(result.geometry)
-                    ),
+                    "metadata": json.loads(encode_contract_json(result.metadata)),
+                    "geometry": json.loads(encode_contract_json(result.geometry)),
                 },
             )
         return result
@@ -284,15 +278,15 @@ class GeometerWorkers:
                 results[key] = exc
         return results
 
-    # Model HLR projection A0 (pcb-svg).
+    # Model HLR projection C0 (pcb-svg).
 
     def _execute_hlr(self, job: HlrJob, persistent: str | None) -> Any:
-        result = self._client().model_hlr_projection(
+        result = self._client().model_hlr_projection_c0(
             job.step, job.options, media_type=HLR_MEDIA_TYPE
         )
         if self.cache is not None and persistent is not None:
             self.cache.store(
-                HLR_PRODUCT, persistent, json.loads(encode_hlr_projection_result_a0_json(result))
+                HLR_PRODUCT, persistent, json.loads(encode_contract_json(result))
             )
         return result
 
@@ -342,7 +336,7 @@ class GeometerWorkers:
 
 
 def _decode_hlr_result(payload: object) -> Any:
-    return decode_hlr_projection_result_a0_json(json.dumps(payload))
+    return decode_contract_json(ModelHlrProjectionResultC0, json.dumps(payload))
 
 
 __all__ = [

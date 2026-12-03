@@ -2531,6 +2531,116 @@ class Group:
 # -----------------------------------------------------------------------------
 
 @dataclass
+class ConstraintMember:
+    """One participant inside a KiCad 11 (20260624) ``(constraint ...)`` block."""
+
+    item_uuid: str
+    anchor: str = "whole"
+    index: Optional[int] = None
+    _unknown_sexp: List[Any] = field(
+        default_factory=list, repr=False, compare=False, kw_only=True
+    )
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> "ConstraintMember":
+        item_uuid = unquote_string(sexp[1]) if len(sexp) > 1 else ""
+        anchor = unquote_string(sexp[2]) if len(sexp) > 2 else "whole"
+        index: Optional[int] = None
+        extras: List[Any] = []
+        if len(sexp) > 3:
+            raw_idx = sexp[3]
+            if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+                index = raw_idx
+            elif isinstance(raw_idx, str) and not isinstance(raw_idx, QuotedString):
+                try:
+                    index = int(raw_idx)
+                except ValueError:
+                    extras.append(raw_idx)
+            else:
+                extras.append(raw_idx)
+            if len(sexp) > 4:
+                extras.extend(sexp[4:])
+        return cls(
+            item_uuid=item_uuid,
+            anchor=anchor,
+            index=index,
+            _unknown_sexp=extras,
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = ["member", QuotedString(self.item_uuid), self.anchor]
+        if self.index is not None:
+            result.append(self.index)
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
+class Constraint:
+    """KiCad 11 (20260624) geometric ``(constraint ...)`` on a board or footprint."""
+
+    constraint_type: str = "undefined"
+    uuid: Optional[str] = None
+    members: List[ConstraintMember] = field(default_factory=list)
+    value: Optional[float] = None
+    driving: bool = True
+    custom_properties: Dict[str, str] = field(default_factory=dict)
+    _unknown_sexp: List[Any] = field(
+        default_factory=list, repr=False, compare=False, kw_only=True
+    )
+    _raw_sexp: Optional[list] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+
+    @classmethod
+    def from_sexp(cls, sexp: list) -> "Constraint":
+        reader = SexpReader(sexp, start_index=1)
+        constraint_type = unquote_string(reader.take_value("type", "undefined"))
+        raw_uuid = reader.take_value("uuid", None)
+        uuid = unquote_string(raw_uuid) if raw_uuid is not None else None
+        members: List[ConstraintMember] = []
+        unknown_members: List[Any] = []
+        for members_elem in reader.take_all("members"):
+            for child in members_elem[1:]:
+                if isinstance(child, list) and child and child[0] == "member":
+                    members.append(ConstraintMember.from_sexp(child))
+                else:
+                    unknown_members.append(child)
+        val_raw = reader.take_value("value", None)
+        value = float(val_raw) if val_raw is not None else None
+        driving_elem = reader.take_last("driving")
+        driving = _parse_yes_no_bool(driving_elem, default=True) if driving_elem else True
+        custom_properties = take_custom_properties(reader)
+        remaining = reader.remaining()
+        if unknown_members:
+            remaining = [*remaining, ["members", *unknown_members]]
+        return cls(
+            constraint_type=constraint_type,
+            uuid=uuid,
+            members=members,
+            value=value,
+            driving=driving,
+            custom_properties=custom_properties,
+            _unknown_sexp=remaining,
+            _raw_sexp=sexp,
+        )
+
+    def to_sexp(self) -> list:
+        result: SexpList = ["constraint", ["type", self.constraint_type]]
+        if self.uuid:
+            result.append(["uuid", QuotedString(self.uuid)])
+        if self.members:
+            result.append(["members", *[member.to_sexp() for member in self.members]])
+        if self.value is not None:
+            result.append(["value", _RoundTripFloat(self.value)])
+        if not self.driving:
+            result.append(["driving", "no"])
+        append_custom_properties(result, self.custom_properties)
+        append_unclaimed(result, self._unknown_sexp)
+        return result
+
+
+@dataclass
 class UnknownElement:
     """
     Raw S-expression for elements we don't parse.
@@ -2580,5 +2690,7 @@ __all__ = [
     'DrillChart',
     'DrillMap',
     'Group',
+    'ConstraintMember',
+    'Constraint',
     'UnknownElement',
 ]

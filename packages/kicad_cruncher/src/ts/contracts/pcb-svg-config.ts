@@ -55,6 +55,14 @@ export interface StyleTableIllustration {
   opacity?: number;
   outline_width_mm?: number;
   detail_width_mm?: number;
+  /**
+   * Geometer C0 curve output mode: "lines" (chained polylines), "arcs" (polylines + circular arcs, default), or "curves" (polylines + circular arcs + cubic Beziers).
+   */
+  line_mode?: "lines" | "arcs" | "curves";
+  /**
+   * Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005).
+   */
+  arc_tolerance_mm?: number;
   [k: string]: unknown;
 }
 export interface StyleTableBoardSubstrate {
@@ -146,6 +154,14 @@ export interface StyleTableAssemblyHlr {
   color?: string;
   line_width_mm?: number;
   opacity?: number;
+  /**
+   * Geometer C0 curve output mode: "lines" (chained polylines), "arcs" (polylines + circular arcs, default), or "curves" (polylines + circular arcs + cubic Beziers).
+   */
+  line_mode?: "lines" | "arcs" | "curves";
+  /**
+   * Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005).
+   */
+  arc_tolerance_mm?: number;
   [k: string]: unknown;
 }
 export interface StyleTableSilkscreen {

@@ -47,7 +47,7 @@ kcr sch props [-h] [--refs REFS] [--set KEY=VAL]
 | `--show` `KEY` | Show symbol property KEY |
 | `--hide` `KEY` | Hide symbol property KEY |
 | `--live` | Connect to live KiCad schematic IPC when available |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--dry-run` | Plan mutations only. Mutually exclusive with `--apply`. |
 | `--apply` | Apply mutations. Mutually exclusive with `--dry-run`. |

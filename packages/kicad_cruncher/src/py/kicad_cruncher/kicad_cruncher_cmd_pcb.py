@@ -96,7 +96,7 @@ def register_parser(
     parser = subparsers.add_parser(
         "pcb",
         help="Run PCB utility commands",
-        description="Board and footprint maintenance commands: clean documentation layers and embed external 3D STEP models.",
+        description="Board and footprint maintenance and live co-design commands: clean, embed-models, inspect, props, rules, focus, and place-silk.",
     )
     pcb_subparsers = parser.add_subparsers(dest="pcb_action", metavar="<pcb-action>")
 
@@ -123,7 +123,7 @@ def register_parser(
     )
     clean_mode = clean_parser.add_mutually_exclusive_group()
     clean_mode.add_argument("--dry-run", action="store_true", help="Write a cleanup plan only")
-    clean_mode.add_argument("--apply", action="store_true", help="Apply cleanup mutations")
+    clean_mode.add_argument("--apply", action="store_true", help="Apply cleanup changes")
     clean_parser.set_defaults(handler=cmd_pcb)
 
     register_embed_models_subparser(pcb_subparsers, cmd_pcb)

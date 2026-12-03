@@ -8,12 +8,15 @@ from kicad_monkey import KiCadDesign, KiCadProject
 proj = KiCadProject.from_file("board.kicad_pro")
 design = KiCadDesign.from_file("board.kicad_pro")
 print("Variants:", [v.name for v in proj.variants])
+
+# Export schematic-only design JSON without loading a lazily attached .kicad_pcb
+design.save_json("schematic_only_design.json", include_pcb=False)
 ```
 
 ## Project Hygiene, Local Libraries & 3D Models (`kcr`)
 
 - [`kcr project create`](cli/commands/project.md) — scaffold a new KiCad project directory.
-- [`kcr health`](cli/commands/health.md) — audit local assets, embedded vs external STEP/STP references (`summary.model_reference_kinds` in `project_health.json`), and missing payloads (`--fail-on-issues`).
+- [`kcr health`](cli/commands/health.md) — audit local assets, embedded vs external STEP/STP references (`summary.model_reference_kinds` in `project_health.json`), and missing files (`--fail-on-issues`).
 - [`kcr project-lib`](cli/commands/project-lib.md) — extract metadata-preserving project-local `.kicad_sym` / `.pretty/*.kicad_mod` libraries with resolvable external STEP/STP models embedded into the library footprints (`--relink-sources` rewrites schematic/PCB library links).
 - [`kcr megamaid`](cli/commands/megamaid.md) — produce a non-destructive dissection bundle (libraries, decoded embedded assets, design JSON, netlists, schematic/PCB SVGs) without modifying source project files.
 

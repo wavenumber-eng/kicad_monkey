@@ -7,6 +7,8 @@ alias SyntheticLayer = "BOARD_SUBSTRATE" | "BOARD_OUTLINE" | "BOARD_CUTOUTS" | "
 
 alias ProjectionMode = "detail" | "outline" | "bounding_box" | "model_bounds" | "pad_bounds" | "pad_shape" | "none";
 
+alias CurveLineMode = "lines" | "arcs" | "curves";
+
 model ComponentOverride {
   "side"?: "top" | "bottom";
   @doc("How the assembly HLR draws the component, over the view's assembly_hlr_mode. \"pad_bounds\" is the box around every pad land on the side, non-plated holes included; \"pad_shape\" outlines each copper pad on the side in its own shape and each non-plated hole; \"none\" draws nothing. The fixed-mode tokens (ASSEMBLY_HLR_*_OUTLINE and _DETAIL, ASSEMBLY_BOUNDS_*) keep their own mode over it.")
@@ -70,6 +72,12 @@ model StyleTableIllustration {
   "outline_width_mm"?: float64;
   @minValueExclusive(0)
   "detail_width_mm"?: float64;
+  @doc("Geometer C0 curve output mode: \"lines\" (chained polylines), \"arcs\" (polylines + circular arcs, default), or \"curves\" (polylines + circular arcs + cubic Beziers).")
+  "line_mode"?: CurveLineMode;
+  @doc("Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005).")
+  @minValue(0.000001)
+  @maxValue(1)
+  "arc_tolerance_mm"?: float64;
 }
 
 model StyleTableBoardSubstrate {
@@ -196,6 +204,12 @@ model StyleTableAssemblyHlr {
   @minValue(0)
   @maxValue(1)
   "opacity"?: float64;
+  @doc("Geometer C0 curve output mode: \"lines\" (chained polylines), \"arcs\" (polylines + circular arcs, default), or \"curves\" (polylines + circular arcs + cubic Beziers).")
+  "line_mode"?: CurveLineMode;
+  @doc("Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005).")
+  @minValue(0.000001)
+  @maxValue(1)
+  "arc_tolerance_mm"?: float64;
 }
 
 model HoleStyle {

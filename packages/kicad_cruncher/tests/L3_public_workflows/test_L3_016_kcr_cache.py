@@ -13,11 +13,6 @@ from typing import Any
 
 import geometer as g
 import pytest
-from geometer._generated.contracts.codecs import (
-    decode_hlr_projection_result_a0_json,
-    decode_mesh_illustration_geometry_b0_json,
-    decode_model_illustration_geometry_result_b0_json,
-)
 from kicad_cruncher.kicad_cruncher_cache import (
     KcrCache,
     cache_key,
@@ -92,7 +87,7 @@ def test_canonical_keys_agree_with_the_rust_rule() -> None:
         canonical_json(value) == '{"a":"é\\n","b":[1e0,1e0,0e0,3.5e-1,1e-6,1e21,2.5e-7]}'.encode()
     )
     assert cache_key("geometer-hlr", value) == (
-        "626004ef38dc4f7c7b447c1d695006fe1041d2e78713e2ab35d612e16c2c04a2"
+        "91b2f5911c44fdab445a6e43c53de5b15b7bbb787a0aabbe5eb2a2b03bb4b6ee"
     )
 
 
@@ -121,7 +116,7 @@ def test_stores_finds_discards_and_cleans_entries(
     assert cache.load("geometer-hlr", key, _accept) is None
     cache.store("geometer-hlr", key, {"views": []})
     path = cache.path("geometer-hlr", key)
-    assert path == tmp_path / "geometer-hlr" / "a0" / f"{key}.json"
+    assert path == tmp_path / "geometer-hlr" / "c0" / f"{key}.json"
     assert cache.load("geometer-hlr", key, _accept) == {"views": []}
     assert (cache.hits, cache.writes) == (1, 1)
 
@@ -148,11 +143,13 @@ def test_stores_finds_discards_and_cleans_entries(
     assert path.exists() and (unknown / f"{key}.json").exists()
 
 
-def _empty_illustration() -> g.ModelIllustrationGeometry:
-    fixture = json.loads((TOON_PROJECTION / "successful-empty.b0.json").read_text())
-    return g.ModelIllustrationGeometry(
-        decode_model_illustration_geometry_result_b0_json(json.dumps(fixture["metadata"])),
-        decode_mesh_illustration_geometry_b0_json(json.dumps(fixture["geometry"])),
+def _empty_illustration() -> g.ModelIllustrationGeometryC0:
+    fixture = json.loads((TOON_PROJECTION / "successful-empty.c0.json").read_text())
+    return g.ModelIllustrationGeometryC0(
+        g.decode_contract_json(
+            g.ModelIllustrationGeometryResultC0, json.dumps(fixture["metadata"])
+        ),
+        g.decode_contract_json(g.MeshIllustrationGeometryC0, json.dumps(fixture["geometry"])),
     )
 
 
@@ -169,12 +166,12 @@ def test_toon_second_run_reuses_entries_without_starting_geometer(
     )
     job = ModelJob("d" * 64, b"step", request)
     result = _empty_illustration()
-    client = SimpleNamespace(model_illustration_geometry=lambda _request, _step: result)
+    client = SimpleNamespace(model_illustration_geometry_c0=lambda _request, _step: result)
     monkeypatch.setattr(GeometerWorkers, "_client", lambda self: client)
     with GeometerWorkers(1, KcrCache(tmp_path)) as cold:
         assert cold.complete([job])[job.key] is result
         assert (cold.requests, cold.disk_hits) == (1, 0)
-    entries = list((tmp_path / "geometer-illustration" / "b0").glob("*.json"))
+    entries = list((tmp_path / "geometer-illustration" / "c0").glob("*.json"))
     assert len(entries) == 1
     monkeypatch.setattr(
         GeometerWorkers, "_client", lambda self: pytest.fail("warm run started Geometer")
@@ -187,9 +184,9 @@ def test_toon_second_run_reuses_entries_without_starting_geometer(
 @pytest.mark.parametrize(
     "corrupt",
     [
-        lambda pair: pair["geometry"]["surfaces"][0]["layers"][0]["rings"][0]["points"][0].append(
-            0
-        ),
+        lambda pair: pair["geometry"]["surfaces"][0]["layers"][0]["regions"][0]["outer"][
+            "points"
+        ][0].append(0),
         lambda pair: pair["geometry"]["surfaces"][0]["layers"][0].update(opacity="1"),
     ],
     ids=["three-coordinate-point", "string-opacity"],
@@ -198,10 +195,12 @@ def test_bad_toon_entry_warns_is_deleted_and_recomputed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, corrupt: Any
 ) -> None:
     """Cached results skip Geometer's validating decoder; a malformed one is still caught."""
-    fixture = json.loads((synthetic_case("toon", "masks") / "uncut.b0.json").read_text())
-    result = g.ModelIllustrationGeometry(
-        decode_model_illustration_geometry_result_b0_json(json.dumps(fixture["metadata"])),
-        decode_mesh_illustration_geometry_b0_json(json.dumps(fixture["geometry"])),
+    fixture = json.loads((synthetic_case("toon", "masks") / "uncut.c0.json").read_text())
+    result = g.ModelIllustrationGeometryC0(
+        g.decode_contract_json(
+            g.ModelIllustrationGeometryResultC0, json.dumps(fixture["metadata"])
+        ),
+        g.decode_contract_json(g.MeshIllustrationGeometryC0, json.dumps(fixture["geometry"])),
     )
     board = KiCadPcb.from_string("(kicad_pcb (version 20260101) (general (thickness 1.6)))")
     request = model_request(
@@ -212,15 +211,15 @@ def test_bad_toon_entry_warns_is_deleted_and_recomputed(
         {},
     )
     job = ModelJob("f" * 64, b"step", request)
-    client = SimpleNamespace(model_illustration_geometry=lambda _request, _step: result)
+    client = SimpleNamespace(model_illustration_geometry_c0=lambda _request, _step: result)
     monkeypatch.setattr(GeometerWorkers, "_client", lambda self: client)
     with GeometerWorkers(1, KcrCache(tmp_path)) as cold:
         cold.complete([job])
-    (entry,) = (tmp_path / "geometer-illustration" / "b0").glob("*.json")
+    (entry,) = (tmp_path / "geometer-illustration" / "c0").glob("*.json")
     with GeometerWorkers(1, KcrCache(tmp_path)) as warm:
         cached = warm.complete([job])[job.key]
         assert isinstance(cached, Illustration) and warm.disk_hits == 1
-        assert cached.geometry.surfaces[0].layers[0].rings[0].points[0] == (-8.0, -6.0)
+        assert cached.geometry.surfaces[0].layers[0].regions[0].outer.points[0] == (-8.0, -6.0)
     original = entry.read_text()
     stored = json.loads(original)
     corrupt(stored["payload"])
@@ -235,11 +234,12 @@ def test_bad_toon_entry_warns_is_deleted_and_recomputed(
 def test_pcb_svg_second_run_reuses_projections(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    empty = {"segments": [], "arcs": []}
-    projection = decode_hlr_projection_result_a0_json(
+    empty = {"segments": [], "arcs": [], "beziers": [], "paths": []}
+    projection = g.decode_contract_json(
+        g.ModelHlrProjectionResultC0,
         json.dumps(
             {
-                "schema": "geometry.hlr_projection.result.a0",
+                "schema": "geometry.model_hlr_projection.result.c0",
                 "units": "mm",
                 "source": {"kind": "step", "hash": "e" * 64},
                 "views": [
@@ -248,7 +248,14 @@ def test_pcb_svg_second_run_reuses_projections(
                         "direction": [0, 0, 1],
                         "up": [0, 1, 0],
                         "modes": {
-                            "outline": {"segments": [[0, 0, 1, 0]], "arcs": []},
+                            "outline": {
+                                "segments": [[0, 0, 1, 0]],
+                                "arcs": [],
+                                "beziers": [],
+                                "paths": [
+                                    {"points": [[0, 0], [1, 0]], "segs": [{"kind": "line"}]}
+                                ],
+                            },
                             "detail": empty,
                             "bbox": empty,
                         },
@@ -256,7 +263,7 @@ def test_pcb_svg_second_run_reuses_projections(
                 ],
                 "timings": {"step_read_ms": 0, "mesh_ms": 0, "hlr_ms": 0, "extract_ms": 0},
             }
-        )
+        ),
     )
     calls = []
 
@@ -264,7 +271,7 @@ def test_pcb_svg_second_run_reuses_projections(
         calls.append(1)
         return projection
 
-    client = SimpleNamespace(model_hlr_projection=project)
+    client = SimpleNamespace(model_hlr_projection_c0=project)
 
     def run() -> _AssemblyProjectedGeometry:
         projections = _AssemblyProjectionCache()
@@ -287,7 +294,8 @@ def test_pcb_svg_second_run_reuses_projections(
     warm = run()
     assert calls == [1], "the second run reads the persisted projection"
     assert cold == warm and cold.outline_line_segments == (((0.0, 0.0), (1.0, 0.0)),)
-    assert len(list((tmp_path / HLR_PRODUCT / "a0").glob("*.json"))) == 1
+    assert len(cold.outline_paths) == 1
+    assert len(list((tmp_path / HLR_PRODUCT / "c0").glob("*.json"))) == 1
 
 
 def test_hlr_key_vector_matches_rust() -> None:
@@ -301,11 +309,11 @@ def test_hlr_key_vector_matches_rust() -> None:
     pose = kicad_model_local_pose(board, footprint, model)
     options = hlr_request_options(pose.matrix, _assembly_projection_options(side="top", styles={}))
     identity = {
-        "release": "2026.11.22",
-        "c_abi_generation": 20261122,
+        "release": "2026.12.4",
+        "c_abi_generation": 20261204,
         "catalog_sha256": "c" * 64,
         "engine_sha256": "e" * 64,
     }
     assert hlr_cache_key(identity, "a" * 64, options) == (
-        "eb63c3350cd141dd180daee4596db9035fa406b24fe16a92537de6e0875589be"
+        "a6e2254ea0de66b9a1669fe4ed335f4a5b5edb84b9a4283304cfa5c12f4bf7e4"
     )

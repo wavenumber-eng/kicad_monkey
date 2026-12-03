@@ -87,7 +87,9 @@
         "enabled": true,
         "opacity": 1.0,
         "outline_width_mm": 0.025,
-        "detail_width_mm": 0.01375
+        "detail_width_mm": 0.01375,
+        "line_mode": "arcs",
+        "arc_tolerance_mm": 0.005
       },
       "assembly_designators": {
         "enabled": true,

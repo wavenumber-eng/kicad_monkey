@@ -31,10 +31,10 @@ kcr vdoc [-h] [--doc PCBDOC] [--live] [--ipc-socket SOCKET]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` on top of `kicad-monkey-fab` with full parity across boards (`.kicad_pcb`), standalone footprints (`.kicad_mod`), and footprint libraries (`.pretty`). See the [Native Rust CLI (`k3`) Parity Guide](../k3.md).
+Implemented natively in `k3` on top of `kicad-monkey-fab` across boards (`.kicad_pcb`), standalone footprints (`.kicad_mod`), and footprint libraries (`.pretty`). Live IPC (`--live`/`--reload`) and `.kcr/cache` options remain Python `kcr`-only. See the [Native Rust CLI (`k3`) Guide](../k3.md).
 
 ```sh
-k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--preset {fab,fab-outlines,user-only}] [--layers LAYERS] [--fab-only | --outlines-only] [--map MAP] [--variant VARIANT] [--clean | --no-clean] [--clean-only] [--no-rename-layers] [--no-clear] [--clear-only] [--force] [--no-backup] [--dry-run] [-o OUTPUT] [file]
+k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--preset {fab,fab-outlines,user-only}] [--layers LAYERS] [--fab-only | --outlines-only] [--map MAP] [--variant VARIANT] [--clean | --no-clean] [--clean-only] [--no-rename-layers] [--no-clear] [--clear-only] [--force] [--no-backup] [--dry-run] [--filter GLOB] [--embedded-only] [--model-search-dir DIR] [--ref REF] [--diode-type TYPE] [--cathode-pad PAD] [--anode-pad PAD] [--positive-pad PAD] [--negative-pad PAD] [--pin1-pad PAD] [--json] [-o OUTPUT] [file]
 ```
 
 ## Positional Arguments
@@ -49,7 +49,7 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 | --- | --- |
 | `--doc` `PCBDOC` | Board filename/stem when input is .kicad_pro |
 | `--live` | Refresh generated Fab layers on the open PCB through KiCad IPC |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--reload` | Save, apply the verified footprint-owned bake, and reload the PCB (clears undo) |
 | `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |
@@ -268,5 +268,5 @@ kcr vdoc board.kicad_pcb --clear-only
 - [Virtual Fab Layers Guide](../../virtual_layers.md)
 - [kcr fab](fab.md)
 - [kcr pcb](pcb.md)
-- [Native Rust CLI (k3) Parity](../k3.md)
+- [Native Rust CLI (k3)](../k3.md)
 - [Rust Workspace](../../rust/index.md)

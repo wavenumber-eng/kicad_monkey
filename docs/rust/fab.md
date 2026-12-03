@@ -1,14 +1,14 @@
 # Fabrication & Virtual Layers in Rust (`kicad-monkey-fab`)
 
-`kicad-monkey-fab` is the pure-Rust manufacturing and virtual-layer engine for KiCad `>= 7` PCBs (`MIN_SUPPORTED_PCB_KICAD_MAJOR = 7`, `#![forbid(unsafe_code)]`, zero KiCad desktop runtime, zero OpenCASCADE).
+`kicad-monkey-fab` is the pure-Rust manufacturing and virtual-layer engine for KiCad 7–11 PCBs (`MIN_SUPPORTED_PCB_KICAD_MAJOR = 7`, `#![forbid(unsafe_code)]`, zero KiCad desktop runtime, zero OpenCASCADE).
 
-Every manufacturing output lowers from a single normalized whole-nanometre board model — **`FabViewData`** — ensuring copper Gerbers, Excellon drills, IPC-2581B stackups, analytic SVGs, Micro-STEP solids, and all 17 virtual fab layers agree to the exact nanometre.
+Every manufacturing output is generated from one normalized whole-nanometre board model — **`FabViewData`** — ensuring copper Gerbers, Excellon drills, IPC-2581B stackups, analytic SVGs, Micro-STEP solids, and all 17 virtual fab layers agree to the exact nanometre.
 
 ---
 
 ## `FabViewData` & `KiCadFab` Architecture
 
-`FabViewData` converts a parsed `kicad_monkey_core::PcbView` into mathematical **`+Y`-up integer nanometres** (`CoordNm`), normalizing board stackup rows (`FabStackRow`), outer profile + cutouts (`FabProfile`), per-layer items (`FabLayerItems` containing `lands`, `strokes`, `areas`), holes/slots (`FabHole`), drill spans (`FabDrillPair`), components (`FabComponent`), and auxiliary origin.
+`FabViewData` converts a parsed `kicad_monkey_core::PcbView` into mathematical **`+Y`-up integer nanometres** (`CoordNm`), normalizing board stackup rows (`FabStackRow`), outer profile + cutouts (`FabProfile`), per-layer items (`FabLayerItems` containing `lands`, `strokes`, `areas`, including KiCad 11 ellipses and arrowheads), holes/slots (`FabHole`), drill spans (`FabDrillPair`), components (`FabComponent`), 3D model attachments (`FabBody3D`), KiCad 11 procedural extruded 3D bodies (`FabExtrudedBody`), and auxiliary origin.
 
 **`KiCadFab`** wraps `FabViewData` with ergonomic single-call and batch exporters:
 
@@ -21,20 +21,20 @@ Every manufacturing output lowers from a single normalized whole-nanometre board
 | `fab.to_micro_step()` / `write_layer_step(&view, &LayerStepOptions)` | `LayerStepOptions` | Self-contained ISO 10303-21 Micro-STEP `String` / `LayerStepResult` |
 | `fab.to_svg(&SvgOptions)` / `fab.to_layer_svgs(&SvgOptions)` | `SvgOptions` (`stem`, `bottom`, `padding_mm`, `include_silk`) | Analytic composite board SVG `String` or per-layer `Vec<FabFile>` |
 | `fab.to_pnp(use_aux_origin)` / `fab.to_bom()` | `bool` | Pick-and-Place centroid CSV and grouped BOM CSV `String` |
-| `fab.virtual_layer(name)` / `build_virtual_layer(&view, key)` | Per-layer option structs (`Pin1Options`, `DiodeOptions`, `CapacitorOptions`, `InductorOptions`) | `FabLayerItems` for any of the 17 canonical virtual layers |
+| `fab.virtual_layer(name)` / `build_virtual_layer(&view, key)` | Per-layer option structs (`Pin1Options`, `DiodeOptions`, `CapacitorOptions`, `InductorOptions`) | `FabLayerItems` for any of the 17 virtual layers |
 | `fab.write_all(out_dir, &FabAllOptions)` | `FabAllOptions` | Writes any combination of Gerbers, drill, IPC-2581B, SVGs, PnP, BOM, Micro-STEP, and virtual-layer Gerbers into `out_dir` |
 
 ### Calibration & Performance
 
-`kicad-monkey-fab` is calibrated directly against `kicad-cli 10.0.8` + `gerbv` across all 8 unified `pcb_fab` synthetic test boards (**42/42 P1**, **6/6 P2 drills/slots**, **5/5 P3 silkscreen** — 100.0%) and 22 KiCad `>= 7` real-world boards up to 12 copper layers (**100% copper parity**, **39/39 P2 drills/slots**, **189/192 P1** at mean `0.9961 / 0.9996`), running **2.4x–7.5x faster** than the Python `KiCadFabView` pipeline.
+`kicad-monkey-fab` is calibrated directly against `kicad-cli 10.0.8` + `gerbv` across all 8 unified `pcb_fab` synthetic test boards (**42/42 P1**, **6/6 P2 drills/slots**, **5/5 P3 silkscreen** — 100.0%) and 22 KiCad `>= 7` real-world boards up to 12 copper layers (**100% copper match**, **39/39 P2 drills/slots**, **189/192 P1** at mean `0.9961 / 0.9996`), running **2.4x–7.5x faster** than the Python `KiCadFabView` pipeline.
 
 ---
 
-## All 17 Canonical Virtual Fab Layers
+## All 17 Virtual Fab Layers
 
-`ALL_VIRTUAL_LAYERS` exposes all 17 canonical virtual layers, and `resolve_virtual_layer_key` normalizes common aliases (`BOARD_CUTOUTS`, `PIN_1_TOP`, `PIN_1_BOTTOM`, `CAPS_TOP`, `CAPS_BOTTOM`, `ASSY_OUTLINES_*`, `ASSY_DESIGNATORS_*`):
+`ALL_VIRTUAL_LAYERS` exposes all 17 virtual layers, and `resolve_virtual_layer_key` normalizes common aliases (`BOARD_CUTOUTS`, `PIN_1_TOP`, `PIN_1_BOTTOM`, `CAPS_TOP`, `CAPS_BOTTOM`, `ASSY_OUTLINES_*`, `ASSY_DESIGNATORS_*`):
 
-| Group | Canonical Keys | Rust Customization Helpers |
+| Group | Layer Keys | Rust Customization Helpers |
 | --- | --- | --- |
 | **Board Cutouts** | `CUTOUTS` | `build_virtual_layer(&view, "CUTOUTS")` |
 | **Pin 1 / Polarity** | `PIN1_TOP`, `PIN1_BOTTOM` | `pin1::build_pin1_layer(&view, side, &Pin1Options)` (`Pin1Override`, BGA/grid pad detection) |
@@ -53,7 +53,7 @@ Any virtual layer's `FabLayerItems` can be rendered straight to Gerber with `ren
 
 ### Board Baking (`bake.rs`)
 
-- **`bake_virtual_layers_source(source, name, &BakeVirtualLayersOptions)`** (or `bake_virtual_layers_with_view` if you already constructed a `FabViewData`): cleans prior `Virtual_<KEY>` groups (`VIRTUAL_GROUP_PREFIX`) and optional legacy documentation layers (`PcbCleanOptions`), checks for user-layer collisions (`detect_user_layer_collisions`), and stamps deterministic KiCad primitives onto native `F.Fab` / `B.Fab` / `User.*` / `Eco*.User` layers.
+- **`bake_virtual_layers_source(source, name, &BakeVirtualLayersOptions)`** (or `bake_virtual_layers_with_view` if you already constructed a `FabViewData`): cleans prior `Virtual_<KEY>` groups (`VIRTUAL_GROUP_PREFIX`) and optional legacy documentation layers (`PcbCleanOptions`), checks for user-layer collisions (`detect_user_layer_collisions`), and stamps reproducible KiCad primitives onto native `F.Fab` / `B.Fab` / `User.*` / `Eco*.User` layers.
 - **`VdocLayerPreset`**:
   - `VdocLayerPreset::Fab` *(default)*: `ASSEMBLY_OUTLINES_*` + `ASSEMBLY_DESIGNATORS_*` share `F.Fab` / `B.Fab`; other virtual layers go on `User.1`–`User.5` / `Eco1.User` / `Eco2.User`.
   - `VdocLayerPreset::FabOutlines`: outlines stay on `F.Fab` / `B.Fab`; designators move to `User.6` / `User.7`.
@@ -62,7 +62,7 @@ Any virtual layer's `FabLayerItems` can be rendered straight to Gerber with `ren
 
 ### Standalone Footprint Baking (`bake_footprint.rs`)
 
-- **`build_footprint_fab_view`** + **`bake_virtual_layers_to_footprint_source`**: wraps a standalone `.kicad_mod` inside a transient 1-footprint `(kicad_pcb ...)` at `(0, 0, 0)` on `F.Cu` with a fixed header byte length so all pad, polarity, diode, and passive heuristics run through the exact same `FabViewData` engine, then emits native footprint-local `fp_line`, `fp_arc`, `fp_circle`, and `fp_poly` forms right before the closing parenthesis of `.kicad_mod`.
+- **`build_footprint_fab_view`** + **`bake_virtual_layers_to_footprint_source`**: wraps a standalone `.kicad_mod` inside a temporary 1-footprint `(kicad_pcb ...)` at `(0, 0, 0)` on `F.Cu` with a fixed header byte length so all pad, polarity, diode, and passive heuristics run through the exact same `FabViewData` engine, then emits native footprint-local `fp_line`, `fp_arc`, `fp_circle`, and `fp_poly` forms right before the closing parenthesis of `.kicad_mod`.
 - Supports the 7 top-side footprint-applicable layers (`FOOTPRINT_SUPPORTED_VIRTUAL_LAYERS`: `ASSEMBLY_OUTLINES_TOP`, `PIN1_TOP`, `DIODES_TOP`, `CAPACITORS_TOP`, `INDUCTORS_TOP`, `RESISTORS_TOP`, `PAD_LABELS_TOP`; defaults to 6 via `DEFAULT_FOOTPRINT_VIRTUAL_LAYERS`).
 
 ```rust
@@ -88,17 +88,17 @@ pub fn bake_board_vdoc(pcb_source: &str) -> Result<String, kicad_monkey_fab::Fab
 
 ---
 
-## Honest Parity Notes vs. Python `KiCadFabView`
+## Key Differences vs. Python `KiCadFabView`
 
 `kicad-monkey-fab` is pure Rust with **no Geometer / OpenCASCADE dependency** and **no Python runtime**. Keep these deliberate differences in mind when choosing between the Rust library crate, the native `k3` CLI, and Python `kicad-monkey`:
 
-- **3D STEP HLR outlines**: Standalone `kicad-monkey-fab` derives `ASSEMBLY_OUTLINES_*` from native `F.Fab`/`B.Fab` artwork or pad bounding boxes (no STEP HLR or `dnp_mode="crossout"`). In the `k3` CLI binary, `kicad-cruncher-cli` layers Geometer STEP HLR on top via `outline_override`.
+- **3D STEP HLR outlines**: Standalone `kicad-monkey-fab` derives `ASSEMBLY_OUTLINES_*` from KiCad 11 extruded 3D bodies, native `F.Fab`/`B.Fab` artwork, or pad bounding boxes (no STEP HLR or `dnp_mode="crossout"`). In the `k3` CLI binary, `kicad-cruncher-cli` layers Geometer `2026.12.4` C0 STEP HLR on top via `outline_override`.
 - **`CUTOUTS` styling**: Rust `build_virtual_layer(&view, "CUTOUTS")` emits crisp `0.15 mm` cutout outline strokes (no 45° vector hatch or cleared `"CUTOUT"` text callout).
 - **`PIN1_*` & `PAD_LABELS_*`**: Rust `PIN1_*` uses the `dot` (+ full BGA pad fill) style with `A`/`K`, `+`/`-`, and inductor markers (no `square`/`pad`/`knockout` styles); `PAD_LABELS_*` emits horizontal (`0°`) stroke labels.
 - **Aliases & defaults**: Rust `resolve_virtual_layer_key` accepts `PIN_1_*`, `BOARD_CUTOUTS`, `CAPS_*`, and `ASSY_*` (not `POLARITY_*`), and `DEFAULT_VDOC_PCB_LAYERS` defaults to 9 layers (vs. Python's 15).
 - **Wire model**: Rust `FabViewData` uses handwritten `serde` structs rather than the Python `kicad_monkey.fab_view.a0` `msgspec` envelope.
 
-For the complete side-by-side table, see the [Python vs. Native Rust (`kicad-monkey-fab`) Parity Matrix](../virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and the [Native Rust CLI (`k3`) Parity Guide](../cli/k3.md).
+For the complete side-by-side table, see the [Python vs. Native Rust (`kicad-monkey-fab`) Comparison](../virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and the [Native Rust CLI (`k3`) Guide](../cli/k3.md).
 
 ---
 

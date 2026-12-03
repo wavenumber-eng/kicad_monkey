@@ -312,6 +312,40 @@ def _dedupe_hlr_segments(
     return tuple(deduped)
 
 
+def _flatten_hlr_beziers(
+    beziers: object, steps: int = 12
+) -> list[tuple[float, float, float, float]]:
+    out: list[tuple[float, float, float, float]] = []
+    for bz in cast(tuple[object, ...], beziers or ()):
+        start = cast(tuple[float, float], getattr(bz, "start"))
+        end = cast(tuple[float, float], getattr(bz, "end"))
+        cps = cast(tuple[tuple[float, float], ...], getattr(bz, "control_points", ()))
+        x0, y0 = float(start[0]), float(start[1])
+        x1, y1 = float(end[0]), float(end[1])
+        pts: list[tuple[float, float]] = [(x0, y0)]
+        if len(cps) == 2:
+            c1x, c1y = float(cps[0][0]), float(cps[0][1])
+            c2x, c2y = float(cps[1][0]), float(cps[1][1])
+            for k in range(1, steps):
+                t = k / steps
+                u = 1.0 - t
+                px = u * u * u * x0 + 3 * u * u * t * c1x + 3 * u * t * t * c2x + t * t * t * x1
+                py = u * u * u * y0 + 3 * u * u * t * c1y + 3 * u * t * t * c2y + t * t * t * y1
+                pts.append((px, py))
+        elif len(cps) == 1:
+            c1x, c1y = float(cps[0][0]), float(cps[0][1])
+            for k in range(1, steps):
+                t = k / steps
+                u = 1.0 - t
+                px = u * u * x0 + 2 * u * t * c1x + t * t * x1
+                py = u * u * y0 + 2 * u * t * c1y + t * t * y1
+                pts.append((px, py))
+        pts.append((x1, y1))
+        for a, b in zip(pts, pts[1:], strict=False):
+            out.append((a[0], a[1], b[0], b[1]))
+    return out
+
+
 def _dedupe_hlr_arcs(arcs: object, round_digits: int = 3) -> tuple[HlrProjectedArc, ...]:
     deduped: list[HlrProjectedArc] = []
     seen: set[tuple[object, ...]] = set()
@@ -477,7 +511,7 @@ def _project_pending_step_models(
                 model, transform = unique_inputs[key]
                 try:
                     step_bytes = view.model_bytes(model.id)
-                    opts = g.HlrProjectionOptionsA0(
+                    opts = g.ModelHlrProjectionRequestC0(
                         views=(g.HlrViewSpec(id=side, direction=direction, up=up),),
                         output_outline=True,
                         output_detail=True,
@@ -494,19 +528,23 @@ def _project_pending_step_models(
                         round_digits=3,
                         projection_algorithm=g.HlrProjectionAlgorithm("fast"),
                         outline_algorithm=g.HlrOutlineAlgorithm("fast-mesh-shadow"),
+                        curves=g.IllustrationCurveOptionsC0(
+                            line_mode=g.IllustrationLineModeC0.ARCS,
+                            arc_tolerance_mm=0.005,
+                        ),
                     )
                     if step_bytes is None:
                         continue
-                    proj = client.model_hlr_projection(step_bytes, opts)
+                    proj = client.model_hlr_projection_c0(step_bytes, opts)
                     hlr_view = next(v for v in proj.views if v.id == side)
+                    outline_segs = list(hlr_view.modes.outline.segments)
+                    outline_segs.extend(_flatten_hlr_beziers(hlr_view.modes.outline.beziers))
+                    detail_segs = list(hlr_view.modes.detail.segments)
+                    detail_segs.extend(_flatten_hlr_beziers(hlr_view.modes.detail.beziers))
                     geom = HlrProjectedGeometry(
-                        outline_segments=_dedupe_hlr_segments(
-                            hlr_view.modes.outline.segments, 3
-                        ),
+                        outline_segments=_dedupe_hlr_segments(tuple(outline_segs), 3),
                         outline_arcs=_dedupe_hlr_arcs(hlr_view.modes.outline.arcs, 3),
-                        detail_segments=_dedupe_hlr_segments(
-                            hlr_view.modes.detail.segments, 3
-                        ),
+                        detail_segments=_dedupe_hlr_segments(tuple(detail_segs), 3),
                         detail_arcs=_dedupe_hlr_arcs(hlr_view.modes.detail.arcs, 3),
                     )
                     geom_cache[key] = geom

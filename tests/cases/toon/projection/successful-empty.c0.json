@@ -1,0 +1,124 @@
+{
+  "metadata": {
+    "schema": "geometry.model_illustration_geometry.result.c0",
+    "empty": true,
+    "geometry": {
+      "attachment": "illustration_geometry",
+      "schema": "geometry.mesh_illustration.geometry.c0",
+      "byte_length": 1040,
+      "sha256": "68d2d3cfac9ebe61c4da81644eb93ac80bcc9361989425ec520abd19c5df7a17"
+    },
+    "source": {
+      "kind": "model",
+      "media_type": "application/step",
+      "source_sha256": "ce1f7726f90d38c4fb83c3a0c813f69c42c435810e149eb687414fb64c94a70d",
+      "meshes": 167,
+      "triangles": 896
+    },
+    "stats": {
+      "triangles": 0,
+      "surface_draws": 0,
+      "layered_surfaces": 0,
+      "outlines": 0,
+      "details": 0,
+      "creases": 0,
+      "commands": 0
+    },
+    "timings": {
+      "source_preparation_ms": 83.2536,
+      "linework_ms": 0.0,
+      "illustration_ms": 0.071,
+      "attachment_encoding_ms": 0.0166
+    },
+    "fragment": {
+      "clipping": {
+        "planes": [
+          {
+            "normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "distance_mm": 1000.0,
+            "tolerance_mm": 1e-06
+          }
+        ],
+        "cap_policy": "none",
+        "max_output_triangles": 2000000,
+        "max_generated_vertices": 6000000,
+        "max_intersections": 8000000,
+        "max_edge_plane_tests": 32000000
+      },
+      "input_triangles": 896,
+      "output_triangles": 0,
+      "fragment_sha256": "75f9c10a26d34d29f94619bb1fb772f3054dc4978e8194c0d73989aadde0e3a3",
+      "linework_geometry_sha256": "0ea02a0a1ef550d18a48abd43a331a1a5ac9e21fa9e49ce703c8bfd1209a58b2",
+      "raw_attachment_sha256": "ce1f7726f90d38c4fb83c3a0c813f69c42c435810e149eb687414fb64c94a70d"
+    },
+    "warnings": []
+  },
+  "geometry": {
+    "schema": "geometry.mesh_illustration.geometry.c0",
+    "length_unit": "millimeter",
+    "empty": true,
+    "view": {
+      "direction": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "up": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "mirror_x": false
+    },
+    "surfaces": [],
+    "paths": [],
+    "presentation": {
+      "fill_rule": "evenodd",
+      "line_cap": "round",
+      "line_join": "round",
+      "background": "#ffffff",
+      "transparent_background": true,
+      "seam_width": 0.006,
+      "padding": 0.12
+    },
+    "stats": {
+      "triangles": 0,
+      "surface_draws": 0,
+      "layered_surfaces": 0,
+      "outlines": 0,
+      "details": 0,
+      "creases": 0,
+      "commands": 0
+    },
+    "fragment": {
+      "clipping": {
+        "planes": [
+          {
+            "normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "distance_mm": 1000.0,
+            "tolerance_mm": 1e-06
+          }
+        ],
+        "cap_policy": "none",
+        "max_output_triangles": 2000000,
+        "max_generated_vertices": 6000000,
+        "max_intersections": 8000000,
+        "max_edge_plane_tests": 32000000
+      },
+      "input_triangles": 896,
+      "output_triangles": 0,
+      "fragment_sha256": "75f9c10a26d34d29f94619bb1fb772f3054dc4978e8194c0d73989aadde0e3a3",
+      "linework_geometry_sha256": "0ea02a0a1ef550d18a48abd43a331a1a5ac9e21fa9e49ce703c8bfd1209a58b2",
+      "raw_attachment_sha256": "ce1f7726f90d38c4fb83c3a0c813f69c42c435810e149eb687414fb64c94a70d"
+    },
+    "warnings": []
+  }
+}

@@ -1,6 +1,6 @@
 # `kicad-monkey`
 
-`kicad-monkey` is a standalone, cross-platform **Python + Rust** toolkit for reading, inspecting, mutating, rendering, and manufacturing **KiCad >= 7** (KiCad 7–10) designs — without requiring a running KiCad desktop session.
+`kicad-monkey` is a standalone, cross-platform **Python + Rust** toolkit for reading, inspecting, editing, rendering, and manufacturing **KiCad 7–11** designs — without requiring a running KiCad desktop session.
 
 ## Install
 
@@ -27,7 +27,7 @@ See the [Installation Guide](https://wavenumber-eng.github.io/kicad_monkey/guide
 | Pipeline | Scope | Primary Outputs |
 | --- | --- | --- |
 | **Analytic `KiCadFabView` / `FabViewData`** (`kicad_monkey.fab` & Rust `kicad-monkey-fab`) | Normalized whole-nanometre (`+Y` up) board view shared across manufacturing and board rendering | Gerber X2/X1, Excellon NC Drill, IPC-2581B, PnP/BOM, Micro-STEP, all **17 virtual fab layers**, `kcr vdoc` baking (boards & `.pretty` libraries), and **`kcr pcb-svg` / `kcr toon`** physical, board-domain, and virtual layers |
-| **KiCad Plotter IR** (`kicad_monkey.kicad_plotter_ir`) | Oracle-matched KiCad plotting semantics | Schematic & symbol SVG, footprint previews, `kicad-cli` pixel-parity verification |
+| **KiCad Plotter IR** (`kicad_monkey.kicad_plotter_ir`) | Matches KiCad's own plotting rules | Schematic & symbol SVG, footprint previews, visual comparison against `kicad-cli` |
 
 ### Quick Start
 

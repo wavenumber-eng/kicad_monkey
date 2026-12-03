@@ -1,4 +1,4 @@
-//! Deterministic SVG serializer for KiCad Plotter-IR documents.
+//! Direct SVG renderer for KiCad Plotter IR documents.
 //!
 //! Renders typed KiCad footprint, symbol, board, and schematic-page Plotter-IR
 //! documents directly into reproducible SVG with validated styling, layer
@@ -134,7 +134,7 @@ pub struct SvgArtifact {
     pub metrics: SvgMetrics,
 }
 
-/// Deterministic work and size counters reported on every [`SvgArtifact`].
+/// Work and output size counters reported on every [`SvgArtifact`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SvgMetrics {
     /// Number of Plotter-IR records traversed.

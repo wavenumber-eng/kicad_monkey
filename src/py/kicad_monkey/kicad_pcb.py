@@ -184,6 +184,8 @@ from .kicad_pcb_other import (
     TableCell,
     Table,
     Group,
+    ConstraintMember,
+    Constraint,
     GeneratedProperty,
     UnknownElement,
     ZoneLayerConnections,
@@ -227,6 +229,7 @@ _PCB_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "vias",
     "arcs",
     "groups",
+    "constraints",
     "generated_items",
     "embedded_files",
     "unknown_elements",
@@ -261,6 +264,7 @@ _PCB_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "Via": "vias",
     "Arc": "arcs",
     "Group": "groups",
+    "Constraint": "constraints",
     "GeneratedObject": "generated_items",
     "EmbeddedFile": "embedded_files",
     "UnknownElement": "unknown_elements",
@@ -274,7 +278,7 @@ _PCB_KNOWN_ELEMENTS = {
     'gr_curve', 'gr_ellipse', 'gr_ellipse_arc', 'gr_text_box', 'barcode', 'image', 'table',
     'stackup_table', 'drill_chart', 'drill_map',
     'footprint', 'module', 'zone', 'dimension', 'segment', 'via', 'arc',
-    'group', 'generated', 'embedded_fonts', 'embedded_files',
+    'group', 'constraint', 'generated', 'embedded_fonts', 'embedded_files',
 }
 
 _PCB_COLLECTION_PARSERS: tuple[tuple[str, str, Any], ...] = (
@@ -300,6 +304,7 @@ _PCB_COLLECTION_PARSERS: tuple[tuple[str, str, Any], ...] = (
     ('module', 'footprints', Footprint),
     ('dimension', 'dimensions', Dimension),
     ('group', 'groups', Group),
+    ('constraint', 'constraints', Constraint),
     ('generated', 'generated_items', GeneratedObject),
 )
 
@@ -829,6 +834,9 @@ class KiCadPcb:
         # Groups
         self.groups: list = []
 
+        # Geometric constraints (KiCad 11)
+        self.constraints: List[Constraint] = []
+
         # Generated board items
         self.generated_items: list = []
 
@@ -984,6 +992,9 @@ class KiCadPcb:
 
         # Groups
         _append_serialized_items(result, self.groups)
+
+        # Geometric constraints (KiCad 11)
+        _append_serialized_items(result, self.constraints)
 
         _append_serialized_items(result, self.generated_items)
 
@@ -1539,6 +1550,8 @@ __all__ = [
     'TableCell',
     'Table',
     'Group',
+    'ConstraintMember',
+    'Constraint',
     'UnknownElement',
 ]
 

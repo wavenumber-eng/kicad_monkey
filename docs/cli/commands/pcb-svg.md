@@ -1,6 +1,6 @@
 # `kcr pcb-svg`
 
-Generate configured A0 KiCad PCB SVG design views and optional layer outputs from .kicad_pcb or .kicad_pro files. The command uses <stem>.pcb.svg.config JSON/JSONC configs and supports geometer-backed assembly HLR overlays.
+Generate configured KiCad PCB SVG design views and optional layer outputs from .kicad_pcb or .kicad_pro files. Uses <stem>.pcb.svg.config JSON/JSONC configs and supports Geometer-backed assembly HLR and 3D illustration layers.
 
 | Command | Aliases | Category | Runtime | Config | Guide |
 | --- | --- | --- | --- | --- | --- |
@@ -22,7 +22,7 @@ kcr pcb-svg [-h] [-o OUTPUT] [--config CONFIG]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr pcb-svg` and Rust `k3 pcb-svg` resolve embedded `kicad-embed://` STEP models first and fall back to external STEP libraries unless `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1` is set.
+Implemented natively in `k3` on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr pcb-svg` and Rust `k3 pcb-svg` use Geometer `2026.12.4` C0 chained paths with circular arcs by default (configurable via `styles.assembly_hlr` and `styles.illustration` `line_mode` / `arc_tolerance_mm`), share `.kcr/cache/<product>/c0/`, and resolve embedded `kicad-embed://` STEP models first before external STEP libraries unless `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1` is set.
 
 ```sh
 k3 pcb-svg [-o OUTPUT] [--config PATH] [--doc BOARD] [--views NAMES] [--layers LAYERS] [--scale SCALE] [--size-unit UNIT] [--clean-output] [--embedded-only] [--workers N] [--cache-dir PATH | --no-cache] [file]
@@ -43,23 +43,23 @@ k3 pcb-svg [-o OUTPUT] [--config PATH] [--doc BOARD] [--views NAMES] [--layers L
 | `--doc`, `--pcbdoc` `PCBDOC` | With .kicad_pro input, select a specific .kicad_pcb by filename, stem, or path |
 | `--views`, `--pcb-views` `PCB_VIEWS` | Comma-separated view names plus layers, all, or none |
 | `--layers`, `--pcb-layers` `PCB_LAYERS` | Comma-separated physical PCB layers when layer outputs are enabled |
-| `--scale`, `--pcb-svg-scale` `PCB_SVG_SCALE` | SVG display scale for A0 outputs (default: config or 10.0) |
-| `--size-unit`, `--pcb-svg-size-unit` `PCB_SVG_SIZE_UNIT` | SVG width/height unit suffix for A0 outputs |
+| `--scale`, `--pcb-svg-scale` `PCB_SVG_SCALE` | SVG display scale (default: config or 10.0) |
+| `--size-unit`, `--pcb-svg-size-unit` `PCB_SVG_SIZE_UNIT` | SVG width/height unit suffix |
 | `--clean-output` | Request clean output behavior in the resolved config |
 | `--embedded-only` | Resolve only kicad-embed:// STEP models; skip external KiCad library paths |
 | `--cache-dir` `CACHE_DIR` | Persistent cache directory (default: .kcr/cache beside the project or board). Mutually exclusive with `--no-cache`. |
 | `--no-cache` | Disable the persistent cache; reuse within this run remains. Mutually exclusive with `--cache-dir`. |
 | `--live` | Render PCB SVGs from the open KiCad PCB snapshot over IPC |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--workers` `WORKERS` | Geometer worker processes for model HLR projections, 1 to 64 (default: 4); workers start only for projections missing from the cache |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works
 
-`kcr pcb-svg` is a declarative PCB SVG compositor that renders physical KiCad layers, board domain layers, Geometer 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also composes all 17 canonical `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
+`kcr pcb-svg` is a config-driven PCB SVG renderer that draws physical KiCad layers, board domain layers, Geometer `2026.12.4` C0 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also draws all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
 
-Outputs are staged into a temporary sibling directory and published atomically into `-o <dir>` (default `./output/pcb-svg`), with a persistent disk cache (`.kcr/cache` beside the input) reused across runs and variants.
+Outputs are staged into a temporary sibling directory and published atomically into `-o <dir>` (default `./output/pcb-svg`), with a persistent disk cache (`.kcr/cache/<product>/c0/` beside the input) shared across Python `kcr`, Rust `k3`, runs, and variants.
 
 ## Input & Config Discovery
 
@@ -77,7 +77,7 @@ Outputs are staged into a temporary sibling directory and published atomically i
 
 ## Overlay Rules & Configuration (`pcb.svg.config`)
 
-Schema contract: `kicad_cruncher.pcb_svg.config.a0`. User configs are overlaid onto the built-in default template (`resources/pcb.svg.default.jsonc`) with three important merge rules:
+Config schema: `kicad_cruncher.pcb_svg.config.a0`. User configs are overlaid onto the built-in default template (`resources/pcb.svg.default.jsonc`) with three important merge rules:
 
 - **Objects merge key-by-key**, while **arrays replace completely** — defining `"views": [...]` in your config replaces the entire 4-view default list (`top_assy_view`, `bottom_assy_view`, `top_diode_view`, `bottom_diode_view`).
 - **`stroke_width_mm` vs `stroke_width_pct` overlay rule**: setting `stroke_width_mm` without `stroke_width_pct` in an overlay object automatically drops an inherited `stroke_width_pct` from the base layer. If **both** are set in the same scope, `stroke_width_pct` wins.
@@ -122,9 +122,17 @@ Schema contract: `kicad_cruncher.pcb_svg.config.a0`. User configs are overlaid o
         "color": "#009EFF",
         "line_width_mm": 0.08,
         "projection_algorithm": "fast",          // "fast" | "poly" | "exact"
-        "outline_algorithm": "fast-mesh-shadow"  // "fast-mesh-shadow" | "mesh-shadow" | "hlr"
+        "outline_algorithm": "fast-mesh-shadow", // "fast-mesh-shadow" | "mesh-shadow" | "hlr"
+        "line_mode": "arcs",                     // "arcs" (default) | "lines" | "curves"
+        "arc_tolerance_mm": 0.005                // 0.000001 to 1.0 mm (arcs & curves)
       },
-      "illustration": { "enabled": true, "opacity": 0.25, "outline_width_mm": 0.025 }
+      "illustration": {
+        "enabled": true,
+        "opacity": 0.25,
+        "outline_width_mm": 0.025,
+        "line_mode": "arcs",                     // "arcs" (default) | "lines" | "curves"
+        "arc_tolerance_mm": 0.005                // 0.000001 to 1.0 mm (arcs & curves)
+      }
     }
   },
 
@@ -244,5 +252,5 @@ k3 pcb-svg board.kicad_pcb -o output/pcb-svg
 - [Virtual Fab Layers](../../virtual_layers.md)
 - [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)
 - [kcr toon](toon.md)
-- [Native Rust CLI (k3) Parity](../k3.md)
+- [Native Rust CLI (k3)](../k3.md)
 - [Rust Workspace](../../rust/index.md)

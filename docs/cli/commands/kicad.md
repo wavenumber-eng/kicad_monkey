@@ -1,6 +1,6 @@
 # `kcr kicad`
 
-Discover installed KiCad versions, inspect running processes, manage preferences, and launch or stop KiCad applications.
+Discover installed KiCad versions, inspect running processes and live IPC sessions, check preferences, and launch or stop KiCad applications.
 
 | Command | Aliases | Category | Runtime | Config | Guide |
 | --- | --- | --- | --- | --- | --- |
@@ -145,12 +145,13 @@ kcr kicad stop [-h] [--version VERSION]
 
 Running `kcr kicad` with no subcommand prints help to stderr and exits with code `2`.
 
-Every subcommand supports `--json` to emit a stable, versioned JSON envelope to stdout:
+Every subcommand supports `--json` to emit a stable, versioned JSON object to stdout:
 
 | Subcommand | Purpose | JSON Schema (`--json`) |
 | --- | --- | --- |
 | `kcr kicad installs` | List locally discovered KiCad versions, install roots, and executables | `kicad_cruncher.kicad.installs.a0` |
 | `kcr kicad running` | List running `kicad`, `pcbnew`, `eeschema`, and `kicad-cli` processes | `kicad_cruncher.kicad.running.a0` |
+| `kcr kicad live` | Inspect live KiCad IPC sessions and open documents | `kicad_cruncher.kicad.live.a0` |
 | `kcr kicad launch` | Launch a KiCad desktop app or `kicad-cli` (supports `--dry-run`) | `kicad_cruncher.kicad.launch.a0` |
 | `kcr kicad stop` | Preview (default) or terminate (`--all`) running KiCad processes | `kicad_cruncher.kicad.stop.a0` |
 | `kcr kicad prefs` | Inspect KiCad preference dirs, API status, lib tables, and 3D model paths | `kicad_cruncher.kicad.prefs.a0` |

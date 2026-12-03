@@ -1,33 +1,33 @@
 {
   "schema": "kicad_cruncher.geometer_runtime_source.a0",
-  "release": "2026.11.22",
-  "tag": "v2026-11-22",
-  "source_revision": "1dd57397486dc4bb28c206fb00c25cbf8f79e233",
-  "c_abi_generation": 20261122,
+  "release": "2026.12.4",
+  "tag": "v2026-12-04",
+  "source_revision": "56f2aa15a6a40a979a554e824b5d971b62126b59",
+  "c_abi_generation": 20261204,
   "client": {
     "package": "geometer-client",
     "git": "https://github.com/wavenumber-eng/geometer.git",
-    "revision": "1dd57397486dc4bb28c206fb00c25cbf8f79e233"
+    "revision": "56f2aa15a6a40a979a554e824b5d971b62126b59"
   },
   "assets": {
     "windows-x64": {
       "archive": "native-windows-x64.zip",
-      "sha256": "6844b26aec251f13cc22362939a013cf31e03683e9c97958a8d2b3895589985b",
+      "sha256": "c3ab2995343831b78c68e3e1af5c8e58927d42d31ef8dfb7383b3b3076fc5f45",
       "executable": "geometer.exe"
     },
     "linux-x64": {
       "archive": "native-linux-x64.zip",
-      "sha256": "4d0a77bbd17076935587e4c3ecae532a72adc4e54bd53679183d514363772ad3",
+      "sha256": "be4bf0799599f45ce3d4ae48c22fb3b2a89837f08edc08cbe4c3a1be78f4b2d8",
       "executable": "geometer"
     },
     "linux-arm64": {
       "archive": "native-linux-arm64.zip",
-      "sha256": "0c660878d1ab1543cac9bdbc35647b466f949e76d968bf5c176909ce46003387",
+      "sha256": "1d8c32e622fda0f649eac243b2048a21dac9a3d7e7d60dc057f3c56d91d4e993",
       "executable": "geometer"
     },
     "macos-arm64": {
       "archive": "native-macos-arm64.zip",
-      "sha256": "8c802aa93d8ce31dc7ef6409dc3d1381c771ed1fd07c89252c556602751ab5f5",
+      "sha256": "2465bdde8f049b17d9904d82dad5c7df18add6a8dc9f8aee9f510c81b0e1dbba",
       "executable": "geometer"
     }
   }

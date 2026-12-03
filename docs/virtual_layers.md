@@ -757,7 +757,7 @@ following implementation differences:
 | Area | Python `kicad-monkey` / `kcr` | Native Rust `kicad-monkey-fab` / `k3` |
 | --- | --- | --- |
 | **`CUTOUTS`** | Boolean-unioned cutouts, 45° vector hatch, cleared `"CUTOUT"` callouts | Plain `0.15 mm` cutout outline strokes (no hatch/label) |
-| **`ASSEMBLY_OUTLINES_*`** | Geometer 3D STEP HLR (`simple`/`detail`), `single_pad_shape`, `dnp_mode="crossout"` | Copies `F.Fab`/`B.Fab` (`MECHANICAL1`/`2`) or pad bounding boxes (no STEP HLR or DNP crossout) |
+| **`ASSEMBLY_OUTLINES_*`** | Geometer `2026.12.4` C0 3D STEP HLR (`arcs` default, `0.005 mm`), KiCad 11 extruded 3D bodies, `single_pad_shape`, `dnp_mode="crossout"` | KiCad 11 extruded 3D bodies, `F.Fab`/`B.Fab` (`MECHANICAL1`/`2`), or pad bounding boxes (no STEP HLR or DNP crossout) |
 | **`ASSEMBLY_DESIGNATORS_*`** | Cutout subtraction, `0.06 mm`/8% wall inset, `polylabel`, 14-step binary search, measured glyph aspect, `oblique_min_aspect_ratio=1.2` | Cutout subtraction, `DesignatorFitSession` (no wall inset/`polylabel`, 12-step search, `0.62 × chars` aspect, `oblique_min_aspect_ratio=1.2`) |
 | **`PIN1_*`** | All 4 styles (`dot`/`square`/`pad`/`pin_label`), `knockout=True`, `A`/`K`, `+`/`-`, inductor markers, `("R","C","L","F","FB","FU","SW")` | `dot` (+ BGA full pad fill), `A`/`K`, `+`/`-`, inductor markers, `("R","C","L","F","FB","FU","SW")` (no `square`/`pad`/`knockout`) |
 | **`PAD_LABELS_*`** | `pad`/`orthogonal`/`upright` orientation, `knockout=True`, configurable bounds | Horizontal (`0°`) stroke labels sized `clamp(0.45 × min_dim, 0.25, 0.90) mm` |
@@ -766,7 +766,7 @@ following implementation differences:
 ### Python API vs `fab.jsonc` Defaults
 
 A few `fab.jsonc` CLI defaults intentionally differ from the low-level Python
-dataclass defaults for turnkey manufacturing output:
+dataclass defaults for ready-to-use manufacturing output:
 - `cutouts.on_profile`: `False` (Python API) vs `True` (`fab.jsonc`)
 - `cutouts.outline_width_mm` / `hatch_line_width_mm`: `0.10` / `0.075` (Python API) vs `0.15` / `0.08` (`fab.jsonc`)
 - `diodes.cathode_pad_names`: `("K", "C", "CATHODE", "CAT", "-")` (Python API) vs `("K", "C", "CAT", "CATHODE", "NEG", "-")` (`fab.jsonc`)

@@ -78,7 +78,7 @@ from .kicad_pcb_footprint import (
 )
 
 from .kicad_pcb_zone import Zone
-from .kicad_pcb_other import PadNameGroup
+from .kicad_pcb_other import Constraint, PadNameGroup
 
 
 _FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
@@ -95,6 +95,7 @@ _FOOTPRINT_OBJECT_LIST_NAMES: tuple[str, ...] = (
     "fp_ellipse_arcs",
     "pads",
     "zones",
+    "constraints",
     "net_tie_pad_groups",
     "jumper_pad_groups",
     "models",
@@ -114,6 +115,7 @@ _FOOTPRINT_OBJECT_LIST_BY_CLASS_NAME: dict[str, str] = {
     "FpCurve": "fp_curves",
     "Pad": "pads",
     "Zone": "zones",
+    "Constraint": "constraints",
     "PadNameGroup": "net_tie_pad_groups",
     "Model": "models",
     "EmbeddedFile": "embedded_files",
@@ -210,6 +212,7 @@ def _append_footprint_file_body(result: list, footprint: "KiCadFootprint") -> No
         "fp_ellipse_arcs",
         "pads",
         "zones",
+        "constraints",
     ):
         _append_serialized_objects(result, getattr(footprint, attr_name))
 
@@ -294,6 +297,9 @@ class KiCadFootprint:
 
         # Zones
         self.zones: list = []
+
+        # Geometric constraints (KiCad 11)
+        self.constraints: list = []
 
         # Pad group metadata
         self.net_tie_pad_groups: list = []
@@ -500,6 +506,7 @@ class KiCadFootprint:
         from .kicad_sexp_preserve import parse_custom_properties
 
         fp.custom_properties = parse_custom_properties(find_all_elements(sexp, "custom_property"))
+        fp.constraints = [Constraint.from_sexp(c) for c in find_all_elements(sexp, "constraint")]
 
         # Preserve any unrecognized top-level children / bare atoms (KiCad 10/11 forward-compat)
         known_fp_tags = {
@@ -507,7 +514,7 @@ class KiCadFootprint:
             "layer", "uuid", "descr", "tags", "height", "attr", "property", "custom_property",
             "fp_line", "fp_arc", "fp_circle", "fp_rect", "fp_poly", "fp_curve",
             "fp_ellipse", "fp_ellipse_arc",
-            "fp_text", "fp_text_box", "pad", "zone", "net_tie_pad_groups",
+            "fp_text", "fp_text_box", "pad", "zone", "constraint", "net_tie_pad_groups",
             "duplicate_pad_numbers_are_jumpers", "jumper_pad_groups",
             "model", "embedded_fonts", "embedded_files",
             "solder_mask_margin", "solder_paste_margin", "solder_paste_margin_ratio",

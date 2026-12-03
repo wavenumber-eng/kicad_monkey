@@ -45,7 +45,7 @@ kcr variant edit [-h] [--variant VARIANT] [--dnp DNP]
 | `--dnp` `DNP` | Mark reference designators as DNP (comma-separated or repeatable) |
 | `--fit` `FIT` | Mark reference designators as fitted (comma-separated or repeatable) |
 | `--live` | Read from (or apply to) the currently open KiCad PCB via IPC |
-| `--ipc-socket` `SOCKET` | Select a KiCad IPC socket for --live mode (default: ipc://\\.\pipe\kicad\api.sock) |
+| `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--reload` | Verify in headless KiCad, save, back up, and reload the open board (clears PCB undo history) |
 | `--reload-kicad-cli` `PATH` | Explicit kicad-cli executable for scratch reload verification |

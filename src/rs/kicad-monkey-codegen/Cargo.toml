@@ -1,6 +1,6 @@
 [package]
 name = "kicad-monkey-codegen"
-description = "Deterministic TypeSpec JSON Schema to Rust projection"
+description = "Generates Rust contract modules from TypeSpec JSON Schemas"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

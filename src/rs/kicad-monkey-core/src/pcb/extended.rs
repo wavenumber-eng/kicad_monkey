@@ -36,6 +36,39 @@ pub struct PcbBoardVariant {
     pub source_range: Range<usize>,
 }
 
+/// One participant inside a KiCad 11 (`20260624`) `(constraint ...)` block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PcbConstraintMember {
+    /// Persistent UUID of the referenced board or footprint item.
+    pub item_uuid: String,
+    /// Anchor feature token on that item (for example `whole`, `start`, `end`, `mid`, `center`, `radius`, `vertex`).
+    pub anchor: String,
+    /// Optional vertex ordinal when `anchor == "vertex"`.
+    pub index: Option<i64>,
+}
+
+/// A KiCad 11 (`20260624`) geometric `(constraint ...)` on a board or footprint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbConstraint {
+    /// Constraint type token (for example `coincident`, `fixed_length`, `horizontal`).
+    pub constraint_type: String,
+    pub uuid: Option<String>,
+    pub members: Vec<PcbConstraintMember>,
+    /// Optional numeric parameter (millimetres for lengths/radii, degrees for angles).
+    pub value: Option<f64>,
+    /// Whether the constraint drives geometry (defaults to `true` when omitted).
+    pub driving: bool,
+    pub custom_properties: BTreeMap<String, String>,
+    pub source_range: Range<usize>,
+}
+
+/// A footprint-owned KiCad 11 `(constraint ...)` with its owning footprint index.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PcbFootprintConstraint {
+    pub footprint_index: usize,
+    pub constraint: PcbConstraint,
+}
+
 /// One typed KiCad v11 (`20260512`) board-level `(net_chain ...)` under `(net_chains ...)`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PcbNetChain {
@@ -317,6 +350,7 @@ impl<'a> PcbView<'a> {
             .map(|span| board_variant_from_span(self.source, span, self.limits))
     }
 
+    /// Iterate KiCad 11 board-level `(net_chain ...)` entries in source order.
     pub fn net_chains(&self) -> impl Iterator<Item = Result<PcbNetChain, Error>> + '_ {
         self.net_chains
             .iter()
@@ -380,6 +414,7 @@ impl<'a> PcbView<'a> {
             .map(|span| barcode_from_span(self.source, span, self.limits))
     }
 
+    /// Iterate board tables (user `(table ...)`, KiCad 11 `(stackup_table ...)`, and `(drill_chart ...)`).
     pub fn tables(&self) -> impl Iterator<Item = Result<PcbTable, Error>> + '_ {
         self.tables
             .iter()
@@ -387,6 +422,7 @@ impl<'a> PcbView<'a> {
             .map(|table| table_from_span(self.source, table, self.limits))
     }
 
+    /// Iterate table cells across all board tables in source order.
     pub fn table_cells(&self) -> impl Iterator<Item = Result<PcbTableCell, Error>> + '_ {
         self.table_cells
             .iter()
@@ -394,21 +430,49 @@ impl<'a> PcbView<'a> {
             .map(|indexed| table_cell_from_span(self.source, indexed, self.limits))
     }
 
+    /// Iterate KiCad 11 `(stackup_table ...)` entries in source order.
     pub fn stackup_tables(&self) -> impl Iterator<Item = Result<PcbTable, Error>> + '_ {
         self.tables()
             .filter(|res| !matches!(res, Ok(t) if t.kind != PcbTableKind::StackupTable))
     }
 
+    /// Iterate KiCad 11 `(drill_chart ...)` entries in source order.
     pub fn drill_charts(&self) -> impl Iterator<Item = Result<PcbTable, Error>> + '_ {
         self.tables()
             .filter(|res| !matches!(res, Ok(t) if t.kind != PcbTableKind::DrillChart))
     }
 
+    /// Iterate KiCad 11 `(drill_map ...)` entries in source order.
     pub fn drill_maps(&self) -> impl Iterator<Item = Result<PcbDrillMap, Error>> + '_ {
         self.drill_maps
             .iter()
             .filter(move |_| self.selection.contains(PcbFamily::DrillMaps))
             .map(|span| drill_map_from_span(self.source, span, self.limits))
+    }
+
+    /// Iterate board-level KiCad 11 `(constraint ...)` entries in source order.
+    pub fn constraints(&self) -> impl Iterator<Item = Result<PcbConstraint, Error>> + '_ {
+        self.constraints
+            .iter()
+            .filter(move |_| self.selection.contains(PcbFamily::Constraints))
+            .map(|span| constraint_from_span(self.source, span, self.limits))
+    }
+
+    /// Iterate footprint-owned KiCad 11 `(constraint ...)` entries in board and child source order.
+    pub fn footprint_constraints(
+        &self,
+    ) -> impl Iterator<Item = Result<PcbFootprintConstraint, Error>> + '_ {
+        self.footprint_constraints
+            .iter()
+            .filter(move |_| self.selection.contains(PcbFamily::FootprintConstraints))
+            .map(|indexed| {
+                constraint_from_span(self.source, &indexed.span, self.limits).map(|constraint| {
+                    PcbFootprintConstraint {
+                        footprint_index: indexed.parent_index,
+                        constraint,
+                    }
+                })
+            })
     }
 
     /// Replace the existing layer of one uniquely identified top-level form.
@@ -980,6 +1044,67 @@ fn drill_map_from_span(
         span_npth,
         outline_slots: nested_named_bool(source, Some(span), "outline_slots", true, limits)?,
         guide_cross: nested_named_bool(source, Some(span), "guide_cross", false, limits)?,
+        custom_properties: custom_properties_from_children(source, &children)?,
+        source_range: span.range.clone(),
+    })
+}
+
+pub(crate) fn constraint_from_span(
+    source: &str,
+    span: &FormSpan,
+    limits: PcbLimits,
+) -> Result<PcbConstraint, Error> {
+    let children = direct_children(source, span, limits.max_object_children, limits)?;
+    let constraint_type =
+        optional_child_string(source, &children, "type")?.unwrap_or_else(|| "undefined".to_owned());
+    let uuid = optional_uuid(source, &children)?;
+    let mut members = Vec::new();
+    for members_span in children
+        .iter()
+        .filter(|child| child.head.as_deref() == Some("members"))
+    {
+        for member_span in
+            direct_children(source, members_span, limits.max_object_children, limits)?
+        {
+            if member_span.head.as_deref() != Some("member") {
+                continue;
+            }
+            let values = scalar_values(source, &member_span)?;
+            let item_uuid = values.first().map(token_string).unwrap_or_default();
+            let anchor = values
+                .get(1)
+                .map(token_string)
+                .unwrap_or_else(|| "whole".to_owned());
+            let index = values
+                .get(2)
+                .and_then(|tok| token_string(tok).parse::<i64>().ok());
+            members.push(PcbConstraintMember {
+                item_uuid,
+                anchor,
+                index,
+            });
+        }
+    }
+    let value = optional_child_f64(source, &children, "value")?;
+    let driving = match child(&children, "driving") {
+        None => true,
+        Some(field) => {
+            let values = scalar_values(source, field)?;
+            match values.first() {
+                None => true,
+                Some(tok) => matches!(
+                    token_string(tok).to_ascii_lowercase().as_str(),
+                    "yes" | "true" | "1"
+                ),
+            }
+        }
+    };
+    Ok(PcbConstraint {
+        constraint_type,
+        uuid,
+        members,
+        value,
+        driving,
         custom_properties: custom_properties_from_children(source, &children)?,
         source_range: span.range.clone(),
     })

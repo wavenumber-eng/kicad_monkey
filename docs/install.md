@@ -4,13 +4,13 @@
 
 ## Choosing a Channel: Pinned Releases vs Bleeding Edge
 
-`kicad-monkey` and `kicad-cruncher` use dated CalVer releases (`YYYY.MM.DD`, tagged as `vYYYY.MM.DD`). Choose your source depending on whether you need reproducibility or the latest unreleased fixes:
+`kicad-monkey` and `kicad-cruncher` use dated CalVer releases (`YYYY.M.D`, tagged as `vYYYY.M.D`). Choose your source depending on whether you need reproducibility or the latest unreleased fixes:
 
 | Channel | Best For | Reproducible? | Tradeoff |
 | --- | --- | --- | --- |
-| **Pinned PyPI release** (`==2026.11.30`) | Production hardware pipelines, CI, shared repos | **Yes** | Upgrade explicitly when ready |
+| **Pinned PyPI release** (`==2026.12.4`) | Production hardware pipelines, CI, shared repos | **Yes** | Upgrade explicitly when ready |
 | **Latest PyPI release** | Everyday local CLI & library use | Lockfile-pinned | Tracks published releases only |
-| **Git release tag or commit SHA** (`@v2026.11.30` / `@<sha>`) | Testing a specific unreleased fix reproducibly | **Yes** | Requires Git + `uv` (or `pip`) |
+| **Git release tag or commit SHA** (`@v2026.12.4` / `@<sha>`) | Testing a specific unreleased fix reproducibly | **Yes** | Requires Git + `uv` (or `pip`) |
 | **Git `main`** (`@main`) | Trying bleeding-edge changes before the next PyPI release | No (moves with `main`) | May include in-progress changes |
 
 > [!TIP]
@@ -25,10 +25,10 @@
 uv add kicad-monkey
 
 # Pin an exact dated release (recommended for CI / hardware release repos)
-uv add "kicad-monkey==2026.11.30"
+uv add "kicad-monkey==2026.12.4"
 
 # Or with pip
-pip install "kicad-monkey==2026.11.30"
+pip install "kicad-monkey==2026.12.4"
 ```
 
 ### From GitHub (Tag, Commit SHA, or Bleeding-Edge `main`)
@@ -41,7 +41,7 @@ uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@ma
 uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@<commit-sha>"
 
 # Pin a tagged release directly from GitHub
-uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@v2026.11.30"
+uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@v2026.12.4"
 ```
 
 ## CLI (`kicad-cruncher` / `kcr`) as a `uv tool`
@@ -54,7 +54,7 @@ uv tool install kicad-cruncher
 kcr --version
 
 # Pin an exact PyPI release
-uv tool install --force "kicad-cruncher==2026.11.30"
+uv tool install --force "kicad-cruncher==2026.12.4"
 
 # Upgrade later to the newest PyPI release
 uv tool upgrade kicad-cruncher
@@ -90,7 +90,7 @@ kcr --version
 ### One-Off Trial Without Replacing Your Installed `kcr` (`uvx`)
 
 ```sh
-# Run kcr from GitHub main in an ephemeral uv environment
+# Run kcr from GitHub main in a temporary uv environment
 uvx \
   --from "git+https://github.com/wavenumber-eng/kicad_monkey.git@main#subdirectory=packages/kicad_cruncher" \
   --with "git+https://github.com/wavenumber-eng/kicad_monkey.git@main" \
@@ -110,9 +110,9 @@ The Rust crates are developed in the repository workspace and consumed directly 
 ```toml
 [dependencies]
 # Recommended: pin to a dated release tag
-kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.11.30" }
-kicad-monkey-fab = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.11.30" }
-kicad-monkey-svg = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.11.30" }
+kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.4" }
+kicad-monkey-fab = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.4" }
+kicad-monkey-svg = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.4" }
 
 # Bleeding edge: replace `tag = "..."` with `branch = "main"` or a pinned `rev = "<commit-sha>"`
 ```

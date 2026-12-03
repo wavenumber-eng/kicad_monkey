@@ -1,6 +1,6 @@
 # KiCad Cruncher CLI (`kcr`)
 
-`kicad-cruncher` (short alias **`kcr`**) is the command-line companion to `kicad-monkey` for headless KiCad automation. It bundles manufacturing releases (Gerber X2/X1, Excellon NC drill, IPC-2581B, Micro-STEP, BOM/PnP/JLCPCB), virtual documentation baking (`vdoc`), 3D-projected PCB SVG and Toon rendering, agent-first design-review packages, library extraction, 3D STEP embedding, and KiCad workstation helpers into one consistent CLI.
+`kicad-cruncher` (short alias **`kcr`**) is the command-line companion to `kicad-monkey` for headless KiCad automation. It bundles manufacturing releases (Gerber X2/X1, Excellon NC drill, IPC-2581B, Micro-STEP, BOM/PnP/JLCPCB), virtual documentation baking (`vdoc`), 3D-projected PCB SVG and Toon rendering, structured design-review bundles, library extraction, 3D STEP embedding, PCB/schematic/variant co-design, and KiCad workstation helpers into one consistent CLI.
 
 ## Install & Entry Points
 
@@ -14,17 +14,17 @@ Installing `kicad-cruncher` provides two identical Python entry points:
 - **`kcr`** — short primary alias (`kcr fab`, `kcr vdoc`, `kcr pcb-svg`, `kcr toon`, `kcr dr`, …)
 - **`kicad-cruncher`** — full CLI name
 
-> [!NOTE] **Native Rust CLI Parity (`k3`)**
-> Ten core commands (`fab`, `vdoc`, `bom`, `pnp`, `jlc`, `pcb-layer-step`, `pcb-svg`, `toon`, `design`, `version`) also ship in the standalone zero-Python Rust binary **`k3`** (`kicad-cruncher-cli`), sharing the same JSONC configs and output schemas. See the [Native Rust CLI (`k3`) Parity Guide](k3.md) for the full command matrix and flag-level differences.
+> [!NOTE] **Native Rust CLI (`k3`)**
+> Ten core commands (`fab`, `vdoc`, `bom`, `pnp`, `jlc`, `pcb-layer-step`, `pcb-svg`, `toon`, `design`, `version`) also ship in the standalone zero-Python Rust binary **`k3`** (`kicad-cruncher-cli`), sharing the same JSONC configs and output schemas. See the [Native Rust CLI (`k3`) Guide](k3.md) for the full command comparison and flag-level differences.
 
 ## CLI Workflow Map
 
 | Guide | Commands Covered | Typical Use |
 | --- | --- | --- |
-| [Fabrication, `vdoc` & Micro-STEP](fab.md) | [`fab`](commands/fab.md) (`gerbz`, `ipc2581`), [`vdoc`](commands/vdoc.md), [`bom`](commands/bom.md), [`pnp`](commands/pnp.md), [`jlc`](commands/jlc.md), [`pcb-layer-step`](commands/pcb-layer-step.md) | Analytic Gerber X2/X1, NC drill, IPC-2581B, virtual-layer baking into boards or `.pretty` libraries, BOM/PnP/JLCPCB tables, and pure-Python/Rust Micro-STEP alignment models |
-| [PCB SVG, Toon & Design Review](rendering.md) | [`pcb-svg`](commands/pcb-svg.md), [`toon`](commands/toon.md), [`design`](commands/design.md) (`dr`) | Composable physical + virtual PCB SVGs, shaded 3D-projected Toon board renders, and agent-first D0 design-review bundles |
-| [Native Rust CLI (`k3`) Parity](k3.md) | All 10 dual-runtime commands + 7 Python-only commands | Exact comparison of `kcr` vs `k3` flags, output formats, and config inheritance |
-| [Full Command Reference](commands.md) | All 17 core commands including [`project`](commands/project.md), [`project-lib`](commands/project-lib.md), [`health`](commands/health.md), [`megamaid`](commands/megamaid.md), [`lib-extract`](commands/lib-extract.md), [`pcb`](commands/pcb.md), [`kicad`](commands/kicad.md), [`version`](commands/version.md) | One dedicated page per command with live argparse options, annotated JSONC configs, and conflict/precedence rules |
+| [Fabrication, `vdoc` & Micro-STEP](fab.md) | [`fab`](commands/fab.md) (`gerbz`, `ipc2581`), [`vdoc`](commands/vdoc.md), [`bom`](commands/bom.md), [`pnp`](commands/pnp.md), [`jlc`](commands/jlc.md), [`pcb-layer-step`](commands/pcb-layer-step.md) | Analytic Gerber X2/X1, NC drill, IPC-2581B, virtual-layer baking into boards or `.pretty` libraries, BOM/PnP/JLCPCB tables, and self-contained Micro-STEP alignment models |
+| [PCB SVG, Toon & Design Review](rendering.md) | [`pcb-svg`](commands/pcb-svg.md), [`toon`](commands/toon.md), [`design`](commands/design.md) (`dr`) | Composable physical + virtual PCB SVGs, shaded 3D Toon board renders, and structured D0 design-review bundles |
+| [Native Rust CLI (`k3`) Guide](k3.md) | All 10 dual-runtime commands + 9 Python-only commands | Exact comparison of `kcr` vs `k3` flags, output formats, and config inheritance |
+| [Full Command Reference](commands.md) | All 19 core commands including [`project`](commands/project.md), [`project-lib`](commands/project-lib.md), [`health`](commands/health.md), [`megamaid`](commands/megamaid.md), [`lib-extract`](commands/lib-extract.md), [`pcb`](commands/pcb.md), [`sch`](commands/sch.md), [`variant`](commands/variant.md), [`kicad`](commands/kicad.md), [`version`](commands/version.md) | One dedicated page per command with live options, annotated JSONC configs, and conflict/priority rules |
 
 ## Configuration Files (JSONC)
 
@@ -67,7 +67,7 @@ kcr vdoc MyParts.pretty --fab-only -o MyParts_fab.pretty
 kcr health project.kicad_pro --require-embedded --fail-on-issues
 kcr pcb embed-models board.kicad_pcb --backup
 
-# 4. Configured PCB SVG, shaded Toon renders, and agent-first design review
+# 4. Configured PCB SVG, shaded Toon renders, and structured design review
 kcr pcb-svg board.kicad_pcb -o output/pcb-svg
 kcr toon board.kicad_pcb --side top --theme green -o output/toon
 kcr dr project.kicad_pro -o output/review

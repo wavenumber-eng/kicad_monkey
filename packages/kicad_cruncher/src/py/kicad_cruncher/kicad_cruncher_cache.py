@@ -37,12 +37,12 @@ CACHE_DIR_PARTS = (".kcr", "cache")
 # Each product's version names its payload format. A new format takes a new
 # version; clean() removes the other versions of a product.
 PRODUCTS: dict[str, str] = {
-    # Geometer model illustration geometry B0: metadata and geometry (Toon).
-    "geometer-illustration": "b0",
-    # Geometer HLR projection result A0 from the IPC client (pcb-svg, both languages).
-    "geometer-hlr": "a0",
-    # Persistent FabView virtual assembly outline HLR geometry A0 (vdoc & fab).
-    "virtual-assembly-hlr": "a0",
+    # Geometer model illustration geometry C0: metadata and geometry (Toon).
+    "geometer-illustration": "c0",
+    # Geometer HLR projection result C0 from the IPC client (pcb-svg, both languages).
+    "geometer-hlr": "c0",
+    # Persistent FabView virtual assembly outline HLR geometry C0 (vdoc & fab).
+    "virtual-assembly-hlr": "c0",
 }
 # Products no longer written; clean() removes their folders whole, as Rust does.
 # geometer-hlr-cli held Python pcb-svg's command-line projections (to 2026-11-24).
@@ -380,7 +380,7 @@ class PersistentAssemblyHlrCache:
         if self._geo_id is None:
             try:
                 import geometer as g
-                from geometer._generated.contracts.models import NORMALIZED_CATALOG_SHA256
+                from geometer import CONTRACT_CATALOG_SHA256
 
                 from .kicad_cruncher_pcb_illustration import ABI, RELEASE
 
@@ -388,7 +388,7 @@ class PersistentAssemblyHlrCache:
                     g.resolve_geometer_executable,
                     release=RELEASE,
                     abi=ABI,
-                    catalog=NORMALIZED_CATALOG_SHA256,
+                    catalog=CONTRACT_CATALOG_SHA256,
                 )
                 self._geo_id = resolved if resolved else {"engine": "geometer-unavailable"}
             except Exception:

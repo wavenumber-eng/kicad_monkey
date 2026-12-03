@@ -1,25 +1,28 @@
 //! Standalone Rust core for KiCad Monkey.
 //!
-//! `kicad-monkey-core` provides deterministic, zero-`unsafe` parsing, modeling,
-//! compilation, Plotter-IR projection, and non-destructive authoring for KiCad
-//! 8–10 design files:
+//! `kicad-monkey-core` provides zero-`unsafe` parsing, typed models,
+//! hierarchical compilation, Plotter IR generation, and lossless patching
+//! for KiCad 7–11 design files (including KiCad 11 ellipses, extruded 3D
+//! bodies, geometric constraints, live tables, drill maps, net chains,
+//! rule-area variants, custom properties, and pin-to-pad maps):
 //!
-//! - **S-expression foundation** ([`sexpr`], [`sexpr_mutation`], [`sexpr_projection`]):
-//!   byte-accurate lexer, bounded parser, formatting writer, and span-preserving
-//!   source patcher.
+//! - **S-expression tools** ([`sexpr`], [`sexpr_mutation`], [`sexpr_projection`]):
+//!   byte-accurate lexer, parser, formatter, and span-preserving patcher.
 //! - **Source models** ([`pcb`], [`footprint`], [`project`], [`symbol_library`],
-//!   [`worksheet`], [`schematic_bundle`], [`schematic_page`]): typed readers
-//!   for `.kicad_pcb`, `.kicad_sch`, `.kicad_sym`, `.kicad_mod`, `.kicad_pro`,
-//!   and `.kicad_wks`.
+//!   [`worksheet`], [`schematic_bundle`], [`schematic_page`], [`pin_maps`],
+//!   [`ellipse_math`], [`extruded_outline`], [`model_resolution`]): typed
+//!   readers for `.kicad_pcb`, `.kicad_sch`, `.kicad_sym`, `.kicad_mod`,
+//!   `.kicad_pro`, and `.kicad_wks`.
 //! - **Hierarchical compilation & netlists** ([`schematic_compilation`],
 //!   [`compiled_schematic_graph`], [`kicad_netlist`], [`design_json`]): flat
-//!   and multi-sheet connectivity, bus/alias expansion, and occurrence-scoped
+//!   and multi-sheet connectivity, bus/alias expansion, and per-instance
 //!   design JSON.
 //! - **Plotter IR & text** ([`board_plotter_ir`], [`schematic_plotter_ir`],
-//!   [`plotter_ir`], [`plotter_text_cache`], [`text_block_layout`]): deterministic
-//!   rendering IR backed by `cad-text-realization`.
-//! - **Authoring & library edits** ([`pcb_authoring`], [`symbol_authoring`],
-//!   [`library_edits`]): validated source emission and targeted patch edits.
+//!   [`symbol_plotter_ir`], [`plotter_ir`], [`plotter_text_cache`],
+//!   [`text_block_layout`]): reproducible rendering IR backed by
+//!   `cad-text-realization`.
+//! - **File writing & library edits** ([`pcb_authoring`], [`symbol_authoring`],
+//!   [`library_edits`]): validated KiCad output and targeted patch edits.
 
 #![forbid(unsafe_code)]
 mod assembly_variant_reader;
@@ -193,18 +196,18 @@ pub use model_resolution::{
 };
 pub use pcb::{
     PcbAnnularRingStats, PcbBarcode, PcbBoardMetadata, PcbBoardText, PcbBoardVariant,
-    PcbComponentClassRef, PcbCounts, PcbDimension, PcbDocument, PcbDrillChartFilter,
-    PcbDrillChartMeta, PcbDrillLayerSpan, PcbDrillMap, PcbDrillProperties,
+    PcbComponentClassRef, PcbConstraint, PcbConstraintMember, PcbCounts, PcbDimension, PcbDocument,
+    PcbDrillChartFilter, PcbDrillChartMeta, PcbDrillLayerSpan, PcbDrillMap, PcbDrillProperties,
     PcbDrillSymbolAssignment, PcbDrillSymbolProfile, PcbEdit, PcbEmbeddedFile, PcbExtrudedLayer,
-    PcbExtrudedModel, PcbFamily, PcbFootprint, PcbFootprintGraphic, PcbFootprintMemberOwner,
-    PcbFootprintPrimaryBatch, PcbFootprintPrimaryFieldResults, PcbFootprintProperty,
-    PcbFootprintText, PcbFootprintTextBox, PcbFootprintTransform, PcbFootprintZone,
-    PcbFrontBackOptionalBool, PcbGeneratedItem, PcbGeneratedTableColumn, PcbGeneratedTableMeta,
-    PcbGraphic, PcbGraphicKind, PcbGroup, PcbHole, PcbHoleOwner, PcbHoleShape, PcbImage, PcbLayer,
-    PcbLimits, PcbModelReference, PcbNet, PcbNetChain, PcbNetRef, PcbPad, PcbPadCustomOptions,
-    PcbPadCustomPrimitive, PcbPadDrill, PcbPadNameGroup, PcbPadPolygonPoint,
-    PcbPadPrimitiveGeometry, PcbPadstack, PcbPadstackLayer, PcbPoint, PcbPolygonPoint,
-    PcbPostMachiningProperties, PcbProfileOwner, PcbProfilePrimitive, PcbProperty,
+    PcbExtrudedModel, PcbFamily, PcbFootprint, PcbFootprintConstraint, PcbFootprintGraphic,
+    PcbFootprintMemberOwner, PcbFootprintPrimaryBatch, PcbFootprintPrimaryFieldResults,
+    PcbFootprintProperty, PcbFootprintText, PcbFootprintTextBox, PcbFootprintTransform,
+    PcbFootprintZone, PcbFrontBackOptionalBool, PcbGeneratedItem, PcbGeneratedTableColumn,
+    PcbGeneratedTableMeta, PcbGraphic, PcbGraphicKind, PcbGroup, PcbHole, PcbHoleOwner,
+    PcbHoleShape, PcbImage, PcbLayer, PcbLimits, PcbModelReference, PcbNet, PcbNetChain, PcbNetRef,
+    PcbPad, PcbPadCustomOptions, PcbPadCustomPrimitive, PcbPadDrill, PcbPadNameGroup,
+    PcbPadPolygonPoint, PcbPadPrimitiveGeometry, PcbPadstack, PcbPadstackLayer, PcbPoint,
+    PcbPolygonPoint, PcbPostMachiningProperties, PcbProfileOwner, PcbProfilePrimitive, PcbProperty,
     PcbResolvedPadCopperLayer, PcbRoutingArc, PcbSegment, PcbSelection, PcbSetup, PcbStackup,
     PcbStackupLayer, PcbStackupSubLayer, PcbTable, PcbTableCell, PcbTableKind,
     PcbTeardropParameters, PcbVia, PcbViaStack, PcbViaStackLayer, PcbView, PcbZone,
