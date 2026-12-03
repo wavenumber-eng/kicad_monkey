@@ -207,7 +207,7 @@ def test_pcb_svg_help_describes_config_and_hlr() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "pcb.svg.config" in result.stdout
-    assert "geometer-backed assembly HLR" in result.stdout
+    assert "Geometer-backed assembly HLR" in result.stdout
     assert ".kicad_pcb" in result.stdout
 
 
