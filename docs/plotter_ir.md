@@ -1,4 +1,4 @@
-# Plotter IR & `kicad-cli`-Matched SVG
+# Plotter IR
 
 `kicad-monkey` keeps **KiCad Plotter IR** (`kicad_monkey.kicad_plotter_ir`) specifically for **schematic, symbol, footprint, and `kicad-cli`-matched SVG rendering**.
 

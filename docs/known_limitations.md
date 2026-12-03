@@ -71,19 +71,21 @@ These KiCad 10/11 features are only partly supported, or not yet handled everywh
 | **1** | **Custom DRC rules (`.kicad_dru`) & constraint solver** | `.kicad_dru` files are not read or checked, and geometric constraints are not solved—clearance checks and constraint solving stay in KiCad (board and footprint `(constraint ...)` records are parsed and preserved as typed data). |
 | **2** | **Schematic `rule_area` extra shapes & constraints** | Rectangular and polygonal `rule_area` outlines draw in Plotter IR and apply `dnp`, `exclude_from_sim`, and `in_bom` variant overrides to enclosed items; other shapes and constraint options are not supported yet. |
 | **3** | **Extra items in standalone `.kicad_mod` files** | Standard `fp_line`, `fp_arc`, `fp_circle`, `fp_ellipse`, `fp_ellipse_arc`, `fp_rect`, `fp_poly`, and `fp_curve` work in both Python and Rust; newer items inside standalone footprints (such as embedded zones or tables) are not drawn in standalone footprint Plotter IR. |
-| **4** | **Non-polygon custom pad shapes in Python** | Rust reads all custom pad shapes into `PcbPadPrimitiveGeometry`, while Python's custom pad model focuses on polygons and does not yet handle every arc or non-polygon shape. |
+| **4** | **Custom pad `gr_rect` / `gr_curve` primitives in Python** | Rust reads all custom pad shapes into `PcbPadPrimitiveGeometry`. Python `KiCadFabView` handles `gr_poly`, `gr_line`, `gr_arc`, and `gr_circle` custom pad primitives, while `gr_rect` and `gr_curve` custom pad primitives are not yet lowered in Python. |
 | **5** | **Pad/via backdrill, tertiary drill, post-machining & teardrop copper in `FabView`** | Rust `PcbView` reads these fields on pads and vias, but `FabView` / `FabViewData` does not yet generate separate backdrill/tertiary drill files, post-machining passes, or teardrop copper geometry. |
 | **6** | **PCB annotations, tables, images & `drill_map` graphics** | `FabView` / `FabViewData` draws copper, mask, paste, silkscreen, tracks, pads, vias, zones, and text—not PCB barcodes, raster images, dimensions, tables, or `text_box` items. Board Plotter IR draws dimensions, `text_box` items, `table`, `stackup_table`, and `drill_chart` (with marker shapes), but skips PCB barcodes, board raster images (only schematic images are drawn), and live `drill_map` hole overlays (`drill_map` data is preserved on edit, not drawn). |
-| **7** | **Zone fill smoothing & new fill modes (no zone re-fill engine)** | KiCad's cached `(filled_polygon ...)` geometry goes straight into Gerbers, IPC-2581B, SVG, and STEP. `kicad-monkey` does **not** run a copper-zone re-fill or smoothing engine. |
+| **7** | **Zone re-fill & curved polygon edges in `FabView`** | KiCad's cached `(filled_polygon ...)` geometry goes straight into Gerbers, IPC-2581B, SVG, and STEP—`kicad-monkey` does **not** run a copper-zone re-fill or smoothing engine. When a `gr_poly`, `fp_poly`, or `filled_polygon` contains `(arc ...)` entries inside `(pts ...)`, the parser keeps them verbatim on edit, while `FabView` currently consumes the `xy` vertices (non-polygon circles, rounded rects, capsules, and arcs still emit true arcs). |
 | **8** | **Extended text `effects`, `font`, and `justify` options** | Core KiCad 7–11 text options (size, bold/italic with the KiCad 11 1.6x bold stroke multiplier, mirror, thickness, line spacing, and alignment) are supported; other newly added KiCad 11 options are not yet handled. |
 
 ---
 
-## 3D STEP Models & WRL-Only Models
+## 3D STEP Models, Geometer HLR & WRL-Only Models
+
+3D Toon illustrations and assembly hidden-line-removal (HLR) overlays in both Python (`kcr`) and Rust (`k3`) run on **Geometer `2026.12.4`** (`C0` chained paths and circular arcs by default, configurable via `line_mode` and `arc_tolerance_mm`).
 
 Embedded `kicad-embed://` STEP/STP models are always preferred. When a footprint points to an external STEP/STP file (or a `.wrl` file with a `.step`/`.stp` sibling), `kcr toon`, `kcr pcb-svg`, `kcr fab`, `kcr vdoc`, `k3`, and `KiCadFabView` find it automatically using KiCad's `kicad_common.json` path variables, environment variables, and project-relative paths. For portable CI runs, pass `--embedded-only` to `pcb-svg`, `toon`, or footprint-mode `vdoc`. You can also set `KCR_EMBEDDED_MODELS_ONLY=1` to restrict Python `KiCadFabView`, `fab`, and board-mode `vdoc` to embedded models too.
 
-Legacy `.wrl`-only models without a `.step`/`.stp` sibling are not converted to STEP and fall back to extruded body, fab, or pad outlines. Use `kcr pcb embed-models` to embed external STEP models into a `.kicad_pcb` or `.kicad_mod` in KiCad 10.0.8 native format so your project renders the same on any machine — see [Embedding 3D STEP Models](pcb.md#embedding-3d-step-models).
+Legacy `.wrl`-only models without a `.step`/`.stp` sibling are not converted to STEP and fall back to extruded body, fab, or pad outlines. Use `kcr pcb embed-models` to embed external STEP models into a `.kicad_pcb` or `.kicad_mod` in KiCad's native embedded format so your project renders the same on any machine — see [Embedding 3D STEP Models](pcb.md#embedding-3d-step-models).
 
 ---
 
@@ -92,11 +94,11 @@ Legacy `.wrl`-only models without a `.step`/`.stp` sibling are not converted to 
 Python (`kicad-monkey` / `kcr`) and Rust (`kicad-monkey-*` / `k3`) are completely independent implementations (pure Python and pure Rust, with no FFI bridge):
 
 - **Shared CLI commands (`kcr` vs. `k3`)**: Ten core commands (`bom`, `design`, `fab`/`gerbz`/`ipc2581`, `jlc`, `pcb-layer-step`, `pcb-svg`, `pnp`, `toon`, `vdoc`/`virtual-doc`, `version`) ship in both `kcr` and `k3`; formatted `.xlsx` workbooks and desktop/library utilities remain Python-only. See the [Native Rust CLI (`k3`) Guide](cli/k3.md) for the full command comparison and flag differences.
-- **Virtual layers (`KiCadFabView` vs. `kicad-monkey-fab`)**: Pure-Rust `kicad-monkey-fab` does not draw Geometer STEP HLR outlines and uses simpler cutout, pin-1, and pad-label styling than Python `KiCadFabView` (both include KiCad 11 extruded 3D bodies on `ASSEMBLY_OUTLINES_TOP` and `ASSEMBLY_OUTLINES_BOTTOM`). See the [Python vs. Native Rust (`kicad-monkey-fab`) Comparison](virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and [Fabrication & Virtual Layers in Rust](rust/fab.md).
+- **Virtual layers & 3D HLR (`KiCadFabView` vs. `kicad-monkey-fab` vs. `k3`)**: The standalone `kicad-monkey-fab` Rust library crate stays pure Rust with no Geometer dependency (so it renders KiCad 11 extruded 3D bodies plus fab/courtyard outlines, with simpler cutout, pin-1, and pad-label styling than Python `KiCadFabView`). The `k3` Rust CLI wires in Geometer `2026.12.4` `C0` for full STEP 3D HLR and Toon rendering alongside Python `kcr`. See the [Python vs. Native Rust (`kicad-monkey-fab`) Comparison](virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and [Fabrication & Virtual Layers in Rust](rust/fab.md).
 - **Public Rust workspace**: The public `wavenumber-eng/kicad_monkey` repository builds the six pure-Rust library and codegen crates with no external native dependencies; prebuilt `k3` binaries (`kicad-cruncher-cli`) are packaged separately.
 
 ---
 
-## Local Desktop IPC (`kcr daemon` / `kcr plugin`)
+## Local Desktop Helpers
 
-Local IPC desktop commands (`kcr daemon` / `kcr plugin` / `kcr kicad`) are experimental workstation helpers. Every headless manufacturing, SVG, Toon, design-review, and `vdoc` command runs cross-platform with no KiCad installation required.
+Every manufacturing, SVG, Toon, design-review, and `vdoc` command runs headlessly and cross-platform with no KiCad installation required. `kcr kicad` inspects local KiCad preferences and path variables (`kicad_common.json`); experimental local KiCad IPC commands (`kcr daemon` / `kcr plugin`) remain workstation-only and are omitted from the core CLI reference.

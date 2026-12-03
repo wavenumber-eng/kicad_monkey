@@ -418,7 +418,7 @@ def _build_sidebar(
         NavLink(label, f"guides/{Path(fname).stem}.html")
         for fname, label in (
             ("schematic.md", "Schematics & Hierarchy"),
-            ("plotter_ir.md", "Plotter IR & Oracle SVG"),
+            ("plotter_ir.md", "Plotter IR"),
         )
         if (docs_dir / fname).is_file()
     ]
@@ -620,7 +620,7 @@ def _render_home_page(
         '<a class="mk-card" href="guides/fab.html"><h3>Fabrication &amp; FabView</h3><p>One normalized whole-nanometre board view for Gerber X2/X1, Excellon NC drill, IPC-2581B, SVG, Micro-STEP, and PnP/BOM.</p></a>'
         '<a class="mk-card" href="guides/virtual_layers.html"><h3>17 Virtual Fab Layers</h3><p><code>CUTOUTS</code>, <code>PIN1_*</code>, diode/capacitor/inductor/resistor indicators, assembly outlines, designators, pad labels, and <code>vdoc</code> baking.</p></a>'
         '<a class="mk-card" href="guides/schematic.html"><h3>Schematic Domain</h3><p>Hierarchical sheets, bus/alias expansion, symbol libraries, netlists, and compiled connectivity graphs.</p></a>'
-        '<a class="mk-card" href="guides/plotter_ir.html"><h3>Plotter IR &amp; Oracle SVG</h3><p>Deterministic schematic, symbol, and footprint plotting calibrated against <code>kicad-cli</code>.</p></a>'
+        '<a class="mk-card" href="guides/plotter_ir.html"><h3>Plotter IR</h3><p>Deterministic schematic, symbol, and footprint plotting calibrated against <code>kicad-cli</code>.</p></a>'
         '<a class="mk-card" href="guides/project.html"><h3>Projects &amp; Variants</h3><p><code>.kicad_pro</code> settings, net classes, text variables, assembly variants, and DNP rules.</p></a>'
         '<a class="mk-card" href="cli/k3.html"><h3>Native Rust CLI (k3)</h3><p>Single-page parity matrix comparing Python <code>kcr</code> and the standalone native Rust <code>k3</code> binary.</p></a>'
         '<a class="mk-card" href="fonts/index.html"><h3>KiCad Stroke Webfont</h3><p>Authentic KiCad Hershey stroke geometry packaged in Light, Regular, and Bold upright and italic webfonts.</p></a>'

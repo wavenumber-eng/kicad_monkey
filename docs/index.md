@@ -30,7 +30,7 @@
   - [Virtual Fab Layers (All 17 Layers)](virtual_layers.md) — cutouts, Pin 1/polarity, diodes, passives, 3D HLR outlines, fitted designators, pad labels, and `vdoc` baking
 - **Schematic & Project Domain**
   - [Schematics & Symbol Libraries](schematic.md) — multi-sheet `.kicad_sch` schematics, `.kicad_sym` libraries, inheritance, and lossless edits
-  - [Plotter IR & `kicad-cli`-Matched SVG](plotter_ir.md) — exact nanometre Plotter IR display lists, themes, and SVG output matched to `kicad-cli`
+  - [Plotter IR](plotter_ir.md) — exact nanometre Plotter IR display lists, themes, and SVG output matched to `kicad-cli`
   - [Projects, Variants & Design](project.md) — `.kicad_pro` text variables, net classes, assembly variants, hierarchical netlists, and `KiCadDesign`
 - **CLI (`kcr` & Native Rust `k3`)**
   - [CLI Quick Start (`kcr`)](cli/index.md) — entry points, JSONC config discovery table, write policy, and ready-to-run workflows
