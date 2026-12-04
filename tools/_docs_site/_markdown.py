@@ -25,6 +25,9 @@ _CALLOUT_RE = re.compile(
 )
 
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_INLINE_MATH_RE = re.compile(r"(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$")
+_MATH_BLOCK_OPEN_RE = re.compile(r"^\s*\$\$\s*$")
+_MATH_BLOCK_SINGLE_RE = re.compile(r"^\s*\$\$(.+?)\$\$\s*$")
 _LINK_RE = re.compile(r"(!)?\[([^\]]+)\]\(([^)\s]+)\)")
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
@@ -124,7 +127,12 @@ def render_inline(
             return _stash(f'<span class="muted">{label}</span>')
         return _stash(f'<a href="{html.escape(href, quote=True)}">{label}</a>')
 
+    def _replace_math(match: re.Match[str]) -> str:
+        tex = html.escape(match.group(1))
+        return _stash(f'<span class="mk-math-inline">${tex}$</span>')
+
     work = _INLINE_CODE_RE.sub(_replace_code, text)
+    work = _INLINE_MATH_RE.sub(_replace_math, work)
     work = work.replace("<br>", "\x00BR\x00").replace("<br/>", "\x00BR\x00")
     work = _LINK_RE.sub(_replace_link, work)
     escaped = _format_emphasis(html.escape(work)).replace("\x00BR\x00", "<br>")
@@ -341,9 +349,36 @@ def _is_block_start(lines: list[str], idx: int) -> bool:
     stripped = line.strip()
     if not stripped or line.lstrip().startswith(("<!--", ">")):
         return True
-    if any(rx.match(line) for rx in (_HEADING_RE, _FENCE_RE, _HR_RE, _UL_RE, _OL_RE)):
+    if any(
+        rx.match(line)
+        for rx in (
+            _HEADING_RE,
+            _FENCE_RE,
+            _HR_RE,
+            _UL_RE,
+            _OL_RE,
+            _MATH_BLOCK_OPEN_RE,
+            _MATH_BLOCK_SINGLE_RE,
+        )
+    ):
         return True
     return _ANCHOR_ONLY_RE.match(stripped) is not None or _is_table_at(lines, idx)
+
+
+def _consume_math_block(lines: list[str], idx: int) -> tuple[str, int]:
+    single = _MATH_BLOCK_SINGLE_RE.match(lines[idx])
+    if single is not None:
+        tex = html.escape(single.group(1).strip())
+        return f'<div class="mk-math-block">$${tex}$$</div>', idx + 1
+    idx += 1
+    math_lines: list[str] = []
+    while idx < len(lines) and not _MATH_BLOCK_OPEN_RE.match(lines[idx]):
+        math_lines.append(lines[idx])
+        idx += 1
+    tex = html.escape("\n".join(math_lines).strip())
+    return f'<div class="mk-math-block">$$\n{tex}\n$$</div>', idx + (
+        1 if idx < len(lines) else 0
+    )
 
 
 def _consume_fence(lines: list[str], idx: int, lang: str) -> tuple[str, int]:
@@ -412,6 +447,10 @@ def _step_block(lines: list[str], idx: int, state: _ParseState) -> int:
     fence_match = _FENCE_RE.match(line)
     if fence_match is not None:
         block, next_idx = _consume_fence(lines, idx, fence_match.group(1) or "text")
+        state.blocks.append(block)
+        return next_idx
+    if _MATH_BLOCK_OPEN_RE.match(line) or _MATH_BLOCK_SINGLE_RE.match(line):
+        block, next_idx = _consume_math_block(lines, idx)
         state.blocks.append(block)
         return next_idx
     heading_match = _HEADING_RE.match(line)

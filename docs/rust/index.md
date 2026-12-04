@@ -80,3 +80,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --open
 - [Practical Rust Cookbook](cookbook.md) — four copy-pasteable, API-verified recipes covering `PcbView::parse`, lossless byte-range `Patch` editing, fabrication exports, and direct typed SVG rendering.
 - [Native Rust CLI (`k3`) Guide](../cli/k3.md) — command-by-command comparison between Python `kcr` and the standalone native Rust `k3` executable.
 - [Format Contracts & TypeSpec](../format_contracts/index.md) — how `kicad-monkey-contracts` and `kicad-monkey-codegen` keep Rust, Python, and TypeScript wire types in lockstep.
+
+---
+
+## Standalone Rust EM & Simulation Demos
+
+Two standalone example crates under `examples/rust/` (kept outside the main workspace so `kicad-monkey-core` and `kicad-monkey-fab` carry no GPU or GUI dependencies) demonstrate building downstream physics engines on top of ThunderScope Rev 5.3 geometry and stackups. Both are **reference-only examples**; production sign-off requires modeling manufacturing tolerances, etch factor, dispersion, conductor losses, and 3D launch/via effects:
+
+- **Rust → WebAssembly 2D Quasi-TEM & 1D TDR (`examples/rust/thunderscope_em_wasm/`):** Compiles to a ~64 KB `wasm32-unknown-unknown` binary with no external crate dependencies and powers the [interactive ThunderScope EM solver](../examples/thunderscope_impedance_solver.html) directly in the browser.
+- **Rust + `wgpu` WGSL Compute 3D Yee FDTD (`examples/rust/thunderscope_fdtd_wgpu/`):** Runs 3D graded-Z Maxwell Yee curl kernels (`update_h` / `update_e` in WGSL) on the GPU over a cropped `12.00 × 3.41 × 1.57 mm` ThunderScope `FE_50Z` microstrip volume with matched 50 Ω resistive terminations and optional `In1.Cu` split-plane voids.

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
-from kicad_monkey import KiCadPcb, decode_embedded_file
-from kicad_monkey.kicad_embedded_resources import EmbeddedFile
+from kicad_monkey import EmbeddedFile, GrRect, KiCadPcb, Stroke, decode_embedded_file
 
 HERE = Path(__file__).resolve().parent
 INPUT_PCB = HERE.parent / "assets" / "projects" / "hlr_sot23" / "hlr_test.kicad_pcb"
@@ -44,8 +44,24 @@ def main() -> None:
             }
         )
 
-    # 3. Re-pack the extracted STEP bytes into a fresh portable KiCad 10 board
+    # 3. Re-pack the extracted STEP bytes + board outline + footprint into a fresh portable KiCad 10 board
     repacked_pcb = KiCadPcb.new(paper="A4")
+    repacked_pcb.gr_rects.append(
+        GrRect(
+            start_x=90.0,
+            start_y=70.0,
+            end_x=115.0,
+            end_y=90.0,
+            layer="Edge.Cuts",
+            stroke=Stroke(width=0.15),
+        )
+    )
+    if pcb.footprints:
+        fp_copy = copy.deepcopy(pcb.footprints[0])
+        fp_copy.at_x = 102.5
+        fp_copy.at_y = 80.0
+        repacked_pcb.footprints.append(fp_copy)
+
     for rec in extracted_records:
         step_name = str(rec["name"])
         step_bytes = (STEP_DIR / step_name).read_bytes()
@@ -76,6 +92,7 @@ def main() -> None:
         "source_board": INPUT_PCB.name,
         "extracted": extracted_records,
         "repacked_board": repacked_path.name,
+        "repacked_footprints": len(verified.footprints),
         "repacked_verified": repacked_entries,
     }
     (OUT_DIR / "embedded_3d_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

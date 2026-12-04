@@ -15,7 +15,7 @@ Both Python (`fab.to_gerbers(...)`) and Rust (`KiCadFab::to_gerbers(...)`) emit 
 When Gerber X2 is enabled (the default; pass `x2=False` or `--x1` for strict RS-274X), every file carries standard attribute headers:
 
 - **`%TF.*` (File attributes)**: `%TF.FileFunction` (copper index & side, solder mask, paste, legend/silkscreen, profile, or `Other,<virtual_key>`), `%TF.FilePolarity` (`Positive` or `Negative`), `%TF.SameCoordinates`, `%TF.GenerationSoftware`, and `%TF.CreationDate` (pinned when deterministic timestamps are requested).
-- **`%TA.*` / `%TD` (Aperture & object attributes)**: pad/via function attributes (`%TA.AperFunction,...*%`) cleared cleanly with `%TD*%` when switching aperture roles so CAM tools can distinguish SMD pads, via pads, conductor traces, and fiducials.
+- **`%TA.*` / `%TD` (Aperture & object attributes)**: pad/via function attributes (`%TA.AperFunction,...*%`) cleared with `%TD*%` when switching aperture roles so CAM tools can distinguish SMD pads, via pads, conductor traces, and fiducials.
 - **Apertures & macros**: circles (`%ADD..C`), rectangles (`%ADD..R`), obrounds (`%ADD..O`), and custom aperture macros (`%AM...*%`) for rotated/chamfered/rounded-rectangle/trapezoid pads so flashed pads stay exact flashes rather than polygon approximations whenever the Gerber spec allows. Filled zones, custom pad polygons, and knockout regions emit closed positive/negative `G36*` / `G37*` contours.
 
 ### `PROFILE` (`.GM1`) Convention & Extension Collisions
@@ -34,7 +34,7 @@ When Gerber X2 is enabled (the default; pass `x2=False` or `--x1` for strict RS-
 - **Routed oval slots (`G85`)**: oblong/slot pad drills emit as two-point `G85` linear rout commands (`X<x1>Y<y1>G85X<x2>Y<y2>`) rather than overlapping round hits.
 - **Plated vs. NPTH & drill-pair splitting**:
   - Plated through-holes (`PTH`) and non-plated through-holes (`NPTH`) always split into separate files (`-PTH.drl` / `-NPTH.drl`).
-  - Blind, buried, and microvia holes split by physical copper layer span `(start_layer, end_layer)` so each laser/controlled-depth drill pass receives its own cleanly scoped file.
+  - Blind, buried, and microvia holes split by physical copper layer span `(start_layer, end_layer)` so each laser/controlled-depth drill pass receives its own scoped file.
 
 ---
 
@@ -43,13 +43,13 @@ When Gerber X2 is enabled (the default; pass `x2=False` or `--x1` for strict RS-
 `fab.to_ipc2581(...)` / `KiCadFab::to_ipc2581()` emits a single self-contained, schema-valid **IPC-2581 Rev B** `.cvg` XML file:
 
 - **Physical `<StackupGroup>` discipline**: `<StackupGroup>` contains **only physical board layers** (copper, dielectric, solder mask, paste, silkscreen, and drill spans). Virtual layers (`CUTOUTS`, `PIN1_*`, `ASSEMBLY_*`, etc.) are emitted as standalone `<Layer>` + `<LayerFeature>` records with `DOCUMENT` / `ASSEMBLY` roles so CAM stackup importers never mistake documentation overlays for physical copper or dielectric thickness.
-- **Components & negative standoff handling**: `<Component>` placements carry exact XY coordinates, side, rotation, package reference, height, and standoff. When a footprint's 3D model or mechanical datum sits below the board seating plane (negative standoff, such as a through-board recessed connector or board-edge LED), standoff values are normalized cleanly instead of emitting invalid negative heights that fail strict IPC-2581B XSD checks.
+- **Components & negative standoff handling**: `<Component>` placements carry exact XY coordinates, side, rotation, package reference, height, and standoff. When a footprint's 3D model or mechanical datum sits below the board seating plane (negative standoff, such as a through-board recessed connector or board-edge LED), standoff values are normalized instead of emitting invalid negative heights that fail strict IPC-2581B XSD checks.
 
 ---
 
 ## 4. Micro-STEP (ISO 10303-21 AP242 / AP214)
 
-`fab.to_micro_step(...)`, `KiCadFab::to_micro_step()`, and `kcr pcb-layer-step` / `k3 pcb-layer-step` emit valid **ISO 10303-21 STEP AP242 / AP214** 3D CAD files with **zero OpenCASCADE (OCCT) or Geometer runtime dependency**:
+`fab.to_micro_step(...)`, `KiCadFab::to_micro_step()`, and `kcr pcb-layer-step` / `k3 pcb-layer-step` emit valid **ISO 10303-21 STEP AP242 / AP214** 3D CAD files with **no OpenCASCADE (OCCT) or Geometer runtime dependency**:
 
 - **Analytic 2.5D extruded solids**: board outlines, interior cutouts, drilled holes, and per-layer copper/mask/paste/silkscreen alignment geometry are extruded directly from whole-nanometre 2D contours into exact B-Rep `ADVANCED_BREP_SHAPE_REPRESENTATION` solids.
 - **Assembly instancing (`NEXT_ASSEMBLY_USAGE_OCCURRENCE` + `ITEM_DEFINED_TRANSFORMATION`)**: repeated identical pad and via geometries share one canonical B-Rep prototype placed via `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `ITEM_DEFINED_TRANSFORMATION`, keeping file sizes compact and load times fast in SolidWorks, Fusion, FreeCAD, and Onshape.

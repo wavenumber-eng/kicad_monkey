@@ -95,12 +95,67 @@ pub fn build_stackup(setup: Option<&PcbSetup>, layer_map: &LayerMap) -> Vec<FabS
         return stackup
             .layers
             .iter()
-            .map(|row| FabStackRow {
-                name: row.name.clone(),
-                kind: row.type_name.clone(),
-                layer_key: layer_map.fab_key(&row.name).map(str::to_owned),
-                thickness_nm: mm_to_nm(row.thickness),
-                material: row.material.clone(),
+            .map(|row| {
+                let mut total_mm = row.thickness;
+                let mut eps_w_sum = 0.0_f64;
+                let mut eps_inv_sum = 0.0_f64;
+                let mut lt_w_sum = 0.0_f64;
+                let mut lt_num = 0.0_f64;
+                let mut first_eps = row.epsilon_r.filter(|v| *v > 0.0);
+                let mut first_lt = row.loss_tangent.filter(|v| *v >= 0.0);
+
+                if let Some(eps) = row.epsilon_r.filter(|v| *v > 0.0)
+                    && row.thickness > 0.0
+                {
+                    eps_w_sum += row.thickness;
+                    eps_inv_sum += row.thickness / eps;
+                }
+                if let Some(lt) = row.loss_tangent.filter(|v| *v >= 0.0)
+                    && row.thickness > 0.0
+                {
+                    lt_w_sum += row.thickness;
+                    lt_num += row.thickness * lt;
+                }
+                for sub in &row.sublayers {
+                    total_mm += sub.thickness;
+                    if let Some(eps) = sub.epsilon_r.filter(|v| *v > 0.0) {
+                        if first_eps.is_none() {
+                            first_eps = Some(eps);
+                        }
+                        if sub.thickness > 0.0 {
+                            eps_w_sum += sub.thickness;
+                            eps_inv_sum += sub.thickness / eps;
+                        }
+                    }
+                    if let Some(lt) = sub.loss_tangent.filter(|v| *v >= 0.0) {
+                        if first_lt.is_none() {
+                            first_lt = Some(lt);
+                        }
+                        if sub.thickness > 0.0 {
+                            lt_w_sum += sub.thickness;
+                            lt_num += sub.thickness * lt;
+                        }
+                    }
+                }
+                let epsilon_r = if eps_w_sum > 0.0 && eps_inv_sum > 0.0 {
+                    Some(eps_w_sum / eps_inv_sum)
+                } else {
+                    first_eps
+                };
+                let loss_tangent = if lt_w_sum > 0.0 {
+                    Some(lt_num / lt_w_sum)
+                } else {
+                    first_lt
+                };
+                FabStackRow {
+                    name: row.name.clone(),
+                    kind: row.type_name.clone(),
+                    layer_key: layer_map.fab_key(&row.name).map(str::to_owned),
+                    thickness_nm: mm_to_nm(total_mm),
+                    material: row.material.clone(),
+                    epsilon_r,
+                    loss_tangent,
+                }
             })
             .collect();
     }
@@ -113,6 +168,8 @@ pub fn build_stackup(setup: Option<&PcbSetup>, layer_map: &LayerMap) -> Vec<FabS
             layer_key: layer_map.fab_key(kname).map(str::to_owned),
             thickness_nm: 35_000,
             material: "copper".to_owned(),
+            epsilon_r: None,
+            loss_tangent: None,
         })
         .collect()
 }

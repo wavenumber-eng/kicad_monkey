@@ -47,25 +47,30 @@ def inspect_board(pcb_path: Path) -> dict[str, object]:
 
     holes = view.holes()
     hole_roles = Counter(h.role for h in holes)
+    protection_types = Counter(
+        ptype
+        for h in holes
+        if (ptype := getattr(h.via_protection, "type", None))
+    )
     tented_top = sum(
         1
-        for h in holes
-        if getattr(h, "via_protection", None) not in (None, "")
-        and getattr(h.via_protection, "tented_top", False)
+        for v in pcb.vias
+        if v.tenting is not None and bool(v.tenting.front)
     )
     tented_bottom = sum(
         1
-        for h in holes
-        if getattr(h, "via_protection", None) not in (None, "")
-        and getattr(h.via_protection, "tented_bottom", False)
+        for v in pcb.vias
+        if v.tenting is not None and bool(v.tenting.back)
     )
 
     stackup_rows = [
         {
             "name": row.name,
             "kind": row.kind,
-            "layer_key": str(row.layer_key) if str(row.layer_key) != "UNSET" else None,
+            "layer_key": row.layer_key if isinstance(row.layer_key, str) else None,
             "thickness_mm": round(row.thickness / 1_000_000.0, 4) if isinstance(row.thickness, (int, float)) else None,
+            "epsilon_r": getattr(row.dielectric, "constant", None),
+            "loss_tangent": getattr(row.dielectric, "loss_tangent", None),
         }
         for row in stackup.rows
     ]
@@ -93,6 +98,7 @@ def inspect_board(pcb_path: Path) -> dict[str, object]:
             "holes_by_role": dict(sorted(hole_roles.items())),
             "vias_tented_top": tented_top,
             "vias_tented_bottom": tented_bottom,
+            "via_protection_ipc4761": dict(sorted(protection_types.items())),
         },
         "drill_pairs": drill_pairs,
     }
@@ -108,10 +114,12 @@ def main() -> None:
     for rep in reports:
         counts = rep["counts"]
         outline = rep["outline_mm"]
+        assert isinstance(counts, dict) and isinstance(outline, dict)
         print(
             f"{rep['file']}: {outline['width']}x{outline['height']} mm, "
             f"{len(rep['copper_layers'])} Cu layers, {counts['footprints']} footprints, "
-            f"{counts['holes_total']} holes across {len(rep['drill_pairs'])} drill pair(s)"
+            f"{counts['holes_total']} holes ({counts['vias_tented_top']} tented top / "
+            f"{counts['vias_tented_bottom']} tented bottom) across {len(rep['drill_pairs'])} drill pair(s)"
         )
     print(f"Wrote {out_path.name}")
 

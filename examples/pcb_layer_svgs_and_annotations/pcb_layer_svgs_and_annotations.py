@@ -39,7 +39,7 @@ def main() -> None:
     assert len(reloaded_view.holes()) == len(view.holes())
 
     summary = {
-        "layers": [{"key": l.key, "role": l.role} for l in view.layers()],
+        "layers": [{"key": layer.key, "role": layer.role} for layer in view.layers()],
         "component_count": len(view.components()),
         "net_count": len(view.nets()),
         "hole_count": len(view.holes()),
@@ -47,8 +47,9 @@ def main() -> None:
     }
     (OUT_DIR / "fabview_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-    # 2. Emit one SVG per fabrication layer
-    layer_svgs = fab.to_layer_svgs(scale=8.0)
+    # 2. Emit per-layer SVGs for populated copper, silkscreen, mask, and profile layers
+    populated_layers = ("PROFILE", "TOP", "TOPOVERLAY", "TOPSOLDER", "BOTTOM", "BOTTOMSOLDER")
+    layer_svgs = fab.to_layer_svgs(layers=populated_layers, scale=8.0)
     layer_svgs.write(LAYERS_DIR, overwrite=True)
 
     # 3. Render annotated TOP view (pad labels + origin marker) in Paper + Dark themes
@@ -87,10 +88,15 @@ def main() -> None:
             ).values()
         )
     ).text
+    top_dark = re.sub(
+        r'(<g data-annotation="pad_labels"[^>]*fill=")[^"]+(")',
+        r"\1#F8FAFC\2",
+        top_dark,
+    )
     (OUT_DIR / "board_top_annotated_dark.svg").write_text(_add_canvas_bg(top_dark, "#11161D"), encoding="utf-8")
 
     # 4. Render mirrored BOTTOM inspection view in Paper + Dark themes
-    bot_layers = ("PROFILE", "BOTTOM", "BOTTOMOVERLAY", "DRILLS")
+    bot_layers = ("PROFILE", "BOTTOM", "BOTTOMSOLDER", "DRILLS")
     bot_paper = next(
         iter(
             fab.to_svg(
@@ -101,7 +107,7 @@ def main() -> None:
                 layer_colours={
                     "PROFILE": "#F1F5F9",
                     "BOTTOM": "#1D4ED8",
-                    "BOTTOMOVERLAY": "#0F172A",
+                    "BOTTOMSOLDER": "#059669",
                     "DRILLS": "#FFFFFF",
                 },
             ).values()
@@ -119,7 +125,7 @@ def main() -> None:
                 layer_colours={
                     "PROFILE": "#1E293B",
                     "BOTTOM": "#38BDF8",
-                    "BOTTOMOVERLAY": "#E2E8F0",
+                    "BOTTOMSOLDER": "#34D399",
                     "DRILLS": "#11161D",
                 },
             ).values()

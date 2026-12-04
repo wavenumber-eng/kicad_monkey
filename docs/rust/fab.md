@@ -1,8 +1,8 @@
 # Fabrication & Virtual Layers in Rust (`kicad-monkey-fab`)
 
-`kicad-monkey-fab` is the pure-Rust manufacturing and virtual-layer engine for KiCad 7–11 PCBs (`MIN_SUPPORTED_PCB_KICAD_MAJOR = 7`, `#![forbid(unsafe_code)]`, zero KiCad desktop runtime, zero OpenCASCADE).
+`kicad-monkey-fab` is the pure-Rust manufacturing and virtual-layer engine for KiCad 7–11 PCBs (`MIN_SUPPORTED_PCB_KICAD_MAJOR = 7`, `#![forbid(unsafe_code)]`, no KiCad desktop runtime, no OpenCASCADE).
 
-Every manufacturing output is generated from one normalized whole-nanometre board model — **`FabViewData`** — ensuring copper Gerbers, Excellon drills, IPC-2581B stackups, analytic SVGs, Micro-STEP solids, and all 17 virtual fab layers agree to the exact nanometre.
+Every manufacturing output is generated from one normalized whole-nanometre board model (**`FabViewData`**), ensuring copper Gerbers, Excellon drills, IPC-2581B stackups, analytic SVGs, Micro-STEP solids, and all 17 virtual fab layers agree to the exact nanometre.
 
 ---
 
@@ -93,7 +93,7 @@ pub fn bake_board_vdoc(pcb_source: &str) -> Result<String, kicad_monkey_fab::Fab
 `kicad-monkey-fab` is pure Rust with **no Geometer / OpenCASCADE dependency** and **no Python runtime**. Keep these deliberate differences in mind when choosing between the Rust library crate, the native `k3` CLI, and Python `kicad-monkey`:
 
 - **3D STEP HLR outlines**: Standalone `kicad-monkey-fab` derives `ASSEMBLY_OUTLINES_*` from KiCad 11 extruded 3D bodies, native `F.Fab`/`B.Fab` artwork, or pad bounding boxes (no STEP HLR or `dnp_mode="crossout"`). In the `k3` CLI binary, `kicad-cruncher-cli` layers Geometer `2026.12.4` C0 STEP HLR on top via `outline_override`.
-- **`CUTOUTS` styling**: Rust `build_virtual_layer(&view, "CUTOUTS")` emits crisp `0.15 mm` cutout outline strokes (no 45° vector hatch or cleared `"CUTOUT"` text callout).
+- **`CUTOUTS` styling**: Rust `build_virtual_layer(&view, "CUTOUTS")` emits `0.15 mm` cutout outline strokes (no 45° vector hatch or cleared `"CUTOUT"` text callout).
 - **`PIN1_*` & `PAD_LABELS_*`**: Rust `PIN1_*` uses the `dot` (+ full BGA pad fill) style with `A`/`K`, `+`/`-`, and inductor markers (no `square`/`pad`/`knockout` styles); `PAD_LABELS_*` emits horizontal (`0°`) stroke labels.
 - **Aliases & defaults**: Rust `resolve_virtual_layer_key` accepts `PIN_1_*`, `BOARD_CUTOUTS`, `CAPS_*`, and `ASSY_*` (not `POLARITY_*`), and `DEFAULT_VDOC_PCB_LAYERS` defaults to 9 layers (vs. Python's 15).
 - **Wire model**: Rust `FabViewData` uses handwritten `serde` structs rather than the Python `kicad_monkey.fab_view.a0` `msgspec` envelope.

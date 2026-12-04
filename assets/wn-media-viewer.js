@@ -39,7 +39,7 @@
     ".stage[data-bg='grid'] .frame{background-color:#f8fafc;background-image:linear-gradient(45deg,#e2e8f0 25%,transparent 25%),linear-gradient(-45deg,#e2e8f0 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#e2e8f0 75%),linear-gradient(-45deg,transparent 75%,#e2e8f0 75%);background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;}",
     ".stage[data-bg='dark'] .frame{background:#11161D;}",
     ".stage[data-bg='dark'][data-ink='mono'] .frame img,.stage[data-bg='dark'][data-ink='mono'] .frame svg{filter:invert(0.92) hue-rotate(180deg);}",
-    ".frame img{display:block;max-width:88vw;max-height:78vh;width:auto;height:auto;pointer-events:none;}",
+    ".frame img{display:block;width:min(84vw,1160px);height:min(76vh,820px);object-fit:contain;pointer-events:none;}",
     ".frame svg{display:block;width:min(90vw,1360px);height:min(80vh,900px);pointer-events:none;}",
     ".hint{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);padding:4px 10px;border-radius:999px;background:rgba(15,23,42,0.82);border:1px solid #334155;color:#94a3b8;font-size:11px;pointer-events:none;white-space:nowrap;}",
     "</style>",
@@ -64,7 +64,7 @@
     "</div>",
     "<div class='stage' id='stage' data-bg='light'>",
     "  <div class='viewport' id='viewport'><div class='frame' id='frame'></div></div>",
-    "  <div class='hint'>Scroll to zoom at cursor (crisp vector) &middot; Drag to pan &middot; Double-click to zoom &middot; Esc to close</div>",
+    "  <div class='hint'>Scroll to zoom at cursor (vector) &middot; Drag to pan &middot; Double-click to zoom &middot; Esc to close</div>",
     "</div>",
   ].join("");
 
@@ -577,6 +577,7 @@
 
   function attachElement(el) {
     if (!el || el.dataset.wnMediaBound === "true") return;
+    if (el.hasAttribute("data-no-viewer") || el.closest("[data-no-viewer]")) return;
     if (el.closest("a") && !el.closest(".mk-svg-canvas")) return;
     el.dataset.wnMediaBound = "true";
     el.style.cursor = "zoom-in";
@@ -593,6 +594,19 @@
     var sel =
       selector || ".mk-document img, .mk-svg-canvas img, .mk-svg-canvas svg";
     document.querySelectorAll(sel).forEach(attachElement);
+    document.querySelectorAll(".mk-svg-frame [data-svg-zoom]").forEach(function (btn) {
+      if (btn.dataset.wnZoomBound === "true") return;
+      btn.dataset.wnZoomBound = "true";
+      btn.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        var frame = btn.closest(".mk-svg-frame");
+        if (!frame) return;
+        var target = frame.querySelector(".mk-svg-canvas img, .mk-svg-canvas svg");
+        if (target) {
+          getViewer().open(target);
+        }
+      });
+    });
   }
 
   window.WnMediaViewer = {

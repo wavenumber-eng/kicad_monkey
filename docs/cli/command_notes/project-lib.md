@@ -15,7 +15,7 @@ By default, it writes:
    - `--relink-dry-run` computes and writes `source_relink.json` without editing any `.kicad_sch` or `.kicad_pcb` file.
    - `--relink-sources` rewrites schematic and PCB symbol/footprint references to point at the newly extracted project-local libraries.
 2. **`--relink-sources` + `--no-update-library-tables` -> exit code `2`**:
-   - Hard error! Relinking schematics and PCBs to new local library nicknames without registering those nicknames in `sym-lib-table`/`fp-lib-table` would break KiCad resolution. Remove `--no-update-library-tables` or switch to `--relink-dry-run`.
+   - Hard error. Relinking schematics and PCBs to new local library nicknames without registering those nicknames in `sym-lib-table`/`fp-lib-table` would break KiCad resolution. Remove `--no-update-library-tables` or switch to `--relink-dry-run`.
 3. **`--repair-cache-links` requires a relink flag -> exit code `2`**:
    - Passing `--repair-cache-links` without either `--relink-dry-run` or `--relink-sources` fails immediately with exit code `2`.
 4. **`--embed-board-models` inherits dry-run state from `--relink-dry-run`**:

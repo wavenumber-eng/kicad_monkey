@@ -15586,16 +15586,6 @@
 		(layer "Edge.Cuts")
 		(uuid "bed9b932-feeb-4167-b768-4ad2448d5b07")
 	)
-	(gr_line
-		(start 149.55581 96.42175)
-		(end 149.55581 96.42176)
-		(stroke
-			(width 0.05)
-			(type solid)
-		)
-		(layer "Edge.Cuts")
-		(uuid "65cd1586-f341-4b11-8e2b-fdacf0f3e256")
-	)
 	(gr_arc
 		(start 149.55581 96.42176)
 		(mid 147.650808 95.632682)
@@ -15606,16 +15596,6 @@
 		)
 		(layer "Edge.Cuts")
 		(uuid "0bf6552e-b3a9-4a01-b088-c817a52ebf51")
-	)
-	(gr_line
-		(start 149.55581 96.42176)
-		(end 149.55581 96.42175)
-		(stroke
-			(width 0.05)
-			(type solid)
-		)
-		(layer "Edge.Cuts")
-		(uuid "234957ae-28de-4c80-8f1a-7e87d4f27a35")
 	)
 	(gr_line
 		(start 151.6761 99.9236)

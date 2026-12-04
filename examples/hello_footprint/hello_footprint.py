@@ -1,4 +1,4 @@
-"""Hello World: author an 8-pin SOIC-8 KiCad 10 footprint and render Paper + Dark SVGs."""
+"""Hello World: author an 8-pin SOIC-8 KiCad 10 footprint and render multi-color Paper + Dark SVGs."""
 
 from __future__ import annotations
 
@@ -19,6 +19,20 @@ from kicad_monkey.kicad_property import Property
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "output"
 
+_PAPER_LAYER_COLORS: dict[str, str] = {
+    "F.Cu": "#C83434",
+    "F.SilkS": "#0F172A",
+    "F.Fab": "#0284C7",
+    "F.CrtYd": "#7C3AED",
+}
+
+_DARK_LAYER_COLORS: dict[str, str] = {
+    "F.Cu": "#F87171",
+    "F.SilkS": "#F8FAFC",
+    "F.Fab": "#38BDF8",
+    "F.CrtYd": "#C4B5FD",
+}
+
 
 def _rect_lines(x1: float, y1: float, x2: float, y2: float, layer: str, width: float) -> list[FpLine]:
     stroke = Stroke(width=width)
@@ -38,8 +52,22 @@ def main() -> None:
     fp.attr = ["smd"]
 
     fp.properties = [
-        Property("Reference", "U**", at_x=0.0, at_y=-3.5, layer="F.SilkS", effects=Effects(font=Font(size_x=1.0, size_y=1.0, thickness=0.15))),
-        Property("Value", "Hello_SOIC-8", at_x=0.0, at_y=3.5, layer="F.Fab", effects=Effects(font=Font(size_x=1.0, size_y=1.0, thickness=0.15))),
+        Property(
+            "Reference",
+            "U**",
+            at_x=0.0,
+            at_y=-3.4,
+            layer="F.SilkS",
+            effects=Effects(font=Font(size_x=0.9, size_y=0.9, thickness=0.14)),
+        ),
+        Property(
+            "Value",
+            "SOIC-8",
+            at_x=0.0,
+            at_y=3.4,
+            layer="F.Fab",
+            effects=Effects(font=Font(size_x=0.9, size_y=0.9, thickness=0.14)),
+        ),
     ]
 
     # 2. Place pads 1..4 on the left, 5..8 on the right
@@ -75,33 +103,40 @@ def main() -> None:
             )
         )
 
-    # 3. Add Fab outline, Silkscreen with Pin-1 chamfer/bar, and Courtyard
+    # 3. Add Fab outline, Silkscreen with Pin-1 chamfer/bar, and Courtyard (enclosing labels cleanly)
     fp.fp_lines.extend(_rect_lines(-1.95, -2.45, 1.95, 2.45, "F.Fab", 0.10))
-    fp.fp_lines.extend(_rect_lines(-3.70, -2.75, 3.70, 2.75, "F.CrtYd", 0.05))
-    fp.fp_lines.extend([
-        FpLine(-1.30, -2.60, 1.30, -2.60, layer="F.SilkS", stroke=Stroke(width=0.12)),
-        FpLine(-1.30, 2.60, 1.30, 2.60, layer="F.SilkS", stroke=Stroke(width=0.12)),
-        # Pin 1 indicator notch on top-left silkscreen
-        FpLine(-3.45, -2.60, -1.30, -2.60, layer="F.SilkS", stroke=Stroke(width=0.18)),
-    ])
+    fp.fp_lines.extend(_rect_lines(-3.85, -4.35, 3.85, 4.35, "F.CrtYd", 0.05))
+    fp.fp_lines.extend(
+        [
+            FpLine(-1.30, -2.60, 1.30, -2.60, layer="F.SilkS", stroke=Stroke(width=0.12)),
+            FpLine(-1.30, 2.60, 1.30, 2.60, layer="F.SilkS", stroke=Stroke(width=0.12)),
+            # Pin 1 indicator bar on top-left silkscreen
+            FpLine(-3.45, -2.60, -1.30, -2.60, layer="F.SilkS", stroke=Stroke(width=0.18)),
+        ]
+    )
 
-    # 4. Save .kicad_mod and render Paper + Dark SVG previews
+    # 4. Save .kicad_mod and render multi-color Paper + Dark SVG previews
     mod_path = OUT_DIR / "hello_soic8.kicad_mod"
     fp.save(mod_path)
 
     paper_svg = fp.to_svg(
+        fill="#334155",
+        stroke="#334155",
         black_and_white=False,
-        options=KiCadSvgRenderOptions(background_color="#FFFFFF"),
+        options=KiCadSvgRenderOptions(
+            background_color="#FFFFFF",
+            layer_colors=_PAPER_LAYER_COLORS,
+        ),
     )
     (OUT_DIR / "hello_soic8.svg").write_text(paper_svg, encoding="utf-8")
 
     dark_svg = fp.to_svg(
-        fill="#E2E8F0",
-        stroke="#E2E8F0",
+        fill="#CBD5E1",
+        stroke="#CBD5E1",
         black_and_white=False,
         options=KiCadSvgRenderOptions(
             background_color="#11161D",
-            color_overrides={"F.SilkS": "#F8FAFC", "F.Fab": "#94A3B8", "F.CrtYd": "#38BDF8"},
+            layer_colors=_DARK_LAYER_COLORS,
         ),
     )
     (OUT_DIR / "hello_soic8_dark.svg").write_text(dark_svg, encoding="utf-8")

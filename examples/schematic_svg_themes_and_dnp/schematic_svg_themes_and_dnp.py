@@ -1,4 +1,4 @@
-"""Render a DNP schematic through Plotter IR across KiCad Color, Monochrome B&W, and Blueprint themes."""
+"""Render a DNP schematic through Plotter IR across KiCad Color, Dark Blueprint, B&W, and Review themes."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ from collections import Counter
 from pathlib import Path
 
 from kicad_monkey import (
-    SCHEMATIC_SVG_BLACK_AND_WHITE_ROLE_COLORS,
-    SCHEMATIC_SVG_ROLE_COLORS,
     KiCadSchematic,
     KiCadSvgRenderOptions,
     render_ir_to_svg,
@@ -30,69 +28,50 @@ def main() -> None:
     # 2. Render default KiCad color theme (Paper)
     color_svg = render_ir_to_svg(
         ir_doc,
-        options=KiCadSvgRenderOptions(
-            background_color="#FFFFFF",
-            schematic_role_colors=dict(SCHEMATIC_SVG_ROLE_COLORS),
-        ),
+        options=KiCadSvgRenderOptions.kicad_native(),
     )
     (OUT_DIR / "dnp_default_color.svg").write_text(color_svg, encoding="utf-8")
 
     # 3. Render dark blueprint theme paired with dnp_default_color.svg
-    blueprint_roles = {
-        **SCHEMATIC_SVG_ROLE_COLORS,
-        "background": "#0F172A",
-        "foreground": "#E2E8F0",
-        "wire": "#38BDF8",
-        "bus": "#60A5FA",
-        "junction": "#38BDF8",
-        "component_outline": "#F8FAFC",
-        "component_body": "#1E293B",
-        "pin": "#94A3B8",
-        "pin_name": "#CBD5E1",
-        "pin_number": "#94A3B8",
-        "reference": "#FDE047",
-        "value": "#93C5FD",
-        "fields": "#FDE047",
-        "label_local": "#34D399",
-        "label_global": "#FB923C",
-        "dnp_marker": "#FB7185",
-        "worksheet": "#475569",
-    }
-    blueprint_svg = render_ir_to_svg(
-        ir_doc,
-        options=KiCadSvgRenderOptions(
-            background_color="#0F172A",
-            schematic_role_colors=blueprint_roles,
-        ),
+    #    Pass only overridden roles via with_schematic_role_colors() so shared source hexes don't clobber.
+    blueprint_opts = KiCadSvgRenderOptions.kicad_native().with_schematic_role_colors(
+        background="#0F172A",
+        foreground="#E2E8F0",
+        wire="#38BDF8",
+        bus="#60A5FA",
+        junction="#38BDF8",
+        component_outline="#F8FAFC",
+        component_body="#1E293B",
+        pin="#94A3B8",
+        pin_name="#CBD5E1",
+        pin_number="#94A3B8",
+        reference="#FDE047",
+        value="#93C5FD",
+        fields="#FDE047",
+        label_local="#34D399",
+        label_global="#FB923C",
+        dnp_marker="#FB7185",
+        worksheet="#475569",
     )
+    blueprint_svg = render_ir_to_svg(ir_doc, options=blueprint_opts)
     (OUT_DIR / "dnp_default_color_dark.svg").write_text(blueprint_svg, encoding="utf-8")
 
     # 4. Render print-ready Black-and-White schematic theme
     bw_svg = render_ir_to_svg(
         ir_doc,
-        options=KiCadSvgRenderOptions(
-            black_and_white=True,
-            background_color="#FFFFFF",
-            schematic_role_colors=dict(SCHEMATIC_SVG_BLACK_AND_WHITE_ROLE_COLORS),
-        ),
+        options=KiCadSvgRenderOptions.black_and_white_native(),
     )
     (OUT_DIR / "dnp_black_and_white.svg").write_text(bw_svg, encoding="utf-8")
 
     # 5. Render custom high-contrast amber/crimson DNP review theme
-    review_roles = {
-        **SCHEMATIC_SVG_ROLE_COLORS,
-        "wire": "#1D4ED8",
-        "component_outline": "#0F172A",
-        "component_body": "#FEF3C7",
-        "dnp_marker": "#DC2626",
-    }
-    review_svg = render_ir_to_svg(
-        ir_doc,
-        options=KiCadSvgRenderOptions(
-            background_color="#FFFDF7",
-            schematic_role_colors=review_roles,
-        ),
+    review_opts = KiCadSvgRenderOptions.kicad_native().with_schematic_role_colors(
+        background="#FFFDF7",
+        wire="#1D4ED8",
+        component_outline="#0F172A",
+        component_body="#FEF3C7",
+        dnp_marker="#DC2626",
     )
+    review_svg = render_ir_to_svg(ir_doc, options=review_opts)
     (OUT_DIR / "dnp_custom_review.svg").write_text(review_svg, encoding="utf-8")
 
     # 6. Collect Plotter IR record statistics
@@ -105,6 +84,8 @@ def main() -> None:
     stats = {
         "schematic": INPUT_SCH.name,
         "symbol_count": len(sch.symbols),
+        "wire_count": len(sch.wires),
+        "label_count": len(sch.labels),
         "dnp_symbols": dnp_refs,
         "ir_record_total": len(ir_doc.records),
         "ir_records_by_kind": dict(sorted(op_counts.items())),
@@ -113,7 +94,7 @@ def main() -> None:
 
     print(
         f"Rendered 4 themed SVGs from {INPUT_SCH.name}: {len(sch.symbols)} symbols "
-        f"(DNP: {dnp_refs}), {len(ir_doc.records)} Plotter IR records"
+        f"(DNP: {dnp_refs}), {len(sch.wires)} wires, {len(ir_doc.records)} Plotter IR records"
     )
 
 

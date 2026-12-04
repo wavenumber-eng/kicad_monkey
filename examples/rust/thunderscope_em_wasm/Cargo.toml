@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "thunderscope-em-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Pure-Rust 2D graded-mesh Quasi-TEM Laplace impedance solver and 1D Telegrapher FDTD TDR compiled to wasm32-unknown-unknown for interactive browser exploration of ThunderScope Rev 5.3 traces."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

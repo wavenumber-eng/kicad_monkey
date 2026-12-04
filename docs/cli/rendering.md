@@ -2,7 +2,7 @@
 
 These `kcr` and native Rust [`k3`](k3.md) commands generate config-driven PCB SVG views, shaded 3D Toon illustrations, and structured D0 design-review bundles. Every visual output comes from the same `KiCadFabView` / `FabViewData` geometry, so your drawings stay in sync with your Gerbers and `kcr vdoc` layers.
 
-## Commands At A Glance
+## Commands
 
 | Command | Config File | Purpose | Primary Inputs |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ Composes physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FIL
 # Render configured top/bottom assembly & diode views (auto-creates <stem>.pcb.svg.config on first run)
 kcr pcb-svg board.kicad_pcb -o output/pcb-svg
 
-# Render standalone per-layer SVGs (remember: --views layers enables layer_outputs!)
+# Render standalone per-layer SVGs (--views layers enables layer_outputs)
 kcr pcb-svg board.kicad_pcb --layers F.Cu,DIODES_TOP,CAPACITORS_TOP,PAD_LABELS_TOP --views layers -o output/pcb-svg
 
 # Enforce strict embedded-only 3D STEP models (portable CI mode)
@@ -52,7 +52,7 @@ See [`kcr toon`](commands/toon.md) for theme palettes, config auto-creation, `--
 
 ## `kcr design` (`design-review`, `dr`)
 
-Generates a **structured D0 design-review bundle** (`./output/design_review` by default, published cleanly only after all files succeed) containing:
+Generates a **structured D0 design-review bundle** (`./output/design_review` by default, published atomically after all files succeed) containing:
 
 - `README.md`, `design_review_manifest.json` (`kicad_cruncher.design_review_manifest.d0`), `design_review_report.json`
 - `review_summary.json`, `compilation.json`, `bom.csv`, and `notes.json`

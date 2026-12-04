@@ -41,7 +41,7 @@ kcr lib-extract [-h] [-o OUTPUT]
 
 ## How It Works
 
-`kcr lib-extract` (alias `kcr library-extract`) produces a lean, **non-destructive library-ingestion bundle** under `-o <dir>` (default `./output/lib-extract`) tailored for downstream library catalog tools such as `lib_cruncher`.
+`kcr lib-extract` (alias `kcr library-extract`) produces a lean, **non-destructive library-ingestion bundle** under `-o <dir>` (default `./output/lib-extract`) for downstream library catalog tools such as `lib_cruncher`.
 
 It shares the exact extraction engine and model/validation flags with [`kcr megamaid`](megamaid.md), with three intentional differences:
 - **Skips power symbols** (`GND`, `+3V3`, `VCC`, etc.) so catalog ingestion only receives real component symbols.

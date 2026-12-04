@@ -252,6 +252,22 @@ def render_page(
             "</div>\n"
         )
 
+    has_math = 'class="mk-math-' in body_html
+    katex_head = (
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">\n'
+        if has_math
+        else ""
+    )
+    katex_scripts = (
+        '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>\n'
+        '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" '
+        'onload="renderMathInElement(document.querySelector(\'.mk-document\'),{'
+        "delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],"
+        'throwOnError:false});"></script>\n'
+        if has_math
+        else ""
+    )
+
     build_stamp = html.escape(built_at if built_at is not None else _default_build_stamp())
     footer_html = (
         '<footer class="mk-page-footer">'
@@ -269,6 +285,7 @@ def render_page(
         f"{robots_meta}"
         f"<title>{html.escape(title)} — kicad-monkey</title>\n"
         f'<link rel="stylesheet" href="{html.escape(prefix, quote=True)}assets/kicad-monkey-docs.css">\n'
+        f"{katex_head}"
         "<script>"
         "(function(){try{"
         "var t=localStorage.getItem('km-docs-theme');"
@@ -303,6 +320,7 @@ def render_page(
         f'<script src="{html.escape(prefix, quote=True)}assets/search-index.js"></script>\n'
         f'<script src="{html.escape(prefix, quote=True)}assets/docs-site.js"></script>\n'
         f'<script src="{html.escape(prefix, quote=True)}assets/wn-media-viewer.js"></script>\n'
+        f"{katex_scripts}"
         "</body>\n"
         "</html>\n"
     )

@@ -13,6 +13,8 @@ from kicad_monkey import (
     PinElectricalType,
     PinGraphicStyle,
     Stroke,
+    SymFill,
+    SymFillType,
     SymPin,
     SymProperty,
     SymRectangle,
@@ -30,7 +32,14 @@ def _make_ldo_symbol() -> LibSymbol:
         unit=0,
         style=1,
         rectangles=[
-            SymRectangle(-5.08, 3.81, 5.08, -3.81, stroke=Stroke(width=0.254)),
+            SymRectangle(
+                -5.08,
+                3.81,
+                5.08,
+                -3.81,
+                stroke=Stroke(width=0.254),
+                fill=SymFill(SymFillType.BACKGROUND),
+            ),
         ],
     )
     pins = LibSubSymbol(
@@ -76,7 +85,8 @@ def _make_ldo_symbol() -> LibSymbol:
             SymProperty("Reference", "U", id=0, at_x=0.0, at_y=5.5, effects=Effects(font=Font(size_x=1.27, size_y=1.27))),
             SymProperty("Value", "LDO_3V3", id=1, at_x=0.0, at_y=-8.2, effects=Effects(font=Font(size_x=1.27, size_y=1.27))),
             SymProperty("Footprint", "Package_TO_SOT_SMD:SOT-23", id=2, hide=True),
-            SymProperty("Description", "3.3V Low-Dropout Linear Regulator", id=3, hide=True),
+            SymProperty("Datasheet", "~", id=3, hide=True),
+            SymProperty("Description", "3.3V Low-Dropout Linear Regulator", id=4, hide=True),
         ],
         subsymbols=[body, pins],
     )
@@ -98,8 +108,8 @@ def main() -> None:
     lib_path = OUT_DIR / "hello_symbols.kicad_sym"
     lib.save(lib_path)
 
-    # 4. Render SVG previews for every symbol in the library
-    rendered = lib.to_svg()
+    # 4. Render SVG previews for every symbol unit (standard body style=1)
+    rendered = lib.to_svg(style=1)
     svg_count = 0
     for sym_name, unit_map in rendered.items():
         safe = sym_name.replace("/", "_").replace(":", "_")

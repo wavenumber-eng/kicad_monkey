@@ -339,8 +339,17 @@ class KiCadProject:
             for item in (sch_block.get("variants", []) or [])
             if isinstance(item, dict)
         ]
+        resolved_path = Path(project_path) if project_path is not None else None
+        meta_block = raw.get("meta", {}) or {}
+        meta_filename = str(meta_block.get("filename", "") or "") if isinstance(meta_block, dict) else ""
+        derived_name = (
+            resolved_path.stem
+            if resolved_path is not None
+            else (Path(meta_filename).stem if meta_filename else "")
+        )
         return cls(
-            project_path=Path(project_path) if project_path is not None else None,
+            project_path=resolved_path,
+            name=derived_name,
             text_variables={
                 str(name or ""): str(value or "")
                 for name, value in (raw.get("text_variables", {}) or {}).items()

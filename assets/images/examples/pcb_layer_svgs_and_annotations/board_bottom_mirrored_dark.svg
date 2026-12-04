@@ -2,8 +2,11 @@
 <rect x="-0.85" y="-0.85" width="80.85" height="52.85" fill="#11161D"/>
 <g transform="matrix(-1 0 0 1 79.15 0)">
 <g data-key="PROFILE" data-layer="Edge.Cuts" data-role="profile" data-side="none" data-polarity="positive">
-<path d="M 3 0 L 0 3 L 0 49 L 3 52 L 77 52 L 80 49 L 80 3 L 77 0 Z" fill="#1E293B" fill-rule="evenodd" stroke="none"/>
-<path d="M 23.5 6.5 L 26 6.5 L 26 17.5 L 23.5 17.5 Z" fill="#1E293B" fill-rule="evenodd" stroke="none"/>
+<mask id="fab-profile-0" maskUnits="userSpaceOnUse" x="0" y="0" width="80" height="52">
+<rect x="0" y="0" width="80" height="52" fill="white"/>
+<path d="M 23.5 6.5 L 26 6.5 L 26 17.5 L 23.5 17.5 Z" fill="black" fill-rule="evenodd" stroke="none"/>
+</mask>
+<path d="M 3 0 L 0 3 L 0 49 L 3 52 L 77 52 L 80 49 L 80 3 L 77 0 Z" fill="#1E293B" fill-rule="evenodd" stroke="none" mask="url(#fab-profile-0)"/>
 </g>
 <g data-key="BOTTOM" data-layer="B.Cu" data-role="conductor" data-side="bottom" data-polarity="positive">
 <circle cx="15" cy="12.2" r="0.3" fill="#38BDF8" stroke="none"/>
@@ -48,7 +51,29 @@
 <path d="M 53 27.2 L 56 26.635" fill="none" stroke="#38BDF8" stroke-width="0.15" stroke-linecap="round"/>
 <path d="M 56 26.635 L 68.73 26.635" fill="none" stroke="#38BDF8" stroke-width="0.15" stroke-linecap="round"/>
 </g>
-<g data-key="BOTTOMOVERLAY" data-layer="B.SilkS" data-role="silkscreen" data-side="bottom" data-polarity="positive">
+<g data-key="BOTTOMSOLDER" data-layer="B.Mask" data-role="solder_mask" data-side="bottom" data-polarity="positive">
+<circle cx="7.46" cy="11.46" r="1" fill="#34D399" stroke="none"/>
+<circle cx="7.46" cy="16.54" r="1" fill="#34D399" stroke="none"/>
+<circle cx="12.54" cy="11.46" r="1" fill="#34D399" stroke="none"/>
+<circle cx="12.54" cy="16.54" r="1" fill="#34D399" stroke="none"/>
+<path d="M 8.8 34.6 A 0.8 0.8 0 0 0 9.6 33.8 A 0.8 0.8 0 0 0 8.8 33 L 8.2 33 A 0.8 0.8 0 0 0 7.4 33.8 A 0.8 0.8 0 0 0 8.2 34.6 Z" fill="#34D399" fill-rule="evenodd" stroke="none"/>
+<path d="M 8.8 43 A 0.8 0.8 0 0 0 9.6 42.2 A 0.8 0.8 0 0 0 8.8 41.4 L 8.2 41.4 A 0.8 0.8 0 0 0 7.4 42.2 A 0.8 0.8 0 0 0 8.2 43 Z" fill="#34D399" fill-rule="evenodd" stroke="none"/>
+<path d="M 67.98 24.21 L 69.48 24.21 L 69.48 22.71 L 67.98 22.71 Z" fill="#34D399" fill-rule="evenodd" stroke="none"/>
+<circle cx="71.27" cy="23.46" r="0.75" fill="#34D399" stroke="none"/>
+<circle cx="68.73" cy="25.365" r="0.75" fill="#34D399" stroke="none"/>
+<circle cx="68.73" cy="26.635" r="0.75" fill="#34D399" stroke="none"/>
+<circle cx="71.27" cy="25.365" r="0.75" fill="#34D399" stroke="none"/>
+<circle cx="71.27" cy="26.635" r="0.75" fill="#34D399" stroke="none"/>
+<circle cx="68.73" cy="28.54" r="0.75" fill="#34D399" stroke="none"/>
+<circle cx="71.27" cy="28.54" r="0.75" fill="#34D399" stroke="none"/>
+<path d="M 35.39 46.8 L 36.99 46.8 L 36.99 45.2 L 35.39 45.2 Z" fill="#34D399" fill-rule="evenodd" stroke="none"/>
+<circle cx="38.73" cy="46" r="0.8" fill="#34D399" stroke="none"/>
+<circle cx="41.27" cy="46" r="0.8" fill="#34D399" stroke="none"/>
+<circle cx="43.81" cy="46" r="0.8" fill="#34D399" stroke="none"/>
+<circle cx="5" cy="5" r="1.6" fill="#34D399" stroke="none"/>
+<circle cx="75" cy="5" r="1.6" fill="#34D399" stroke="none"/>
+<circle cx="5" cy="47" r="1.6" fill="#34D399" stroke="none"/>
+<circle cx="75" cy="47" r="1.6" fill="#34D399" stroke="none"/>
 </g>
 <g data-layer="Holes" data-role="holes">
 <circle cx="7.46" cy="11.46" r="0.6" fill="#11161D" stroke="none"/>

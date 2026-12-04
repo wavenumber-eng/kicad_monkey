@@ -28,7 +28,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import polygonize, unary_union
 from shapely.prepared import prep
 
-from kicad_monkey.fab._view_items import board_profile, layer_items
+from kicad_monkey.fab._view_items import layer_items
 from kicad_monkey.fab.geometry.placed import (
     COINCIDENT_NM,
     PlacedArc,
@@ -747,7 +747,24 @@ def _placed_strokes_from_projected(
                 comp_rot_deg=comp_rot_deg,
                 is_bottom=is_bottom,
             )
-            sample_points.extend((p0, p1))
+            a0 = math.atan2(arc.start[1] - arc.center[1], arc.start[0] - arc.center[0])
+            a1 = math.atan2(arc.end[1] - arc.center[1], arc.end[0] - arc.center[0])
+            sweep = a1 - a0
+            if arc.ccw:
+                while sweep <= 0.0:
+                    sweep += 2.0 * math.pi
+            else:
+                while sweep >= 0.0:
+                    sweep -= 2.0 * math.pi
+            mid_ang = a0 + 0.5 * sweep
+            p_mid = _local_hlr_mm_to_board_nm(
+                arc.center[0] + arc.radius * math.cos(mid_ang),
+                arc.center[1] + arc.radius * math.sin(mid_ang),
+                origin_nm=origin_nm,
+                comp_rot_deg=comp_rot_deg,
+                is_bottom=is_bottom,
+            )
+            sample_points.extend((p0, p_mid, p1))
             if math.dist(p0, p1) <= COINCIDENT_NM:
                 continue
             strokes.append(
@@ -1382,6 +1399,42 @@ def _normalize_axis(angle_deg: float, *, mirror_x: bool = False) -> float:
     return norm
 
 
+def _stroke_lines_for_polygonize(strokes: list[PlacedStroke]) -> list[LineString]:
+    """Convert straight and circular-arc outline strokes into closed-topology chords."""
+    lines: list[LineString] = []
+    for s in strokes:
+        if s.center is None:
+            if math.dist(s.start, s.end) > COINCIDENT_NM:
+                lines.append(LineString([s.start, s.end]))
+            continue
+        cx, cy = s.center
+        radius = math.hypot(s.start[0] - cx, s.start[1] - cy)
+        if radius <= COINCIDENT_NM:
+            continue
+        a0 = math.atan2(s.start[1] - cy, s.start[0] - cx)
+        a1 = math.atan2(s.end[1] - cy, s.end[0] - cx)
+        sweep = a1 - a0
+        if s.clockwise:
+            while sweep >= 0.0:
+                sweep -= 2.0 * math.pi
+        else:
+            while sweep <= 0.0:
+                sweep += 2.0 * math.pi
+        n_seg = max(6, math.ceil(abs(sweep) / (math.pi / 16.0)))
+        pts: list[PlacedPoint] = [
+            (
+                cx + radius * math.cos(a0 + sweep * k / n_seg),
+                cy + radius * math.sin(a0 + sweep * k / n_seg),
+            )
+            for k in range(n_seg + 1)
+        ]
+        pts[0] = s.start
+        pts[-1] = s.end
+        if len(pts) >= 2:
+            lines.append(LineString(pts))
+    return lines
+
+
 def _component_annotation_region(
     strokes: list[PlacedStroke],
     points: list[PlacedPoint],
@@ -1395,13 +1448,9 @@ def _component_annotation_region(
             and all(s.kind == "assembly_pad_box" for s in strokes)
         ):
             return pad_fallback.pad_envelope
-        lines = [
-            LineString([s.start, s.end])
-            for s in strokes
-            if s.center is None and math.dist(s.start, s.end) > COINCIDENT_NM
-        ]
+        lines = _stroke_lines_for_polygonize(strokes)
         if lines:
-            polys = list(polygonize(lines))
+            polys = list(polygonize(unary_union(lines)))
             if polys:
                 merged = unary_union(polys)
                 if isinstance(merged, Polygon) and merged.area > 0.0:
@@ -1516,15 +1565,9 @@ def _fit_designator_in_region(
             candidates.append(xy)
 
     _add_candidate(target.centroid)
-    try:
-        from shapely.ops import polylabel
-
-        largest_part = max(parts, key=lambda p: p.area)
-        _add_candidate(polylabel(largest_part, tolerance=max(min_dim * 0.02, 5_000.0)))
-    except Exception:  # noqa: BLE001
-        pass
     _add_candidate(target.representative_point())
-    _add_candidate(Point(0.5 * (min_x + max_x), 0.5 * (min_y + max_y)))
+    middle = (0.5 * (min_x + max_x), 0.5 * (min_y + max_y))
+    _add_candidate(Point(*middle))
     for part in sorted(parts, key=lambda p: (*p.bounds, p.area)):
         _add_candidate(part.centroid)
         _add_candidate(part.representative_point())
@@ -1535,6 +1578,35 @@ def _fit_designator_in_region(
         for iy in range(1, 4):
             cy = min_y + (max_y - min_y) * iy / 4.0
             _add_candidate(Point(cx, cy))
+    try:
+        from shapely.ops import polylabel
+
+        largest_part = max(parts, key=lambda p: p.area)
+        _add_candidate(polylabel(largest_part, tolerance=max(min_dim * 0.02, 5_000.0)))
+    except Exception:  # noqa: BLE001
+        pass
+
+    def _box_fits(
+        cand: PlacedPoint,
+        box_h: float,
+        cosine: float,
+        sine: float,
+    ) -> bool:
+        hw = 0.5 * box_h * aspect
+        hh = 0.5 * box_h
+        cx_c, cy_c = cand
+        rect = Polygon(
+            [
+                (px * cosine - py * sine + cx_c, px * sine + py * cosine + cy_c)
+                for px, py in (
+                    (hw, -hh),
+                    (hw, hh),
+                    (-hw, hh),
+                    (-hw, -hh),
+                )
+            ]
+        )
+        return bool(covered.covers(rect))
 
     best: tuple[PlacedPoint, float, float] | None = None
     for rot in rotations_deg:
@@ -1546,24 +1618,10 @@ def _fit_designator_in_region(
         center_best: PlacedPoint | None = None
         for cand in candidates:
             lo = 0.0
-            hi = min(span, max_height_nm / max(fill_ratio, 0.05))
+            hi = span
             for _ in range(14):
                 mid = 0.5 * (lo + hi)
-                hw = 0.5 * mid * aspect
-                hh = 0.5 * mid
-                cx_c, cy_c = cand
-                rect = Polygon(
-                    [
-                        (px * cosine - py * sine + cx_c, px * sine + py * cosine + cy_c)
-                        for px, py in (
-                            (hw, -hh),
-                            (hw, hh),
-                            (-hw, hh),
-                            (-hw, -hh),
-                        )
-                    ]
-                )
-                if covered.covers(rect):
+                if _box_fits(cand, mid, cosine, sine):
                     lo = mid
                 else:
                     hi = mid
@@ -1573,6 +1631,14 @@ def _fit_designator_in_region(
         if center_best is None:
             continue
         height = min(raw_best * fill_ratio, max_height_nm)
+        if height < raw_best * fill_ratio - 1.0:
+            # When max_height_nm caps the font, re-center to the candidate nearest
+            # the region's bounding midpoint where the capped box still fits.
+            capped_raw = height / max(fill_ratio, 0.05)
+            for cand in sorted(candidates, key=lambda pt: math.dist(pt, middle)):
+                if _box_fits(cand, capped_raw, cosine, sine):
+                    center_best = cand
+                    break
         if height >= min_height_nm and (
             best is None
             or height > best[1] + 1_000.0
@@ -1739,18 +1805,8 @@ def fit_assembly_designators(
 
     ad_cfg = options.assembly_designators
     min_h_nm = max(0.0, float(ad_cfg.min_font_size_mm)) * _MM_TO_NM
-    max_h_nm = max(min_h_nm, float(ad_cfg.max_font_size_mm)) * _MM_TO_NM
+    max_h_nm = max(min_h_nm, float(ad_cfg.max_font_size_mm) * _MM_TO_NM)
     fill_ratio = max(0.05, min(1.0, float(ad_cfg.fill_ratio)))
-
-    # Subtract board cutouts so designators never draw over empty air.
-    profile = board_profile(view)
-    cutout_union: BaseGeometry | None = None
-    if profile is not None and profile.cutouts:
-        polys = [
-            p for cutout in profile.cutouts if (p := shape_to_polygon(cutout)) is not None
-        ]
-        if polys:
-            cutout_union = unary_union(polys)
 
     placements_out: list[FittedDesignator] = []
     for comp in view.placements():
@@ -1775,19 +1831,6 @@ def fit_assembly_designators(
         )
         if region is None:
             continue
-        if cutout_union is not None and region.intersects(cutout_union):
-            clipped = region.difference(cutout_union)
-            if clipped.is_empty:
-                continue
-            if isinstance(clipped, Polygon):
-                region = clipped
-            else:
-                geoms = [
-                    g for g in getattr(clipped, "geoms", ()) if isinstance(g, Polygon)
-                ]
-                if not geoms:
-                    continue
-                region = max(geoms, key=lambda g: g.area)
 
         aspect = measure_text_aspect(
             ref,

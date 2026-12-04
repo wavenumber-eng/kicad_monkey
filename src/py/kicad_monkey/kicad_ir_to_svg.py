@@ -51,6 +51,7 @@ import html
 import math
 import re
 from collections.abc import Iterable as IterableABC
+from dataclasses import replace
 from typing import Any, Callable, Iterable
 
 from .kicad_plotter_ir import (
@@ -1716,6 +1717,40 @@ def _wrap_with_style_bucket(fragment: str) -> str:
     return f'<g style="{style}">{fragment}</g>'
 
 
+def _resolve_op_layer_color(
+    op: KiCadPlotterOp,
+    layer_colors: dict[str, str],
+) -> str | None:
+    """Resolve an explicit per-layer colour for a PCB/footprint IR op."""
+    layer = op.payload.get("layer")
+    if isinstance(layer, str) and layer:
+        if layer in layer_colors:
+            return layer_colors[layer]
+        for alias in _PCB_LAYER_ALIASES.get(layer, ()):
+            if alias in layer_colors:
+                return layer_colors[alias]
+
+    layers = op.payload.get("layers")
+    if isinstance(layers, IterableABC) and not isinstance(layers, (str, bytes)):
+        names = [str(item) for item in layers if item]
+        # Prefer copper layer colours for pads/vias that span copper + mask + paste
+        for name in names:
+            if (name.endswith(".Cu") or name in ("*.Cu", "F&B.Cu")) and name in layer_colors:
+                return layer_colors[name]
+        for name in names:
+            if name in ("*.Cu", "F&B.Cu"):
+                for fallback in ("F.Cu", "B.Cu"):
+                    if fallback in layer_colors:
+                        return layer_colors[fallback]
+        for name in names:
+            if name in layer_colors:
+                return layer_colors[name]
+            for alias in _PCB_LAYER_ALIASES.get(name, ()):
+                if alias in layer_colors:
+                    return layer_colors[alias]
+    return None
+
+
 def _render_ops_with_blocks(
     operations: Iterable[KiCadPlotterOp],
     *,
@@ -1723,6 +1758,12 @@ def _render_ops_with_blocks(
 ) -> str:
     root: list[str] = []
     stack: list[tuple[dict, list[str]]] = []
+    layer_colors = (
+        ctx.options.layer_colors
+        if (ctx.options.layer_colors and not ctx.options.black_and_white)
+        else None
+    )
+    layer_opts_cache: dict[str, Any] = {}
 
     def _append(fragment: str) -> None:
         if not fragment:
@@ -1747,7 +1788,31 @@ def _render_ops_with_blocks(
             payload, fragments = stack.pop()
             _append(_render_block_group(payload, "\n".join(fragments), ctx=ctx))
             continue
-        fragment = _wrap_with_style_bucket(render_op(op, ctx=ctx))
+        layer_color = (
+            _resolve_op_layer_color(op, layer_colors)
+            if layer_colors is not None
+            else None
+        )
+        if layer_color is not None:
+            saved_opts = ctx.options
+            saved_color = ctx.current_color
+            themed_opts = layer_opts_cache.get(layer_color)
+            if themed_opts is None:
+                themed_opts = replace(
+                    saved_opts,
+                    default_fill_color=layer_color,
+                    default_stroke_color=layer_color,
+                )
+                layer_opts_cache[layer_color] = themed_opts
+            ctx.options = themed_opts
+            ctx.current_color = layer_color
+            try:
+                fragment = _wrap_with_style_bucket(render_op(op, ctx=ctx))
+            finally:
+                ctx.options = saved_opts
+                ctx.current_color = saved_color
+        else:
+            fragment = _wrap_with_style_bucket(render_op(op, ctx=ctx))
         _append(_render_op_metadata_group(op, fragment, ctx=ctx))
 
     # Close malformed unbalanced blocks conservatively so a partial

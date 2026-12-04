@@ -13,7 +13,7 @@ and review SVGs always match.
 
 ## Why `KiCadFabView` Exists
 
-KiCad's Plotter IR is designed for pixel-faithful schematic, symbol, and
+KiCad's Plotter IR strives for faithful schematic, symbol, and
 documentation rendering, whereas manufacturing and board-rendering workflows
 require exact analytic geometry: closed board profiles and interior cutouts,
 padstack shapes (`circle`, `rect`, `oval`, `roundrect`, `chamfered_rect`,
@@ -197,12 +197,12 @@ Key options (`GerberOptions` from `kicad_monkey.fab`, contract struct `FabGerber
 | `stem` | `str` | board stem | File name stem. |
 | `same_coordinates` | `str` | auto UUID | Shared `.SameCoordinates` GUID written into every file in the set. |
 | `creation_date` | `str` | now (UTC) | ISO 8601 timestamp with timezone for `.CreationDate`. |
-| `degenerate_strokes` | `"draw" \| "omit"` | `"draw"` | Policy for zero-length strokes supplied directly to the Gerber writer. `KiCadFabView` (and Rust `FabViewData`) automatically lowers sub-100 nm (`<= 100 nm`) KiCad dot segments/lines to filled disk areas (`GeomDisk2D`) so dot stubs flash cleanly with zero `stroke_dot_not_stated` warnings. |
-| `keepout` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit Keep-Out film when present in `view.layers()` (skipped cleanly when absent on KiCad boards). |
+| `degenerate_strokes` | `"draw" \| "omit"` | `"draw"` | Policy for zero-length strokes supplied directly to the Gerber writer. `KiCadFabView` (and Rust `FabViewData`) automatically lowers sub-100 nm (`<= 100 nm`) KiCad dot segments/lines to filled disk areas (`GeomDisk2D`) so dot stubs flash without `stroke_dot_not_stated` warnings. |
+| `keepout` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit Keep-Out film when present in `view.layers()` (skipped when absent on KiCad boards). |
 | `profile` | `bool` | `True` | Emit the board profile film (`.GM1`, stroking outer outline and interior `Edge.Cuts` cutouts). |
-| `pad_masters` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit pad master films when present in `view.layers()` (Altium-origin; skipped cleanly on KiCad boards). |
-| `drill_guide` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit drill guide films when present (Altium-origin; skipped cleanly when absent). |
-| `drill_drawing` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit drill drawing films when present (Altium-origin; skipped cleanly when absent). |
+| `pad_masters` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit pad master films when present in `view.layers()` (Altium-origin; skipped on KiCad boards). |
+| `drill_guide` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit drill guide films when present (Altium-origin; skipped when absent). |
+| `drill_drawing` | `bool` | `True` *(API)* / `False` *(`fab.jsonc`)* | Emit drill drawing films when present (Altium-origin; skipped when absent). |
 | `mechanical_layers` | `Sequence[str] \| None` | `None` *(no mechanical films)* | `None` or `[]` writes no mechanical films; `["used"]` writes every non-empty mechanical layer; explicit selectors match layer key or name (e.g. `["MECHANICAL1", "F.Fab"]`). When plotting `MECHANICAL1` alongside `profile=True`, override `"PROFILE"` or `"MECHANICAL1"` in `extensions` to avoid a `.GM1` filename collision. |
 | `extensions` | `Mapping[str, str]` | `{}` | Dual-key custom extension overrides: keys accept canonical `FabView` keys (`"TOP"`, `"PROFILE"`, `"CUTOUTS"`) or default extensions (`"GTL"`, `"GM1"`, `"GCU"`); leading `.` is stripped. |
 | `virtual_layers` | `Sequence[str]` | `()` | Additional [virtual layers](virtual_layers.md) lowered as monochrome positive Gerber films. |
@@ -246,7 +246,7 @@ gerbers = fab.to_gerbers(
   `via.tenting` overrides on `F.Mask`/`B.Mask`.
 - **Sub-100 nm dot strokes**: Degenerate/sub-100 nm (`<= 100 nm`) track and
   graphic dot stubs automatically lower to filled disk areas (`GeomDisk2D` /
-  `AreaShape::Disk`), flashing cleanly in Gerber, IPC-2581B, and SVG without
+  `AreaShape::Disk`), flashing in Gerber, IPC-2581B, and SVG without
   `stroke_dot_not_stated` warnings.
 - **Board outlines & cutouts (`Edge.Cuts`)**: Traces both board-level and
   footprint-owned `Edge.Cuts` segments, circular arcs (including >180° major
@@ -426,7 +426,7 @@ reloaded = JsonFabView.from_json(raw_json)
 
 - **Absent fields use `msgspec.UNSET`, not `None`**: Generated `FabView` structs
   omit absent fields with `msgspec.UNSET`. `bool(UNSET)` is `False`, so
-  `items.lands or ()` works cleanly, while `UNSET is not None` is `True`. Check
+  `items.lands or ()` works as expected, while `UNSET is not None` is `True`. Check
   optional scalar fields with `isinstance(land.net, str)` (or
   `land.net is not msgspec.UNSET`).
 - **Coordinate system**: All `FabView` coordinates and dimensions are exact
@@ -435,7 +435,7 @@ reloaded = JsonFabView.from_json(raw_json)
 
 ## See Also
 
-- [Virtual Fab Layers (All 17 Layers)](virtual_layers.md) — every option dataclass, precedence rule, and interactive SVG showcase
+- [Virtual Fab Layers (All 17 Layers)](virtual_layers.md) — every option dataclass, precedence rule, and SVG examples
 - [CLI Fabrication Guide (`kcr fab`, `kcr vdoc`, `kcr pcb-layer-step`)](cli/fab.md)
 - [Format Contracts & Why TypeSpec?](format_contracts/index.md)
-- [34-Part Showcase Example](../examples/fab_virtual_layers/README.md)
+- [34-Part Virtual Fab Layers Example](../examples/fab_virtual_layers/README.md)

@@ -14,8 +14,8 @@
 
 ## Where to Start
 
-- **Automating KiCad in Python?** Start with [Installation Guide](install.md), then jump into [KiCadPcb & Board Model](pcb.md), [Fab & `KiCadFabView`](fab.md), or the runnable [Examples Gallery](examples/index.md).
-- **Running headless CI manufacturing or visual reviews?** Jump straight to [CLI Quick Start (`kcr`)](cli/index.md) or the zero-Python [Native Rust CLI (`k3`) Guide](cli/k3.md).
+- **Automating KiCad in Python?** Start with [Installation Guide](install.md), then see [KiCadPcb & Board Model](pcb.md), [Fab & `KiCadFabView`](fab.md), or the runnable [Examples Gallery](examples/index.md).
+- **Running headless CI manufacturing or visual reviews?** See [CLI Quick Start (`kcr`)](cli/index.md) or the standalone [Native Rust CLI (`k3`) Guide](cli/k3.md).
 - **Embedding pure Rust crates or validating wire schemas?** Explore [Rust Workspace Overview](rust/index.md), [Practical Rust Cookbook](rust/cookbook.md), and [Why TypeSpec & Contract Architecture](format_contracts/index.md).
 
 ## Documentation Map
@@ -49,5 +49,5 @@
   - [Complete Contract & Schema Catalog](format_contracts/schemas.md) — all 30 TypeSpec core schemas, 12 FabView/`geom.a0` schemas, and Cruncher CLI schemas
   - [Fabrication & Enriched SVG Wire Formats](format_contracts/fab_and_svg.md) — Gerber X2, Excellon, IPC-2581B, Micro-STEP, and enriched SVG `data-*` contracts
 - **Examples & Releases**
-  - [Examples Gallery](examples/index.md) — 18 runnable Python showcase scripts with live Paper & Dark SVG previews
+  - [Examples Gallery](examples/index.md) — Runnable Python examples with Paper and Dark SVG previews
   - [Release Notes Archive](releases/index.md) — versioned changelogs, breaking changes, and migration guides

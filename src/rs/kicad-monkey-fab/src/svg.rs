@@ -54,11 +54,39 @@ pub fn write_composite_svg(view: &FabViewData, opts: &SvgOptions) -> String {
     );
 
     if let Some(profile) = view.profile.as_ref() {
-        let d = profile_path_d(profile);
-        let _ = writeln!(
-            out,
-            "  <g id=\"substrate\"><path d=\"{d}\" fill=\"#1a4d2e\" fill-rule=\"evenodd\" stroke=\"#c9d1d9\" stroke-width=\"0.12\"/></g>"
-        );
+        let outer_d = ring_path_d(&profile.outer, Placement2D::identity());
+        if profile.cutouts.is_empty() {
+            let _ = writeln!(
+                out,
+                "  <g id=\"substrate\"><path d=\"{outer_d}\" fill=\"#1a4d2e\" stroke=\"#c9d1d9\" stroke-width=\"0.12\"/></g>"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  <defs><mask id=\"substrate-cutouts\" maskUnits=\"userSpaceOnUse\" x=\"{vx:.4}\" y=\"{vy:.4}\" width=\"{vw:.4}\" height=\"{vh:.4}\">"
+            );
+            let _ = writeln!(
+                out,
+                "    <path d=\"{outer_d}\" fill=\"white\" stroke=\"none\"/>"
+            );
+            for cutout in &profile.cutouts {
+                let cd = ring_path_d(cutout, Placement2D::identity());
+                let _ = writeln!(out, "    <path d=\"{cd}\" fill=\"black\" stroke=\"none\"/>");
+            }
+            out.push_str("  </mask></defs>\n");
+            let _ = writeln!(
+                out,
+                "  <g id=\"substrate\"><path d=\"{outer_d}\" fill=\"#1a4d2e\" stroke=\"#c9d1d9\" stroke-width=\"0.12\" mask=\"url(#substrate-cutouts)\"/>"
+            );
+            for cutout in &profile.cutouts {
+                let cd = ring_path_d(cutout, Placement2D::identity());
+                let _ = writeln!(
+                    out,
+                    "    <path d=\"{cd}\" fill=\"none\" stroke=\"#c9d1d9\" stroke-width=\"0.12\"/>"
+                );
+            }
+            out.push_str("  </g>\n");
+        }
     }
 
     if let Some(items) = view.layers_items.get(cu_key) {

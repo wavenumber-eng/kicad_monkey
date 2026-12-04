@@ -1337,7 +1337,13 @@ def _append_composition_token(
         if not _style_enabled(styles, "board_substrate"):
             return copied_physical
         fv = _cached_fab_view(pcb, fab_view_cache, render_cache)
-        sub_group = render_fabview_board_substrate_group(fv, origin=origin, styles=styles)
+        sub_group = render_fabview_board_substrate_group(
+            fv,
+            origin=origin,
+            styles=styles,
+            canvas=canvas,
+            defs=_root_defs(root),
+        )
         if sub_group is not None:
             root.append(sub_group)
         else:
@@ -2008,7 +2014,7 @@ def _classify_edge_cut_regions(
     return [region for region in regions if region.area > _MIN_REGION_AREA_MM2]
 
 
-_EDGE_CUT_KINDS = ("lines", "arcs", "curves", "rects", "circles", "polys")
+_EDGE_CUT_KINDS = ("lines", "arcs", "curves", "rects", "circles", "polys", "ellipses", "ellipse_arcs")
 Transform = Callable[[tuple[float, float]], tuple[float, float]]
 _CANVAS_ALL = frozenset({"all_geometry", "all", "rendered_geometry", "rendered_view"})
 
@@ -2105,6 +2111,7 @@ def edge_cut_owners(pcb: KiCadPcb) -> list[tuple[object, Transform | None]]:
 
 
 def _footprint_transform(footprint: object) -> Transform:
+    fp_xform = getattr(footprint, "transform", None)
     angle = math.radians(float(getattr(footprint, "at_angle", 0.0) or 0.0))
     cosine, sine = math.cos(angle), math.sin(angle)
     x0 = float(getattr(footprint, "at_x", 0.0) or 0.0)
@@ -2112,6 +2119,8 @@ def _footprint_transform(footprint: object) -> Transform:
 
     def transform(point: tuple[float, float]) -> tuple[float, float]:
         x, y = point
+        if fp_xform is not None and not getattr(fp_xform, "is_identity", True):
+            x, y = fp_xform.map_point(x, y)
         return x0 + x * cosine + y * sine, y0 - x * sine + y * cosine
 
     return transform
@@ -2128,9 +2137,13 @@ def _owner_edge_cuts(
         *_edge_cut_line_segments(source),
         *_edge_cut_arc_segments(source, sampling=sampling),
         *_edge_cut_curve_segments(source, sampling=sampling),
+        *_edge_cut_ellipse_arc_segments(source),
     ]
     rects = _closed_regions_from_rects(source)
-    circles = _closed_regions_from_circles(source, sampling=sampling)
+    circles = [
+        *_closed_regions_from_circles(source, sampling=sampling),
+        *_closed_regions_from_ellipses(source),
+    ]
     polys = _closed_regions_from_polys(source)
     if transform is not None:
         for segment in segments:
@@ -2149,17 +2162,79 @@ def _edge_cut_line_segments(pcb: object) -> list[_EdgeSegment]:
     for line in getattr(pcb, "gr_lines", []) or []:
         if str(getattr(line, "layer", "")) != _EDGE_CUTS_LAYER:
             continue
+        p0 = (float(getattr(line, "start_x", 0.0)), float(getattr(line, "start_y", 0.0)))
+        p1 = (float(getattr(line, "end_x", 0.0)), float(getattr(line, "end_y", 0.0)))
+        # Drop sub-1 um degenerate hair stubs on Edge.Cuts.
+        if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 1.0e-3:
+            continue
         segments.append(
             _EdgeSegment(
-                points=[
-                    (float(getattr(line, "start_x", 0.0)), float(getattr(line, "start_y", 0.0))),
-                    (float(getattr(line, "end_x", 0.0)), float(getattr(line, "end_y", 0.0))),
-                ],
+                points=[p0, p1],
                 source_kind="gr_line",
                 source_id=str(getattr(line, "uuid", "") or ""),
             )
         )
     return segments
+
+
+def _edge_cut_ellipse_arc_segments(pcb: object) -> list[_EdgeSegment]:
+    from kicad_monkey.kicad_ellipse_math import sample_ellipse_points_mm
+
+    segments: list[_EdgeSegment] = []
+    for earc in getattr(pcb, "gr_ellipse_arcs", []) or []:
+        if str(getattr(earc, "layer", "")) != _EDGE_CUTS_LAYER:
+            continue
+        pts = sample_ellipse_points_mm(
+            float(earc.center_x),
+            float(earc.center_y),
+            float(earc.major_radius),
+            float(earc.minor_radius),
+            float(earc.rotation_angle),
+            float(earc.start_angle),
+            float(earc.end_angle),
+            close=False,
+        )
+        if len(pts) >= 2:
+            segments.append(
+                _EdgeSegment(
+                    points=[(float(px), float(py)) for px, py in pts],
+                    source_kind="gr_ellipse_arc",
+                    source_id=str(getattr(earc, "uuid", "") or ""),
+                )
+            )
+    return segments
+
+
+def _closed_regions_from_ellipses(pcb: object) -> list[_BoardRegion]:
+    from kicad_monkey.kicad_ellipse_math import sample_ellipse_points_mm
+
+    regions: list[_BoardRegion] = []
+    for ell in getattr(pcb, "gr_ellipses", []) or []:
+        if str(getattr(ell, "layer", "")) != _EDGE_CUTS_LAYER:
+            continue
+        pts = sample_ellipse_points_mm(
+            float(ell.center_x),
+            float(ell.center_y),
+            float(ell.major_radius),
+            float(ell.minor_radius),
+            float(ell.rotation_angle),
+            close=True,
+        )
+        if len(pts) >= 4:
+            ring_pts = [(float(px), float(py)) for px, py in pts[:-1]]
+            area = abs(_polygon_signed_area(ring_pts))
+            if area > 0.0:
+                regions.append(
+                    _BoardRegion(
+                        points=ring_pts,
+                        area=area,
+                        centroid=_polygon_centroid(ring_pts),
+                        source_kind="gr_ellipse",
+                        source_id=str(getattr(ell, "uuid", "") or ""),
+                        center=(float(ell.center_x), float(ell.center_y)),
+                    )
+                )
+    return regions
 
 
 def _edge_cut_arc_segments(

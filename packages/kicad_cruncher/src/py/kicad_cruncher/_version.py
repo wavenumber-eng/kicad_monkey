@@ -8,11 +8,11 @@ from datetime import date
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 
-__version__ = "2026.12.4"
+__version__ = "2026.12.4.post1"
 
 _DISTRIBUTION_NAME = "kicad-cruncher"
 _CONTROLLED_DEPENDENCIES = ("kicad-monkey", "wn-geometer")
-_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
+_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:\.post(\d+))?$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +24,7 @@ class Version:
     patch: int
     string: str
     build: int | None = None
+    post: int | None = None
 
     @property
     def release_date(self) -> date:
@@ -41,15 +42,19 @@ def parse_version(raw_version: str) -> Version:
     minor = int(match.group(2))
     patch = int(match.group(3))
     build = int(match.group(4)) if match.group(4) is not None else None
+    post = int(match.group(5)) if match.group(5) is not None else None
     version_string = f"{major}.{minor}.{patch}"
     if build is not None:
         version_string = f"{version_string}.{build}"
+    if post is not None:
+        version_string = f"{version_string}.post{post}"
     date(major, minor, patch)
     return Version(
         major=major,
         minor=minor,
         patch=patch,
         build=build,
+        post=post,
         string=version_string,
     )
 

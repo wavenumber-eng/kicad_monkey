@@ -485,8 +485,17 @@ def render_fabview_board_substrate_group(
     *,
     origin: tuple[float, float],
     styles: Mapping[str, Mapping[str, object]],
+    canvas: tuple[float, float, float, float] | None = None,
+    defs: ET.Element | None = None,
 ) -> ET.Element | None:
-    """Render ``BOARD_SUBSTRATE`` from ``KiCadFabView.profile()`` + ``svg_profile_paths``."""
+    """Render ``BOARD_SUBSTRATE`` from ``KiCadFabView.profile()`` + ``svg_profile_paths``.
+
+    When ``defs`` is supplied and cutouts or through-holes exist, each cutout and
+    bore is painted black inside an SVG luminance mask over the white outer
+    profile (matching Altium Monkey's ``_clipped_to_board``) so overlapping
+    interior cutouts (e.g. crossing slots) subtract their union rather than
+    flipping back to filled substrate under ``fill-rule="evenodd"``.
+    """
     if not _style_enabled(styles, "board_substrate"):
         return None
     opts = _page_opts(origin)
@@ -495,9 +504,7 @@ def render_fabview_board_substrate_group(
         return None
     color = _style_color(styles, "board_substrate", "#B6A26B")
     opacity = _style_opacity(styles, "board_substrate")
-    # Subtract cutouts and through-hole bores via evenodd subpaths.
     hole_subpaths = [hole_d for _hole, hole_d in svg_hole_paths(fv, opts) if hole_d]
-    combined_d = " ".join((paths[0], *paths[1], *hole_subpaths))
     group = ET.Element(
         _svg_tag("g"),
         {
@@ -507,13 +514,54 @@ def render_fabview_board_substrate_group(
             "data-fabview-renderer": "kicad_fab_view",
         },
     )
-    attrs: dict[str, str] = {
-        "d": combined_d,
-        "fill": color,
-        "fill-rule": "evenodd",
-        "stroke": "none",
-        "data-feature": "board-substrate",
-    }
+    if defs is not None and (paths[1] or hole_subpaths):
+        mask_id = "board-substrate-cutouts"
+        if not any(child.get("id") == mask_id for child in defs):
+            mask_attrs: dict[str, str] = {
+                "id": mask_id,
+                "maskUnits": "userSpaceOnUse",
+                "maskContentUnits": "userSpaceOnUse",
+                "style": "mask-type:luminance",
+            }
+            if canvas is not None:
+                x, y, w, h = canvas
+                mask_attrs.update(
+                    {"x": _fmt(x), "y": _fmt(y), "width": _fmt(w), "height": _fmt(h)}
+                )
+            mask_el = ET.SubElement(defs, _svg_tag("mask"), mask_attrs)
+            ET.SubElement(
+                mask_el,
+                _svg_tag("path"),
+                {"d": paths[0], "fill": "white", "stroke": "none"},
+            )
+            for cutout_d in paths[1]:
+                ET.SubElement(
+                    mask_el,
+                    _svg_tag("path"),
+                    {"d": cutout_d, "fill": "black", "stroke": "none"},
+                )
+            for hole_d in hole_subpaths:
+                ET.SubElement(
+                    mask_el,
+                    _svg_tag("path"),
+                    {"d": hole_d, "fill": "black", "stroke": "none"},
+                )
+        attrs: dict[str, str] = {
+            "d": paths[0],
+            "fill": color,
+            "stroke": "none",
+            "mask": f"url(#{mask_id})",
+            "data-feature": "board-substrate",
+        }
+    else:
+        combined_d = " ".join((paths[0], *paths[1], *hole_subpaths))
+        attrs = {
+            "d": combined_d,
+            "fill": color,
+            "fill-rule": "evenodd",
+            "stroke": "none",
+            "data-feature": "board-substrate",
+        }
     if opacity < 1.0:
         attrs["fill-opacity"] = _fmt(opacity)
     ET.SubElement(group, _svg_tag("path"), attrs)
@@ -594,8 +642,15 @@ def render_fabview_soldermask_film_group(
             )
         for el in _parse_svg_fragments(openings):
             mask_el.append(el)
+        # Paint each board cutout black inside the luminance mask so overlapping
+        # cutouts subtract their union instead of toggling back to filled film.
+        for cutout_d in paths[1]:
+            ET.SubElement(
+                mask_el,
+                _svg_tag("path"),
+                {"d": cutout_d, "fill": "black", "stroke": "none"},
+            )
 
-    combined_d = " ".join((paths[0], *paths[1]))
     group = ET.Element(
         _svg_tag("g"),
         {
@@ -606,9 +661,8 @@ def render_fabview_soldermask_film_group(
         },
     )
     attrs: dict[str, str] = {
-        "d": combined_d,
+        "d": paths[0],
         "fill": color,
-        "fill-rule": "evenodd",
         "stroke": "none",
         "mask": f"url(#{mask_id})",
     }

@@ -27,9 +27,8 @@ def main() -> None:
     design = KiCadDesign.from_file(BUS_PROJECT)
     bus_aliases = dict(design.project.bus_aliases) if design.project else {}
 
-    # 2. Export hierarchical design JSON
-    design_bus_json = design.to_json(include_pcb=False)
-    (OUT_DIR / "design.json").write_text(json.dumps(design_bus_json, indent=2) + "\n", encoding="utf-8")
+    # 2. Export hierarchical design JSON (include_pcb=False keeps schematic-only exports lean)
+    design.save_json(OUT_DIR / "design.json", include_pcb=False)
 
     # 3. Compile native KiCad S-expression netlist and compiled schematic graph
     netlist_sexpr = design.to_kicad_netlist_sexpr()
@@ -55,20 +54,15 @@ def main() -> None:
 
     imp_pro = KiCadProject.from_file(IMPEDANCE_PROJECT)
     imp_pcb = KiCadPcb.from_file(IMPEDANCE_PROJECT.with_suffix(".kicad_pcb"))
-    variant_boms: dict[str, list[dict[str, object]]] = {}
+    variant_stats: dict[str, dict[str, int]] = {}
     for variant_name in [None, *(v.name for v in imp_pro.variants)]:
         key = variant_name or "Default"
-        v = imp_pcb.fab(variant=variant_name).view()
-        comp_by_id = {c.id: c.designator for c in v.components()}
-        variant_boms[key] = [
-            {
-                "designators": [comp_by_id.get(cid, cid) for cid in line.components],
-                "value": line.design_number,
-                "footprint": line.part_number,
-                "quantity": line.quantity,
-            }
-            for line in v.bom()
-        ]
+        view = imp_pcb.fab(variant=variant_name).view()
+        bom_lines = view.bom()
+        variant_stats[key] = {
+            "line_count": len(bom_lines),
+            "total_qty": sum(int(line.quantity) for line in bom_lines),
+        }
 
     summary = {
         "bus_hierarchy": {
@@ -90,10 +84,7 @@ def main() -> None:
             "has_pnp_when_enabled": "pnp" in imp_design_full,
             "has_pnp_when_disabled": "pnp" in imp_design_sch_only,
         },
-        "impedance_4layer_variants": {
-            name: {"line_count": len(lines), "total_qty": sum(int(l["quantity"]) for l in lines)}
-            for name, lines in variant_boms.items()
-        },
+        "impedance_4layer_variants": variant_stats,
     }
     (OUT_DIR / "hierarchy_and_variants_summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
@@ -104,7 +95,7 @@ def main() -> None:
         f"{len(sheet_svgs)} sheets, {len(netlist.nets)} nets, "
         f"{len(graph.hierarchy_terminal_bindings)} hierarchy binding(s)"
     )
-    for vname, vstats in summary["impedance_4layer_variants"].items():
+    for vname, vstats in variant_stats.items():
         print(f"  Variant {vname}: {vstats['line_count']} BOM lines ({vstats['total_qty']} parts)")
 
 

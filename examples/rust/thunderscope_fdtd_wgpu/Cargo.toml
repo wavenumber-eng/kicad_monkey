@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "thunderscope-fdtd-wgpu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Standalone 3D graded-Z Yee FDTD electromagnetic wave propagation demo using wgpu WGSL compute shaders on a cropped ThunderScope Rev 5.3 microstrip section."
+
+[dependencies]
+bytemuck = { version = "1.21", features = ["derive"] }
+pollster = "0.4"
+wgpu = "24"
+
+[profile.release]
+opt-level = 3

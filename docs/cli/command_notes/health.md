@@ -9,7 +9,7 @@ Pass `--json` to also print the complete `project_health.json` payload to stdout
 
 ## Issue Classification & Promotion Rules
 
-`kcr health` cleanly separates **hard portability issues** (`ok: false`), **non-fatal warnings**, and **expected exemptions**:
+`kcr health` separates **hard portability issues** (`ok: false`), **non-fatal warnings**, and **expected exemptions**:
 
 | Finding | Default Status | With `--require-embedded` | Notes |
 | --- | --- | --- | --- |

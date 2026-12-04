@@ -2,7 +2,7 @@
 
 These `kcr` and native Rust [`k3`](k3.md) commands lower KiCad boards, projects, schematics, and footprint libraries through the shared [`FabView`](../fab.md) pipeline. Use them to produce Gerber/drill/IPC-2581B releases, baked KiCad `vdoc` layers, BOM/PnP/JLCPCB tables, and pure-Python/Rust Micro-STEP alignment models from one consistent geometry model.
 
-## Commands At A Glance
+## Commands
 
 | Command | Config File | Purpose | Primary Inputs |
 | --- | --- | --- | --- |
@@ -11,14 +11,14 @@ These `kcr` and native Rust [`k3`](k3.md) commands lower KiCad boards, projects,
 | [`kcr bom`](commands/bom.md) | `./bom.config` (CWD) | Multi-output grouped/raw BOM (`JSON`, `CSV`, formatted `XLSX`) with variants & DNP controls | `.kicad_pro`, `.kicad_sch`, `.kicad_pcb` |
 | [`kcr pnp`](commands/pnp.md) | `./bom.config` (CWD) | Pick-and-Place centroid tables (`CSV`, `JSON`, `XLSX`, `jlc-cpl`) in `mm` or `mils` | `.kicad_pro`, `.kicad_pcb` |
 | [`kcr jlc`](commands/jlc.md) | `./bom.config` (CWD) | JLCPCB BOM + CPL workbooks (strictly `mm`) with missing-LCSC terminal audit table | `.kicad_pro`, `.kicad_pcb` |
-| [`kcr pcb-layer-step`](commands/pcb-layer-step.md) | `pcb-layer-step.jsonc` | Colored, instanced ISO 10303-21 Micro-STEP fixture-alignment models (zero Geometer/OCCT) | `.kicad_pcb`, `.kicad_pro` |
+| [`kcr pcb-layer-step`](commands/pcb-layer-step.md) | `pcb-layer-step.jsonc` | Colored, instanced ISO 10303-21 Micro-STEP fixture-alignment models (no Geometer/OCCT) | `.kicad_pcb`, `.kicad_pro` |
 
 ## `kcr fab` (`gerbz`, `ipc2581`)
 
 Generates analytic fabrication deliverables from `KiCadFabView` (Python) or `FabViewData` (native Rust `k3`) driven by `fab.jsonc` (`kicad_cruncher.fab_config.a0`):
 
 - **Clean re-runs by default**: removes stale Gerber and NC drill files from earlier runs of the same `<stem>` (consulting `<stem>.fab-report.json` plus standard Gerber/Excellon extensions) and prints a per-layer status table with item counts, diagnostics, and timings.
-- **KiCad-native defaults**: emits copper, mask, paste, silkscreen, `.GM1` board profile (with cutout callouts), Excellon NC drill/slot files, and configured virtual layers cleanly while keeping Altium-only films (`pad_masters`, `keepout`, `drill_guide`, `drill_drawing`) off by default.
+- **KiCad-native defaults**: emits copper, mask, paste, silkscreen, `.GM1` board profile (with cutout callouts), Excellon NC drill/slot files, and configured virtual layers while keeping Altium-only films (`pad_masters`, `keepout`, `drill_guide`, `drill_drawing`) off by default.
 - **Unified `"virtual_layers"` block**: component polarity overrides and visibility rules in `fab.jsonc` are inherited read-only by sibling `kcr vdoc`, `kcr pcb-svg`, and `kcr toon` runs.
 
 ```sh

@@ -88,7 +88,7 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 
 ## How It Works
 
-`kcr vdoc` (alias `kcr virtual-doc`) turns `FabView` virtual fabrication layers into native KiCad graphic primitives (`gr_line`/`gr_arc`/`gr_circle`/`gr_poly` on boards, or `fp_*` inside footprints) grouped under `Virtual_<LAYER_KEY>`. It works seamlessly on:
+`kcr vdoc` (alias `kcr virtual-doc`) bakes `FabView` virtual fabrication layers as native KiCad graphic primitives (`gr_line`/`gr_arc`/`gr_circle`/`gr_poly` on boards, or `fp_*` inside footprints) grouped under `Virtual_<LAYER_KEY>`. Supported targets:
 
 - **KiCad boards & projects** (`.kicad_pcb`, `.kicad_pro`) — cleans legacy doc artwork on `F.Fab`/`B.Fab`/`User.*`, assigns readable KiCad `User.N` display names, and bakes up to all 17 canonical virtual layers.
 - **Standalone footprints & footprint libraries** (`.kicad_mod`, `.pretty`) — cleans footprint doc layers and bakes 3D HLR assembly outlines, Pin 1 markers, diode/capacitor/inductor/resistor polarity symbols, and pad labels directly into library parts.
@@ -115,7 +115,7 @@ kcr vdoc board.kicad_pcb --live --reload
       --map ASSEMBLY_DESIGNATORS_TOP=User.4,CAPACITORS_TOP=User.12
   ```
   Live mode reads the same `vdoc.jsonc` / sibling `fab.jsonc` `virtual_layers` styles, variant settings, and `assembly_outlines.exclude_models` rules as file mode.
-- **Why `--reload` exists**: A `CUTOUTS`-only live bake applies directly over IPC in one KiCad undo step. On KiCad nightly builds (exercised on `10.99.0-7077-g1501ef4a4b` with `kicad-python 0.10.0.dev0`), IPC `CreateItems` reports success when adding children to a placed footprint but drops them on commit. `--reload` works around this safely by validating the baked copy in a scratch `kicad-cli` session (`--reload-kicad-cli`), saving and backing up the open PCB, and reloading the verified board via `RevertDocument` (which clears PCB undo history). If the board changes while the bake is running, the snapshot hash check aborts cleanly so you can retry against the updated board.
+- **Why `--reload` exists**: A `CUTOUTS`-only live bake applies directly over IPC in one KiCad undo step. On KiCad nightly builds (exercised on `10.99.0-7077-g1501ef4a4b` with `kicad-python 0.10.0.dev0`), IPC `CreateItems` reports success when adding children to a placed footprint but drops them on commit. `--reload` works around this safely by validating the baked copy in a scratch `kicad-cli` session (`--reload-kicad-cli`), saving and backing up the open PCB, and reloading the verified board via `RevertDocument` (which clears PCB undo history). If the board changes while the bake is running, the snapshot hash check aborts so you can retry against the updated board.
 
 ## Target Auto-Detection & Config Discovery
 

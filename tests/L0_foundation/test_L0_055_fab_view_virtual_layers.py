@@ -336,3 +336,124 @@ def test_pin1_oblique_polarity_orientation_and_nearly_square_tie_break(tmp_path:
     pad_labels = build_virtual_layer(view, "PAD_LABELS_TOP", VirtualLayerOptions())
     d8_1_ang = longest_angle(pad_labels.placed, f"padlbl.{comp_ids['D8']}.1.")
     assert abs(d8_1_ang - 135.0) < 2.0  # '1' vertical stem rotated +45 deg CCW -> 135 deg
+
+
+def test_assembly_designator_max_font_size_and_arc_concave_outline() -> None:
+    """Regression: max_font_size_mm must cap in nm, and arc-bounded concave HLR outlines must polygonize."""
+    from kicad_monkey.fab import AssemblyDesignatorLayerOptions
+    from kicad_monkey.fab.geometry.placed import PlacedStroke
+    from kicad_monkey.fab.virtual._assembly import (
+        _component_annotation_region,
+        _fit_designator_in_region,
+        fit_assembly_designators,
+    )
+
+    # 1. Verify max_font_size_mm is strictly respected in nanometres on a large 25x12 mm component
+    large_pcb = """(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (44 "Edge.Cuts" user))
+      (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+      (footprint "Test:BigConn" (layer "F.Cu") (at 20 15 0)
+        (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS"))
+        (property "Value" "BIG" (at 0 0 0) (layer "F.Fab"))
+        (pad "1" smd rect (at -12 -5) (size 1 1) (layers "F.Cu"))
+        (pad "2" smd rect (at 12 5) (size 1 1) (layers "F.Cu"))))"""
+    view = KiCadPcb.from_string(large_pcb).fab().view()
+    opts = VirtualLayerOptions(
+        assembly_designators=AssemblyDesignatorLayerOptions(max_font_size_mm=2.4)
+    )
+    fitted = fit_assembly_designators(view, "top", opts)
+    assert len(fitted) == 1
+    assert fitted[0].ref == "J1"
+    assert fitted[0].height_nm <= 2_400_000.0 + 1.0
+
+    # 2. Concave U-shaped outline with rounded outer corners (circular arcs): must NOT collapse to convex hull
+    mm = 1_000_000.0
+
+    def seg(p0: tuple[float, float], p1: tuple[float, float], idx: int) -> PlacedStroke:
+        return PlacedStroke(
+            layer="Top Assembly Outlines",
+            net=None,
+            kind="assembly_outline",
+            id=f"s{idx}",
+            source=None,
+            start=(p0[0] * mm, p0[1] * mm),
+            end=(p1[0] * mm, p1[1] * mm),
+            center=None,
+            clockwise=False,
+            width=120_000.0,
+            cap="round",
+            layer_key="ASSEMBLY_OUTLINES_TOP",
+        )
+
+    def arc(
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        ctr: tuple[float, float],
+        cw: bool,
+        idx: int,
+    ) -> PlacedStroke:
+        return PlacedStroke(
+            layer="Top Assembly Outlines",
+            net=None,
+            kind="assembly_outline",
+            id=f"a{idx}",
+            source=None,
+            start=(p0[0] * mm, p0[1] * mm),
+            end=(p1[0] * mm, p1[1] * mm),
+            center=(ctr[0] * mm, ctr[1] * mm),
+            clockwise=cw,
+            width=120_000.0,
+            cap="round",
+            layer_key="ASSEMBLY_OUTLINES_TOP",
+        )
+
+    # C-shape: solid vertical spine on x in [8, 10], y in [0, 10], two arms x in [0, 8] at y in [0, 2] & [8, 10],
+    # with 1 mm circular fillets at top-right (10, 10) and bottom-right (10, 0).
+    # True area ~ 10*2 + 8*2 + 8*2 - 2*(1 - pi/4) = 51.57 mm2 (vs convex hull ~ 99.6 mm2).
+    strokes = [
+        seg((0.0, 0.0), (9.0, 0.0), 0),
+        arc((9.0, 0.0), (10.0, 1.0), (9.0, 1.0), False, 1),
+        seg((10.0, 1.0), (10.0, 9.0), 2),
+        arc((10.0, 9.0), (9.0, 10.0), (9.0, 9.0), False, 3),
+        seg((9.0, 10.0), (0.0, 10.0), 4),
+        seg((0.0, 10.0), (0.0, 8.0), 5),
+        seg((0.0, 8.0), (8.0, 8.0), 6),
+        seg((8.0, 8.0), (8.0, 2.0), 7),
+        seg((8.0, 2.0), (0.0, 2.0), 8),
+        seg((0.0, 2.0), (0.0, 0.0), 9),
+    ]
+    region = _component_annotation_region(strokes, [], None)
+    assert region is not None
+    area_mm2 = region.area / 1e12
+    assert 48.0 < area_mm2 < 54.0, f"Expected concave C-shape area ~51.6 mm2, got {area_mm2:.2f}"
+
+    fit = _fit_designator_in_region(region, 2.0, (0.0, 90.0), max_height_nm=2_400_000.0)
+    assert fit is not None
+    cx_mm, cy_mm = fit[0][0] / mm, fit[0][1] / mm
+    # Must sit inside the solid C-shape, NOT inside the empty notch (x in [0, 8], y in [2, 8])
+    assert not (0.0 <= cx_mm <= 7.9 and 2.1 <= cy_mm <= 7.9), (
+        f"Designator center ({cx_mm:.2f}, {cy_mm:.2f}) landed in empty concave notch"
+    )
+
+    # 3. Component spanning an interior board slot must keep its full body (not clip out the slot)
+    slot_pcb = """(kicad_pcb (version 20241229) (generator "pcbnew") (generator_version "9.0")
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (44 "Edge.Cuts" user))
+      (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+      (gr_rect (start 10 14.5) (end 26 15.5) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+      (footprint "Test:SlotConn" (layer "F.Cu") (at 20 15 0)
+        (property "Reference" "J3" (at 0 0 0) (layer "F.SilkS"))
+        (property "Value" "CONN" (at 0 0 0) (layer "F.Fab"))
+        (pad "1" smd rect (at -6 -4) (size 1 1) (layers "F.Cu"))
+        (pad "2" smd rect (at 6 -4) (size 1 1) (layers "F.Cu"))
+        (pad "3" smd rect (at 6 4) (size 1 1) (layers "F.Cu"))
+        (pad "4" smd rect (at -6 4) (size 1 1) (layers "F.Cu"))))"""
+    slot_view = KiCadPcb.from_string(slot_pcb).fab().view()
+    slot_fit = fit_assembly_designators(slot_view, "top", opts)
+    assert len(slot_fit) == 1
+    assert slot_fit[0].ref == "J3"
+    assert abs(slot_fit[0].angle_deg) < 1e-6
+    assert abs(slot_fit[0].center_nm[0] / mm - 20.0) < 0.5
+    assert abs(slot_fit[0].center_nm[1] / mm - (-15.0)) < 0.5
+    assert abs(slot_fit[0].height_nm / mm - 2.4) < 0.05

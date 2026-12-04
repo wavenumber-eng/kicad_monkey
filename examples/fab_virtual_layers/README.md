@@ -6,7 +6,7 @@ with **34 footprints**, **24 embedded 3D STEP models (`kicad-embed://`)**, and
 **7 interior board cutouts** (rectangular, composite/circular, and intersecting
 slots).
 
-The showcase projects all 24 embedded STEP models via Geometer HLR onto
+This example projects all 24 embedded STEP models via Geometer HLR onto
 `ASSEMBLY_OUTLINES_TOP`, fits designators inside each outline, renders Paper and
 Dark composite and focused virtual-layer SVGs, lowers Gerber X2 / Excellon NC
 Drill / IPC-2581B from the same view, and verifies idempotent native KiCad

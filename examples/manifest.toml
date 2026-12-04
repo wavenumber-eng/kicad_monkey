@@ -52,6 +52,9 @@ assets = ["assets/symbols/sample_parts.kicad_sym"]
 outputs = [
   "hello_symbol_lib/output/hello_symbols.kicad_sym",
   "hello_symbol_lib/output/symbol_LDO_3V3.svg",
+  "hello_symbol_lib/output/symbol_OPAMP_DUAL_unit1.svg",
+  "hello_symbol_lib/output/symbol_OPAMP_DUAL_unit2.svg",
+  "hello_symbol_lib/output/symbol_GND.svg",
 ]
 requires_extra = []
 tags = ["hello-world", "library", "svg"]
@@ -179,42 +182,45 @@ requires_extra = []
 tags = ["svg", "annotations", "pad-labels", "fabview"]
 
 # =============================================================================
-# Tier 3 — Signature Visual, 3D & Manufacturing Showcases
+# Tier 3 — Visual, 3D & Manufacturing Examples
 # =============================================================================
 
 [[examples]]
 id = "pcb_netclass_impedance_svg"
-title = "Controlled-Impedance & Diff-Pair Highlighting SVGs + HTML Review"
-summary = "Read KiCadProject net classes (RF_50OHM, USB_90OHM_DIFF, ETH_100OHM_DIFF across F.Cu/B.Cu, PWR_3V3), recolor metadata-enriched Fab SVGs by data-net and data-kind, and emit Paper + Dark SVGs and HTML review pages."
+title = "Controlled-Impedance & Diff-Pair Highlighting SVGs (ThunderScope Rev 5.3)"
+summary = "Load the 6-layer open-source ThunderScope Rev 5.3 board, resolve wildcard net-class patterns and .kicad_dru constraints, and emit Paper + Dark SVGs and HTML review pages for FE_50Z, FE_100Z_Diff, LVDS_ADC, and PCIe across outer and inner layers."
 areas = ["pcb", "fab", "svg", "project"]
 status = "verified"
 entrypoint = "pcb_netclass_impedance_svg/pcb_netclass_impedance_svg.py"
 doc = "pcb_netclass_impedance_svg/README.md"
 inputs = []
 assets = [
-  "assets/projects/impedance_4layer/impedance_4layer.kicad_pro",
-  "assets/projects/impedance_4layer/impedance_4layer.kicad_pcb",
+  "assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_pro",
+  "assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_pcb",
+  "assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_dru",
+  "assets/projects/thunderscope_rev5_3/LICENSE",
+  "assets/projects/thunderscope_rev5_3/SOURCE.md",
 ]
 outputs = [
-  "pcb_netclass_impedance_svg/output/svgs/RF_50OHM_F_Cu.svg",
-  "pcb_netclass_impedance_svg/output/svgs/RF_50OHM_F_Cu_dark.svg",
-  "pcb_netclass_impedance_svg/output/svgs/USB_90OHM_DIFF_F_Cu.svg",
-  "pcb_netclass_impedance_svg/output/svgs/USB_90OHM_DIFF_F_Cu_dark.svg",
-  "pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_F_Cu.svg",
-  "pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_F_Cu_dark.svg",
-  "pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_B_Cu.svg",
-  "pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_B_Cu_dark.svg",
-  "pcb_netclass_impedance_svg/output/svgs/PWR_3V3_F_Cu.svg",
-  "pcb_netclass_impedance_svg/output/svgs/PWR_3V3_F_Cu_dark.svg",
+  "pcb_netclass_impedance_svg/output/svgs/FE_50Z_F_Cu.svg",
+  "pcb_netclass_impedance_svg/output/svgs/FE_50Z_F_Cu_dark.svg",
+  "pcb_netclass_impedance_svg/output/svgs/FE_100Z_Diff_F_Cu.svg",
+  "pcb_netclass_impedance_svg/output/svgs/FE_100Z_Diff_F_Cu_dark.svg",
+  "pcb_netclass_impedance_svg/output/svgs/LVDS_ADC_F_Cu.svg",
+  "pcb_netclass_impedance_svg/output/svgs/LVDS_ADC_F_Cu_dark.svg",
+  "pcb_netclass_impedance_svg/output/svgs/PCIe_In3_Cu.svg",
+  "pcb_netclass_impedance_svg/output/svgs/PCIe_In3_Cu_dark.svg",
+  "pcb_netclass_impedance_svg/output/svgs/PCIe_B_Cu.svg",
+  "pcb_netclass_impedance_svg/output/svgs/PCIe_B_Cu_dark.svg",
   "pcb_netclass_impedance_svg/output/html/",
   "pcb_netclass_impedance_svg/output/impedance_review_manifest.json",
 ]
 requires_extra = []
-tags = ["net-class", "impedance", "diff-pair", "svg", "html", "review"]
+tags = ["net-class", "impedance", "diff-pair", "svg", "html", "review", "thunderscope"]
 
 [[examples]]
 id = "fab_virtual_layers"
-title = "Analytic KiCadFabView & Virtual Fab Layers (34-Part Showcase)"
+title = "Analytic KiCadFabView & Virtual Fab Layers (34-Part Board)"
 summary = "Render copper, 7 hatched interior cutouts, 24 embedded 3D STEP HLR assembly outlines, fitted designators, Pin 1 & polarity markers, diodes/LEDs, passives, pad labels, Gerbers, IPC-2581B, and native vdoc baking on a real KiCad 10 board."
 areas = ["pcb", "fab", "virtual-layers"]
 status = "verified"
@@ -244,51 +250,34 @@ tags = ["fab", "svg", "virtual-layers", "gerber", "ipc-2581", "vdoc"]
 
 [[examples]]
 id = "fab_release_package"
-title = "Variant-Aware Manufacturing Release (Gerber X2/X1, Drill, IPC-2581, PnP, BOM)"
-summary = "Produce a complete manufacturing release from impedance_4layer: Gerber X2 with virtual layers & cutouts, Gerber X1, Excellon NC Drill, IPC-2581B, per-variant PnP/BOM CSVs, and DNP crossout vs omit SVGs."
-areas = ["fab", "pcb", "project", "svg"]
+title = "Manufacturing Release Package (ThunderScope Rev 5.3 — 3D HLR & DNP)"
+summary = "Generate Gerber X2, legacy Gerber X1, Excellon NC Drill, IPC-2581B, Pick-and-Place CSV, grouped BOM CSV, and 3D STEP HLR assembly drawings (dnp_mode=crossout vs. omit across 32 DNP parts) on the 6-layer ThunderScope Rev 5.3 PCB."
+areas = ["fab", "pcb", "svg"]
 status = "verified"
 entrypoint = "fab_release_package/fab_release_package.py"
 doc = "fab_release_package/README.md"
 inputs = []
 assets = [
-  "assets/projects/impedance_4layer/impedance_4layer.kicad_pro",
-  "assets/projects/impedance_4layer/impedance_4layer.kicad_pcb",
+  "assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_pcb",
+  "assets/projects/thunderscope_rev5_3/LICENSE",
+  "assets/projects/thunderscope_rev5_3/SOURCE.md",
 ]
 outputs = [
   "fab_release_package/output/bare_board_fab.svg",
   "fab_release_package/output/bare_board_fab_dark.svg",
-  "fab_release_package/output/variant_NoDebug_dnp_crossout.svg",
-  "fab_release_package/output/variant_NoDebug_dnp_crossout_dark.svg",
-  "fab_release_package/output/variant_NoDebug_dnp_omit.svg",
-  "fab_release_package/output/variant_NoDebug_dnp_omit_dark.svg",
+  "fab_release_package/output/assembly_dnp_crossout.svg",
+  "fab_release_package/output/assembly_dnp_crossout_dark.svg",
+  "fab_release_package/output/assembly_dnp_omit.svg",
+  "fab_release_package/output/assembly_dnp_omit_dark.svg",
   "fab_release_package/output/gerber_x2/",
   "fab_release_package/output/gerber_x1/",
   "fab_release_package/output/drill/",
   "fab_release_package/output/ipc2581/",
-  "fab_release_package/output/variants/",
+  "fab_release_package/output/assembly/",
   "fab_release_package/output/release_manifest.json",
 ]
 requires_extra = []
-tags = ["fab", "gerber", "nc-drill", "ipc-2581", "pnp", "bom", "variants", "dnp", "svg"]
-
-[[examples]]
-id = "fab_micro_step_3d"
-title = "Pure-Python ISO 10303-21 AP242 Micro-STEP 3D CAD Export"
-summary = "Export top and bottom AP242 Micro-STEP 3D CAD assemblies from KiCadFabView with board outline, interior cutout, copper pads/tracks/vias, drill rings, and highlighted test points — zero OCCT or KiCad runtime required."
-areas = ["fab", "pcb", "3d"]
-status = "verified"
-entrypoint = "fab_micro_step_3d/fab_micro_step_3d.py"
-doc = "fab_micro_step_3d/README.md"
-inputs = []
-assets = ["assets/projects/impedance_4layer/impedance_4layer.kicad_pcb"]
-outputs = [
-  "fab_micro_step_3d/output/impedance_4layer_top.step",
-  "fab_micro_step_3d/output/impedance_4layer_bottom.step",
-  "fab_micro_step_3d/output/micro_step_stats.json",
-]
-requires_extra = []
-tags = ["micro-step", "step", "3d", "cad", "fabview"]
+tags = ["fab", "gerber", "nc-drill", "ipc-2581", "pnp", "bom", "dnp", "svg"]
 
 [[examples]]
 id = "footprint_library_vdoc"
@@ -309,8 +298,12 @@ outputs = [
   "footprint_library_vdoc/output/D10_D_SOD-123_P_before_dark.svg",
   "footprint_library_vdoc/output/D10_D_SOD-123_P_after.svg",
   "footprint_library_vdoc/output/D10_D_SOD-123_P_after_dark.svg",
+  "footprint_library_vdoc/output/C1_C_TANT_A_HD_before.svg",
+  "footprint_library_vdoc/output/C1_C_TANT_A_HD_before_dark.svg",
   "footprint_library_vdoc/output/C1_C_TANT_A_HD_after.svg",
   "footprint_library_vdoc/output/C1_C_TANT_A_HD_after_dark.svg",
+  "footprint_library_vdoc/output/R1_R0402_0.40MM_HD_before.svg",
+  "footprint_library_vdoc/output/R1_R0402_0.40MM_HD_before_dark.svg",
   "footprint_library_vdoc/output/R1_R0402_0.40MM_HD_after.svg",
   "footprint_library_vdoc/output/R1_R0402_0.40MM_HD_after_dark.svg",
   "footprint_library_vdoc/output/footprint_vdoc_report.json",
@@ -353,6 +346,7 @@ outputs = [
   "pcb_extract_project_libraries/output/sym-lib-table",
   "pcb_extract_project_libraries/output/footprint_SOT23-5.svg",
   "pcb_extract_project_libraries/output/footprint_SOT23-5_dark.svg",
+  "pcb_extract_project_libraries/output/symbol_wn-general_TPS7A2018PDBVR.svg",
   "pcb_extract_project_libraries/output/library_extraction_manifest.json",
 ]
 requires_extra = []
@@ -379,23 +373,71 @@ requires_extra = []
 tags = ["schematic", "svg", "plotter-ir", "dnp", "themes"]
 
 [[examples]]
-id = "pcb_barcodes_and_vias_matrix"
-title = "Native KiCad 10 Barcodes, Multi-Span Via Drill Pairs & Tenting"
-summary = "Add native QR and DataMatrix barcodes to a 4-layer via-span board, inspect through/blind/buried drill pairs and tenting via KiCadFabView, emit split NC Drill files, and render Paper + Dark mask SVGs."
+id = "pcb_vias_and_tenting"
+title = "Multi-Span Via Drill Pairs (Through, Blind, Buried) & Tenting"
+summary = "Inspect a 4-layer board's through, blind, and buried via drill pairs and tenting via KiCadFabView, emit split per-span Excellon NC Drill files, and render Paper + Dark copper and top/bottom solder-mask opening SVGs."
 areas = ["pcb", "fab", "svg"]
 status = "verified"
-entrypoint = "pcb_barcodes_and_vias_matrix/pcb_barcodes_and_vias_matrix.py"
-doc = "pcb_barcodes_and_vias_matrix/README.md"
+entrypoint = "pcb_vias_and_tenting/pcb_vias_and_tenting.py"
+doc = "pcb_vias_and_tenting/README.md"
 inputs = []
 assets = ["assets/projects/via_spans/via_spans_and_tenting.kicad_pcb"]
 outputs = [
-  "pcb_barcodes_and_vias_matrix/output/via_spans_with_barcodes.kicad_pcb",
-  "pcb_barcodes_and_vias_matrix/output/drill/",
-  "pcb_barcodes_and_vias_matrix/output/via_barcodes_top.svg",
-  "pcb_barcodes_and_vias_matrix/output/via_barcodes_top_dark.svg",
-  "pcb_barcodes_and_vias_matrix/output/via_mask_openings.svg",
-  "pcb_barcodes_and_vias_matrix/output/via_mask_openings_dark.svg",
-  "pcb_barcodes_and_vias_matrix/output/vias_barcodes_report.json",
+  "pcb_vias_and_tenting/output/drill/",
+  "pcb_vias_and_tenting/output/vias_top_copper.svg",
+  "pcb_vias_and_tenting/output/vias_top_copper_dark.svg",
+  "pcb_vias_and_tenting/output/vias_top_mask_openings.svg",
+  "pcb_vias_and_tenting/output/vias_top_mask_openings_dark.svg",
+  "pcb_vias_and_tenting/output/vias_bottom_mask_openings.svg",
+  "pcb_vias_and_tenting/output/vias_bottom_mask_openings_dark.svg",
+  "pcb_vias_and_tenting/output/vias_tenting_report.json",
 ]
 requires_extra = []
-tags = ["barcode", "qr-code", "via", "tenting", "drill-spans", "svg"]
+tags = ["via", "tenting", "drill-spans", "nc-drill", "svg"]
+
+[[examples]]
+id = "pcb_barcodes"
+title = "Author Native KiCad 10 QR, DataMatrix & Code128 Barcodes"
+summary = "Author native KiCad 10 (barcode ...) primitives on silkscreen, verify board-margin clearance and lossless .kicad_pcb round-trip, and render Paper + Dark placement preview SVGs."
+areas = ["pcb", "svg"]
+status = "verified"
+entrypoint = "pcb_barcodes/pcb_barcodes.py"
+doc = "pcb_barcodes/README.md"
+inputs = []
+assets = []
+outputs = [
+  "pcb_barcodes/output/barcodes_panel.kicad_pcb",
+  "pcb_barcodes/output/barcodes_panel.svg",
+  "pcb_barcodes/output/barcodes_panel_dark.svg",
+  "pcb_barcodes/output/barcodes_report.json",
+]
+requires_extra = []
+tags = ["barcode", "qr-code", "datamatrix", "code128", "authoring", "svg"]
+
+[[examples]]
+id = "thunderscope_impedance_solver"
+title = "ThunderScope 2D Quasi-TEM Impedance Solver & 1D FDTD TDR"
+summary = "Slice real 6-layer ThunderScope Rev 5.3 copper and stackup geometry from KiCadFabView into a pure-NumPy 2D graded-mesh Laplace solver (FE_50Z, FE_100Z_Diff, PCIe stripline) plus a 1D Telegrapher FDTD TDR split-plane simulation."
+areas = ["pcb", "fab", "svg"]
+status = "verified"
+entrypoint = "thunderscope_impedance_solver/thunderscope_impedance_solver.py"
+doc = "thunderscope_impedance_solver/README.md"
+inputs = []
+assets = [
+  "assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_pcb",
+  "assets/projects/thunderscope_rev5_3/LICENSE",
+  "assets/projects/thunderscope_rev5_3/SOURCE.md",
+]
+outputs = [
+  "thunderscope_impedance_solver/output/fe_50z_cross_section.svg",
+  "thunderscope_impedance_solver/output/fe_50z_cross_section_dark.svg",
+  "thunderscope_impedance_solver/output/fe_100z_diff_cross_section.svg",
+  "thunderscope_impedance_solver/output/fe_100z_diff_cross_section_dark.svg",
+  "thunderscope_impedance_solver/output/pcie_stripline_cross_section.svg",
+  "thunderscope_impedance_solver/output/pcie_stripline_cross_section_dark.svg",
+  "thunderscope_impedance_solver/output/fe_50z_tdr_profile.svg",
+  "thunderscope_impedance_solver/output/fe_50z_tdr_profile_dark.svg",
+  "thunderscope_impedance_solver/output/thunderscope_em_report.json",
+]
+requires_extra = []
+tags = ["impedance", "field-solver", "fdtd", "tdr", "thunderscope", "fabview", "svg"]

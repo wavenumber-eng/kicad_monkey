@@ -1,12 +1,15 @@
 //! Board profile (`Edge.Cuts`) loop chaining with a 200 um spatial grid index.
 
 use crate::geom::{CoordNm, FabProfile, Ring2D, RingSeg, circle_from_3pts, pt_up};
-use geo::{Contains, Coord, Intersects, LineString, Polygon as GeoPolygon};
-use kicad_monkey_core::pcb::{PcbFootprint, PcbFootprintGraphic, PcbGraphic, PcbGraphicKind};
-use std::collections::HashMap;
+use geo::{Area, BooleanOps, Contains, Coord, Intersects, LineString, Polygon as GeoPolygon};
+use kicad_monkey_core::pcb::{
+    PcbFootprint, PcbFootprintGraphic, PcbGraphic, PcbGraphicKind, PcbPolygonPoint,
+};
+use std::collections::{HashMap, HashSet};
 
 const TOL_NM: i64 = 100_000;
 const CELL_NM: i64 = 200_000;
+const MIN_STUB_NM: i64 = 1_000;
 
 #[derive(Clone, Copy)]
 struct OpenSeg {
@@ -14,6 +17,7 @@ struct OpenSeg {
     p1: CoordNm,
     center: Option<CoordNm>,
     ccw: bool,
+    major: bool,
 }
 
 /// Build the board's closed outer boundary (CCW) and interior cutouts (CW) from `Edge.Cuts`.
@@ -58,10 +62,17 @@ pub fn build_profile(
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     let mut iter = scored.into_iter();
-    let (_, outer_poly, outer_ring) = iter.next()?;
+    let (outer_area, outer_poly, outer_ring) = iter.next()?;
     let outer = outer_ring.ensure_orientation(true);
     let mut cutouts = Vec::new();
-    for (_, poly, ring) in iter {
+    for (area, poly, ring) in iter {
+        // Guard against duplicate outer outline loops becoming full-board cutouts.
+        if outer_area > 0.0 && area >= outer_area * 0.99 {
+            let inter_area = outer_poly.intersection(&poly).unsigned_area();
+            if inter_area >= outer_area * 0.95 {
+                continue;
+            }
+        }
         if outer_poly.contains(&poly) || outer_poly.intersects(&poly) {
             cutouts.push(ring.ensure_orientation(false));
         }
@@ -98,43 +109,19 @@ fn collect_edge_graphic(
             if let (Some(s), Some(e)) = (g.start, g.end) {
                 let p0 = xf(s.x, s.y);
                 let p1 = xf(e.x, e.y);
-                if p0 != p1 {
+                if (p1.x - p0.x).abs().max((p1.y - p0.y).abs()) >= MIN_STUB_NM {
                     open_segs.push(OpenSeg {
                         p0,
                         p1,
                         center: None,
                         ccw: false,
+                        major: false,
                     });
                 }
             }
         }
-        PcbGraphicKind::Arc => {
-            if let (Some(s), Some(m), Some(e)) = (g.start, g.mid, g.end) {
-                let p0 = xf(s.x, s.y);
-                let pm = xf(m.x, m.y);
-                let p1 = xf(e.x, e.y);
-                if p0 != p1 {
-                    let circ = circle_from_3pts(
-                        (p0.x as f64, p0.y as f64),
-                        (pm.x as f64, pm.y as f64),
-                        (p1.x as f64, p1.y as f64),
-                    );
-                    let (center, ccw) = match circ {
-                        Some(((cx, cy), _, ccw)) => (
-                            Some(CoordNm::new(cx.round() as i64, cy.round() as i64)),
-                            ccw,
-                        ),
-                        None => (None, false),
-                    };
-                    open_segs.push(OpenSeg {
-                        p0,
-                        p1,
-                        center,
-                        ccw,
-                    });
-                }
-            }
-        }
+        PcbGraphicKind::Arc => collect_edge_arc(g, &xf, open_segs),
+        PcbGraphicKind::Curve => collect_edge_curve(g, &xf, open_segs),
         PcbGraphicKind::Circle => {
             if let (Some(c_mm), Some(e_mm)) = (g.center, g.end) {
                 let c = xf(c_mm.x, c_mm.y);
@@ -171,12 +158,111 @@ fn collect_edge_graphic(
             }
         }
         PcbGraphicKind::Poly => {
-            let pts: Vec<CoordNm> = g.points.iter().map(|p| xf(p.x, p.y)).collect();
+            let pts = flatten_poly_points(&g.polygon_points, &g.points, &xf);
             if let Some(ring) = Ring2D::from_points_oriented(&pts, true) {
                 rings.push(ring);
             }
         }
         _ => {}
+    }
+}
+
+fn collect_edge_arc(
+    g: &PcbGraphic,
+    xf: &impl Fn(f64, f64) -> CoordNm,
+    open_segs: &mut Vec<OpenSeg>,
+) {
+    let (Some(s), Some(m), Some(e)) = (g.start, g.mid, g.end) else {
+        return;
+    };
+    let p0 = xf(s.x, s.y);
+    let pm = xf(m.x, m.y);
+    let p1 = xf(e.x, e.y);
+    if p0 == p1 {
+        return;
+    }
+    let circ = circle_from_3pts(
+        (p0.x as f64, p0.y as f64),
+        (pm.x as f64, pm.y as f64),
+        (p1.x as f64, p1.y as f64),
+    );
+    let (center, ccw, major) = match circ {
+        Some(((cx, cy), _, ccw)) => {
+            let a0 = (p0.y as f64 - cy).atan2(p0.x as f64 - cx);
+            let am = (pm.y as f64 - cy).atan2(pm.x as f64 - cx);
+            let a1 = (p1.y as f64 - cy).atan2(p1.x as f64 - cx);
+            let tau = std::f64::consts::TAU;
+            let sweep = if ccw {
+                (am - a0).rem_euclid(tau) + (a1 - am).rem_euclid(tau)
+            } else {
+                (a0 - am).rem_euclid(tau) + (am - a1).rem_euclid(tau)
+            };
+            (
+                Some(CoordNm::new(cx.round() as i64, cy.round() as i64)),
+                ccw,
+                sweep > std::f64::consts::PI,
+            )
+        }
+        None => (None, false, false),
+    };
+    open_segs.push(OpenSeg {
+        p0,
+        p1,
+        center,
+        ccw,
+        major,
+    });
+}
+
+fn collect_edge_curve(
+    g: &PcbGraphic,
+    xf: &impl Fn(f64, f64) -> CoordNm,
+    open_segs: &mut Vec<OpenSeg>,
+) {
+    if g.points.len() < 4 {
+        return;
+    }
+    let cpts = [
+        xf(g.points[0].x, g.points[0].y),
+        xf(g.points[1].x, g.points[1].y),
+        xf(g.points[2].x, g.points[2].y),
+        xf(g.points[3].x, g.points[3].y),
+    ];
+    let steps = 24_usize;
+    let mut prev = cpts[0];
+    for step in 1..=steps {
+        let t = step as f64 / steps as f64;
+        let mt = 1.0 - t;
+        let b0 = mt * mt * mt;
+        let b1 = 3.0 * mt * mt * t;
+        let b2 = 3.0 * mt * t * t;
+        let b3 = t * t * t;
+        let pt = if step == steps {
+            cpts[3]
+        } else {
+            CoordNm::new(
+                (b0 * cpts[0].x as f64
+                    + b1 * cpts[1].x as f64
+                    + b2 * cpts[2].x as f64
+                    + b3 * cpts[3].x as f64)
+                    .round() as i64,
+                (b0 * cpts[0].y as f64
+                    + b1 * cpts[1].y as f64
+                    + b2 * cpts[2].y as f64
+                    + b3 * cpts[3].y as f64)
+                    .round() as i64,
+            )
+        };
+        if pt != prev {
+            open_segs.push(OpenSeg {
+                p0: prev,
+                p1: pt,
+                center: None,
+                ccw: false,
+                major: false,
+            });
+            prev = pt;
+        }
     }
 }
 
@@ -224,12 +310,78 @@ fn collect_edge_ellipse(
                 p1: win[1],
                 center: None,
                 ccw: false,
+                major: false,
             });
         }
     }
 }
 
-fn chain_open_segments(open_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
+fn flatten_poly_points(
+    poly_pts: &[PcbPolygonPoint],
+    fallback: &[kicad_monkey_core::pcb::PcbPoint],
+    xf: &impl Fn(f64, f64) -> CoordNm,
+) -> Vec<CoordNm> {
+    if poly_pts.is_empty() {
+        return fallback.iter().map(|p| xf(p.x, p.y)).collect();
+    }
+    let mut out = Vec::new();
+    for item in poly_pts {
+        match *item {
+            PcbPolygonPoint::Xy(p) => out.push(xf(p.x, p.y)),
+            PcbPolygonPoint::Arc { start, mid, end } => {
+                let p0 = xf(start.x, start.y);
+                let pm = xf(mid.x, mid.y);
+                let p1 = xf(end.x, end.y);
+                if out.last().copied() != Some(p0) {
+                    out.push(p0);
+                }
+                if let Some(((cx, cy), r, ccw)) = circle_from_3pts(
+                    (p0.x as f64, p0.y as f64),
+                    (pm.x as f64, pm.y as f64),
+                    (p1.x as f64, p1.y as f64),
+                ) {
+                    let a0 = (p0.y as f64 - cy).atan2(p0.x as f64 - cx);
+                    let am = (pm.y as f64 - cy).atan2(pm.x as f64 - cx);
+                    let a1 = (p1.y as f64 - cy).atan2(p1.x as f64 - cx);
+                    let tau = std::f64::consts::TAU;
+                    let sweep = if ccw {
+                        (am - a0).rem_euclid(tau) + (a1 - am).rem_euclid(tau)
+                    } else {
+                        -((a0 - am).rem_euclid(tau) + (am - a1).rem_euclid(tau))
+                    };
+                    let steps = ((sweep.abs() / (std::f64::consts::PI / 12.0)).ceil() as usize)
+                        .clamp(4, 48);
+                    for s in 1..steps {
+                        let ang = a0 + sweep * (s as f64 / steps as f64);
+                        out.push(CoordNm::new(
+                            (cx + r * ang.cos()).round() as i64,
+                            (cy + r * ang.sin()).round() as i64,
+                        ));
+                    }
+                }
+                out.push(p1);
+            }
+        }
+    }
+    out
+}
+
+fn chain_open_segments(raw_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
+    // Deduplicate exact duplicate / back-and-forth straight segments so they cannot
+    // form zero-area foldback loops and break the real outline.
+    let mut seen_lines: HashSet<((i64, i64), (i64, i64))> = HashSet::new();
+    let mut open_segs: Vec<OpenSeg> = Vec::with_capacity(raw_segs.len());
+    for &seg in raw_segs {
+        if seg.center.is_none() {
+            let a = (seg.p0.x, seg.p0.y);
+            let b = (seg.p1.x, seg.p1.y);
+            let key = if a <= b { (a, b) } else { (b, a) };
+            if !seen_lines.insert(key) {
+                continue;
+            }
+        }
+        open_segs.push(seg);
+    }
     if open_segs.len() < 2 {
         return;
     }
@@ -249,6 +401,7 @@ fn chain_open_segments(open_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
             continue;
         }
         used[start_idx] = true;
+        let mut picked = vec![start_idx];
         let first = open_segs[start_idx];
         let mut chain = vec![first];
         let loop_start = first.p0;
@@ -256,14 +409,19 @@ fn chain_open_segments(open_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
         let mut closed = false;
 
         loop {
-            if chain.len() >= 2 && close_enough(cur_end, loop_start) {
+            let has_arc = chain.iter().any(|s| s.center.is_some());
+            if (chain.len() >= 3 || (chain.len() == 2 && has_arc))
+                && close_enough(cur_end, loop_start)
+            {
                 closed = true;
                 break;
             }
-            let Some((best_idx, best_rev)) = find_next_seg(cur_end, open_segs, &used, &grid) else {
+            let Some((best_idx, best_rev)) = find_next_seg(cur_end, &open_segs, &used, &grid)
+            else {
                 break;
             };
             used[best_idx] = true;
+            picked.push(best_idx);
             let seg = open_segs[best_idx];
             if best_rev {
                 chain.push(OpenSeg {
@@ -271,6 +429,7 @@ fn chain_open_segments(open_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
                     p1: seg.p0,
                     center: seg.center,
                     ccw: !seg.ccw,
+                    major: seg.major,
                 });
                 cur_end = seg.p0;
             } else {
@@ -279,7 +438,13 @@ fn chain_open_segments(open_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
             }
         }
 
-        if closed && chain.len() >= 2 {
+        if !closed {
+            for &idx in picked.iter().skip(1) {
+                used[idx] = false;
+            }
+            continue;
+        }
+        if chain.len() >= 2 {
             let points = chain.iter().map(|s| s.p0).collect();
             let segs = chain
                 .iter()
@@ -287,7 +452,7 @@ fn chain_open_segments(open_segs: &[OpenSeg], rings: &mut Vec<Ring2D>) {
                     Some(center) => RingSeg::Arc {
                         center,
                         ccw: s.ccw,
-                        major: false,
+                        major: s.major,
                     },
                     None => RingSeg::Line,
                 })

@@ -118,7 +118,7 @@ def test_docs_site_builds_prerelease_and_stable_channels(tmp_path: Path) -> None
     # 18-example filterable showcase gallery + committed SVG previews
     ex_index = (pre_dir / "examples" / "index.html").read_text(encoding="utf-8")
     assert 'id="ex-search"' in ex_index
-    assert "Featured Showcase" in ex_index
+    assert "Featured Examples" in ex_index
     assert (pre_dir / "examples" / "pcb_netclass_impedance_svg.html").is_file()
     assert (pre_dir / "examples" / "hello_pcb.html").is_file()
 
@@ -135,3 +135,18 @@ def test_docs_site_builds_prerelease_and_stable_channels(tmp_path: Path) -> None
     assert 'data-channel="stable"' in stable_index
     assert "pre-release</small>" not in stable_index
     assert '<meta name="robots" content="noindex, nofollow">' not in stable_index
+
+
+def test_all_committed_svgs_are_valid_xml() -> None:
+    """Every committed SVG under assets/images/ must parse cleanly as strict XML."""
+    import xml.etree.ElementTree as ET
+
+    svgs = sorted((PUBLIC_RELEASE_ROOT / "assets" / "images").rglob("*.svg"))
+    assert svgs, "Expected committed SVG assets"
+    failures: list[str] = []
+    for svg in svgs:
+        try:
+            ET.fromstring(svg.read_text(encoding="utf-8"))
+        except ET.ParseError as exc:
+            failures.append(f"{svg.relative_to(PUBLIC_RELEASE_ROOT)}: {exc}")
+    assert not failures, "Malformed XML SVGs:\n" + "\n".join(failures)

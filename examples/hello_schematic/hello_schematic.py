@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 from kicad_monkey import (
@@ -24,8 +25,9 @@ OUT_DIR = HERE / "output"
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. Create a fresh schematic sheet with title block metadata
+    # 1. Create a fresh schematic sheet with a valid UUID and title block metadata
     sch = KiCadSchematic()
+    sch.uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, "https://wavenumber.engineering/kicad-monkey/hello-schematic"))
     sch.title_block = TitleBlock(
         title="Hello KiCad Schematic",
         date="2026-12-01",
@@ -43,19 +45,26 @@ def main() -> None:
         )
     )
 
-    # 3. Draw a simple T-junction power & signal wire harness with net labels
-    sch.wires.extend([
-        SchWire(points=[(63.5, 63.5), (127.0, 63.5)]),
-        SchWire(points=[(95.25, 63.5), (95.25, 83.82)]),
-        SchWire(points=[(63.5, 96.52), (127.0, 96.52)]),
-    ])
+    # 3. Draw a clean power T-junction rail (VCC_3V3) plus separate signal & GND rails
+    sch.wires.extend(
+        [
+            # VCC_3V3 main bus + branch tapped with a junction
+            SchWire(points=[(63.5, 63.5), (127.0, 63.5)]),
+            SchWire(points=[(95.25, 63.5), (95.25, 76.2)]),
+            # Separate analog reference signal wire
+            SchWire(points=[(63.5, 86.36), (127.0, 86.36)]),
+            # Ground return rail
+            SchWire(points=[(63.5, 99.06), (127.0, 99.06)]),
+        ]
+    )
     sch.junctions.append(SchJunction(at_x=95.25, at_y=63.5))
-    sch.labels.extend([
-        SchLabel(text="VCC_3V3", at_x=68.58, at_y=63.5),
-        SchLabel(text="MCU_VDD", at_x=114.3, at_y=63.5),
-        SchLabel(text="ADC_VREF", at_x=95.25, at_y=83.82),
-        SchLabel(text="GND", at_x=68.58, at_y=96.52),
-    ])
+    sch.labels.extend(
+        [
+            SchLabel(text="VCC_3V3", at_x=68.58, at_y=63.5),
+            SchLabel(text="ADC_VREF", at_x=68.58, at_y=86.36),
+            SchLabel(text="GND", at_x=68.58, at_y=99.06),
+        ]
+    )
 
     # 4. Save .kicad_sch and render through Plotter IR to SVG
     sch_path = OUT_DIR / "hello_schematic.kicad_sch"

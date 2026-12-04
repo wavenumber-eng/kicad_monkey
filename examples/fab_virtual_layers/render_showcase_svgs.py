@@ -7,8 +7,8 @@ Both Paper and Dark themes follow the exact owner-tuned palette defined in
 traces/pads, plated/non-plated drills, assembly HLR/outlines, designators,
 Pin 1 markers/labels, diodes, capacitors, inductors, resistors, and halos).
 
-Run from repo root:
-    uv run python cad/kicad_monkey/public_release/examples/fab_virtual_layers/render_showcase_svgs.py
+Run from the repository root:
+    uv run python examples/fab_virtual_layers/render_showcase_svgs.py
 """
 
 from __future__ import annotations
@@ -122,8 +122,8 @@ PALETTE: dict[str, dict[str, dict[str, Any]]] = {
             "enabled": True,
             "color": "#FFFFFF",
             "opacity": 1,
-            "halo": "#FFFFFF",
-            "haloOpacity": 0.59,
+            "halo": "#19222E",
+            "haloOpacity": 0.85,
         },
         "resistors": {
             "enabled": True,
@@ -360,29 +360,14 @@ def _restyle_composite_svg(
     view: object,
     cutout_opts: VirtualLayerOptions,
 ) -> str:
-    """Apply Eli's exact Paper/Dark palette to a ``kcr pcb-svg`` composite SVG,
+    """Apply the Paper/Dark showcase palette to a ``kcr pcb-svg`` composite SVG,
     including annotated ``CUTOUTS`` (outline/hatch/label) and halo recoloring.
     """
     pal = PALETTE[mode]
     root = ET.fromstring(svg_text)
 
-    # Extract compositor canvas origin from pcb-enrichment-a0 metadata or viewBox
-    origin_mm = (0.0, 0.0)
-    meta_el = None
-    for el in root:
-        if el.tag.rsplit("}", 1)[-1] == "metadata":
-            meta_el = el
-            break
-    if meta_el is not None and meta_el.text:
-        try:
-            meta = json.loads(meta_el.text)
-            canvas_bbox = meta.get("board", {}).get("bbox_mm")
-            # Derive exact origin from board outline path vs view.profile()
-            _ = canvas_bbox
-        except Exception:
-            pass
-
     # Compute exact compositor origin by matching BOARD_OUTLINE path start against FabView profile
+    origin_mm = (0.0, 0.0)
     outline_group = None
     for g in root:
         if g.get("id") == "pcb-svg-board-outline":
@@ -703,19 +688,27 @@ def _inject_board_layers(
 
     bf = pal["boardFill"]
     if float(bf["opacity"]) > 0.0:
-        combined_d = " ".join((outer_d, *cutouts_d))
         sub_g = ET.Element(f"{{{_SVG_NS}}}g", {"data-key": "BOARD_SUBSTRATE"})
-        ET.SubElement(
-            sub_g,
-            f"{{{_SVG_NS}}}path",
-            {
-                "d": combined_d,
-                "fill": str(bf["color"]),
-                "fill-opacity": _fmt(float(bf["opacity"])),
-                "fill-rule": "evenodd",
-                "stroke": "none",
-            },
-        )
+        fill_attrs = {
+            "d": outer_d,
+            "fill": str(bf["color"]),
+            "fill-opacity": _fmt(float(bf["opacity"])),
+            "stroke": "none",
+        }
+        if cutouts_d:
+            # Use a luminance mask instead of evenodd so overlapping interior cutouts
+            # (such as crossing + slots) stay cleanly punched out at their intersection.
+            defs = ET.SubElement(sub_g, f"{{{_SVG_NS}}}defs")
+            mask = ET.SubElement(
+                defs,
+                f"{{{_SVG_NS}}}mask",
+                {"id": "board-substrate-cutouts", "maskUnits": "userSpaceOnUse"},
+            )
+            ET.SubElement(mask, f"{{{_SVG_NS}}}path", {"d": outer_d, "fill": "#FFFFFF"})
+            for cd in cutouts_d:
+                ET.SubElement(mask, f"{{{_SVG_NS}}}path", {"d": cd, "fill": "#000000"})
+            fill_attrs["mask"] = "url(#board-substrate-cutouts)"
+        ET.SubElement(sub_g, f"{{{_SVG_NS}}}path", fill_attrs)
         root.insert(insert_idx, sub_g)
         insert_idx += 1
 

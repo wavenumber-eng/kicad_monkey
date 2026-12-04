@@ -113,7 +113,7 @@ pub fn rename_net_losslessly(
 }
 ```
 
-Every byte outside `patch.start_offset..patch.end_offset` — including unrecognized future syntax, embedded 3D models, and existing indentation — stays untouched byte-for-byte.
+Every byte outside `patch.start_offset..patch.end_offset` (including unrecognized future syntax, embedded 3D models, and existing indentation) stays untouched byte-for-byte.
 
 ---
 
@@ -160,7 +160,7 @@ Need in-memory bytes instead of disk writes (for an HTTP API or archive builder)
 
 ## 4. Direct Typed SVG Rendering (`kicad-monkey-svg`) for Boards, Footprints, Symbols & Schematics
 
-`kicad-monkey-svg` turns Plotter IR documents straight from `kicad-monkey-core` into reproducible SVG strings — no JSON round-trip, no browser, and no `kicad-cli`:
+`kicad-monkey-svg` renders Plotter IR documents from `kicad-monkey-core` to deterministic SVG strings without JSON serialization, a browser, or `kicad-cli`:
 
 ```rust
 use kicad_monkey_core::{

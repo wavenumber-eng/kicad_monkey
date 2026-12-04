@@ -631,4 +631,10 @@ pub struct FabStackRow {
     pub layer_key: Option<String>,
     pub thickness_nm: i64,
     pub material: String,
+    /// Relative permittivity (`epsilon_r`) for dielectric / solder-mask rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epsilon_r: Option<f64>,
+    /// Dielectric loss tangent (`loss_tangent`) for dielectric / solder-mask rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_tangent: Option<f64>,
 }

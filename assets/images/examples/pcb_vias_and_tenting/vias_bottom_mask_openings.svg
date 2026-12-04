@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 100 30 20" width="420mm" height="280mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
+<rect x="100" y="100" width="30" height="20" fill="#FFFFFF"/>
+<g data-key="PROFILE" data-layer="Edge.Cuts" data-role="profile" data-side="none" data-polarity="positive">
+<path d="M 100 100 L 100 120 L 130 120 L 130 100 Z" fill="#F8FAFC" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="BOTTOM" data-layer="B.Cu" data-role="conductor" data-side="bottom" data-polarity="positive">
+<circle cx="105" cy="110" r="0.4" fill="#CBD5E1" stroke="none"/>
+<circle cx="110" cy="110" r="0.4" fill="#CBD5E1" stroke="none"/>
+<circle cx="115" cy="110" r="0.4" fill="#CBD5E1" stroke="none"/>
+</g>
+<g data-key="BOTTOMSOLDER" data-layer="B.Mask" data-role="solder_mask" data-side="bottom" data-polarity="positive">
+<circle cx="115" cy="110" r="0.45" fill="#0284C7" stroke="none"/>
+</g>
+<g data-layer="Holes" data-role="holes">
+<circle cx="105" cy="110" r="0.2" fill="#FFFFFF" stroke="none"/>
+<circle cx="110" cy="110" r="0.2" fill="#FFFFFF" stroke="none"/>
+<circle cx="115" cy="110" r="0.2" fill="#FFFFFF" stroke="none"/>
+<circle cx="120" cy="110" r="0.125" fill="#FFFFFF" stroke="none"/>
+<circle cx="124" cy="110" r="0.125" fill="#FFFFFF" stroke="none"/>
+<circle cx="127" cy="110" r="0.075" fill="#FFFFFF" stroke="none"/>
+</g>
+</svg>

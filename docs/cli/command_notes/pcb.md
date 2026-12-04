@@ -64,7 +64,7 @@ Live cleanup uses the same JSONC selection rules as file cleanup. It removes mat
 
 ## How `pcb embed-models` Resolves & Locks Boards
 
-Resolves external STEP/STP 3D models — including `.wrl` references that have a sibling `.step` or `.stp` file beside them — and embeds them directly into a `.kicad_pcb` (deduplicated by SHA-256 at board scope) or standalone `.kicad_mod` (at footprint scope) using **KiCad 10.0.8 native encoding** (one-shot zstd level 15 with frame content size + KiCad legacy-tail MMH3-128 checksum).
+Resolves external STEP/STP 3D models (including `.wrl` references that have a sibling `.step` or `.stp` file beside them) and embeds them directly into a `.kicad_pcb` (deduplicated by SHA-256 at board scope) or standalone `.kicad_mod` (at footprint scope) using **KiCad 10.0.8 native encoding** (one-shot zstd level 15 with frame content size + KiCad legacy-tail MMH3-128 checksum).
 
 ### 3D Model Discovery
 By default, `kcr pcb embed-models` searches:
@@ -84,7 +84,7 @@ Inspect your workstation's resolved 3D paths with [`kcr kicad prefs`](kicad.md).
 3. **`--backup` is in-place only**:
    - `--backup` writes `<input>.bak` only when editing in place; when `-o <path>` targets a separate file, the original input is untouched so no `.bak` is created.
 4. **Never converts VRML (`.wrl`) meshes**:
-   - If a `.wrl` reference has a sibling `.step`/`.stp`, it is upgraded and embedded cleanly. Truly WRL-only references are left untouched and reported as `wrl_only` warnings (never lossily mesh-converted).
+   - If a `.wrl` reference has a sibling `.step`/`.stp`, it is upgraded and embedded. Truly WRL-only references are left untouched and reported as `wrl_only` warnings (never lossily mesh-converted).
 5. **`--re-embed`, `--prune-unused`, and `--refs` semantics**:
    - `--re-embed` re-encodes legacy embedded STEP payloads into KiCad 10.0.8 native zstd-15 + MMH3-128 format, consolidates footprint-level embedded STEP copies up to deduplicated board scope, and prunes orphaned `type=model` entries.
    - `--prune-unused` removes unreferenced `type=model` `embedded_files` entries while **always preserving** embedded fonts, worksheets, other non-model assets, WRL entries, and payloads referenced by footprints outside `--refs`.

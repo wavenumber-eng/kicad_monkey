@@ -35,5 +35,6 @@ examples/pcb_extract_project_libraries/output/fp-lib-table
 examples/pcb_extract_project_libraries/output/sym-lib-table
 examples/pcb_extract_project_libraries/output/footprint_SOT23-5.svg
 examples/pcb_extract_project_libraries/output/footprint_SOT23-5_dark.svg
+examples/pcb_extract_project_libraries/output/symbol_wn-general_TPS7A2018PDBVR.svg
 examples/pcb_extract_project_libraries/output/library_extraction_manifest.json
 ```

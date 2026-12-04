@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.85 -0.85 80.85 52.85" width="646.8mm" height="422.8mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
 <rect x="-0.85" y="-0.85" width="80.85" height="52.85" fill="#FFFFFF"/>
 <g data-key="PROFILE" data-layer="Edge.Cuts" data-role="profile" data-side="none" data-polarity="positive">
-<path d="M 3 0 L 0 3 L 0 49 L 3 52 L 77 52 L 80 49 L 80 3 L 77 0 Z" fill="#F1F5F9" fill-rule="evenodd" stroke="none"/>
-<path d="M 23.5 6.5 L 26 6.5 L 26 17.5 L 23.5 17.5 Z" fill="#F1F5F9" fill-rule="evenodd" stroke="none"/>
+<mask id="fab-profile-0" maskUnits="userSpaceOnUse" x="0" y="0" width="80" height="52">
+<rect x="0" y="0" width="80" height="52" fill="white"/>
+<path d="M 23.5 6.5 L 26 6.5 L 26 17.5 L 23.5 17.5 Z" fill="black" fill-rule="evenodd" stroke="none"/>
+</mask>
+<path d="M 3 0 L 0 3 L 0 49 L 3 52 L 77 52 L 80 49 L 80 3 L 77 0 Z" fill="#F1F5F9" fill-rule="evenodd" stroke="none" mask="url(#fab-profile-0)"/>
 </g>
 <g data-key="TOP" data-layer="F.Cu" data-role="conductor" data-side="top" data-polarity="positive">
 <circle cx="15" cy="12.2" r="0.3" fill="#C2410C" stroke="none"/>

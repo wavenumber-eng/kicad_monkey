@@ -59,7 +59,7 @@ _FEATURED_EXAMPLES: tuple[tuple[str, str], ...] = (
     ("fab_virtual_layers", "34-Part / 24-STEP Virtual Fab Layers + HLR + vdoc"),
     ("pcb_netclass_impedance_svg", "Controlled-Impedance & Diff-Pair Highlighting SVGs"),
     ("fab_release_package", "Variant-Aware Gerber X2/X1 + Drill + IPC-2581 + PnP/BOM"),
-    ("fab_micro_step_3d", "Pure-Python AP242 Micro-STEP CAD Export"),
+    ("thunderscope_impedance_solver", "ThunderScope 2D Quasi-TEM Impedance & FDTD"),
     ("footprint_library_vdoc", "3D HLR & Polarity vdoc Baking into .pretty Libraries"),
     ("pcb_3d_model_embedding", "KiCad 10 Embedded 3D STEP Extraction & Packing"),
     ("design_hierarchy_netlist_and_variants", "Multi-Sheet Bus-Alias Netlist, Compiled Graph & Variants"),
@@ -210,7 +210,8 @@ def _svg_ink_mode(svg_path: Path) -> str:
         r = int(hex_str[0:2], 16)
         g = int(hex_str[2:4], 16)
         b = int(hex_str[4:6], 16)
-        if max(r, g, b) - min(r, g, b) > 18:
+        # Allow cool/warm slate grays (e.g. Tailwind #111827, max-min=22) as monochrome.
+        if max(r, g, b) - min(r, g, b) > 32:
             return "color"
         colors.add(hex_str.lower())
     return "mono" if colors else "color"
@@ -592,7 +593,7 @@ def _render_home_page(
         "</a>"
         '<a class="mk-card" href="examples/index.html">'
         f'<span class="mk-badge" data-kind="info">{len(examples)} Samples</span>'
-        "<h3>Examples Showcase</h3>"
+        "<h3>Examples</h3>"
         "<p>Filterable gallery from 40-line Hello World scripts to controlled-impedance highlighting, Micro-STEP, and virtual fab layers.</p>"
         "</a>"
         '<a class="mk-card" href="api/index.html">'
@@ -692,11 +693,11 @@ def _render_examples_gallery(examples: list[ExampleRecord]) -> str:
     ]
 
     parts: list[str] = [
-        "<h1>Examples Showcase</h1>",
+        "<h1>Examples</h1>",
         f'<p class="mk-lead"><strong>{len(examples)}</strong> runnable, self-contained Python examples '
         "progressing from 40-line Hello World scripts to controlled-impedance highlighting, "
         "variant-aware fabrication bundles, Micro-STEP CAD, and 3D HLR virtual layers. "
-        "Every example runs headlessly with zero private corpus dependency.</p>",
+        "Every example runs headlessly without private corpus files.</p>",
     ]
 
     featured_cards: list[str] = []
@@ -721,7 +722,7 @@ def _render_examples_gallery(examples: list[ExampleRecord]) -> str:
             "</a>"
         )
     if featured_cards:
-        parts.append('<h2 id="featured-showcase">Featured Showcase</h2>')
+        parts.append('<h2 id="featured-examples">Featured Examples</h2>')
         parts.append(f'<div class="mk-card-grid">{"".join(featured_cards)}</div>')
 
     parts.append('<h2 id="all-examples">All Examples</h2>')
@@ -790,7 +791,7 @@ def _render_fonts_page() -> str:
         "<p>The bundled stroke table and generated <strong>KiCad Stroke</strong> webfont files mirror only "
         "the non-CJK <code>U+0020–U+2BFF</code> range of <strong>Newstroke</strong>, originally authored by "
         "<strong>Vladimir Uryvaev</strong> and dedicated to the public domain under <strong>CC0-1.0</strong> "
-        "(vendored from KiCad 10.0; differently licensed CJK sections are deliberately excluded). "
+        "(sourced from KiCad 10.0; differently licensed CJK sections are deliberately excluded). "
         "<code>kicad-monkey</code> is an independent MIT-licensed project and is not affiliated with or "
         "endorsed by the KiCad project.</p>"
     )
@@ -835,9 +836,68 @@ def _verify_internal_links(out_dir: Path) -> list[str]:
 
 
 _STANDALONE_SVG_IMG_RE = re.compile(
-    r'<p><img\s+src="([^"]+\.svg)"\s+alt="([^"]*)"\s*/?></p>',
+    r'<p><img\s+([^>]*?src="[^"]+\.svg"[^>]*?)/?></p>',
     re.IGNORECASE,
 )
+_IMG_ATTR_RE = re.compile(r'([a-zA-Z0-9_-]+)="([^"]*)"')
+
+
+def _render_svg_frame(
+    src: str,
+    alt: str,
+    *,
+    label: str | None = None,
+    dark_src: str | None = None,
+    dark_label: str | None = None,
+    default_canvas: str = "paper",
+    ink_mode: str | None = None,
+) -> str:
+    """Single shared `.mk-svg-frame` card emitter wired to `<wn-media-viewer>`."""
+    paper_label = label or posixpath.basename(src)
+    initial_src = src
+    initial_label = paper_label
+    initial_canvas = default_canvas
+    extra_attrs = ""
+    show_theme_toggle = False
+
+    if dark_src:
+        d_label = dark_label or posixpath.basename(dark_src)
+        extra_attrs = (
+            f' data-paper-src="{html.escape(src, quote=True)}"'
+            f' data-paper-name="{html.escape(paper_label, quote=True)}"'
+            f' data-dark-src="{html.escape(dark_src, quote=True)}"'
+            f' data-dark-name="{html.escape(d_label, quote=True)}"'
+        )
+        show_theme_toggle = True
+        if default_canvas == "dark":
+            initial_src = dark_src
+            initial_label = d_label
+    else:
+        ink = ink_mode or "color"
+        extra_attrs = f' data-svg-ink="{ink}"'
+        if ink == "mono":
+            show_theme_toggle = True
+        elif default_canvas == "dark":
+            initial_canvas = "paper"
+
+    controls: list[str] = []
+    if show_theme_toggle:
+        paper_active = ' data-active="true"' if initial_canvas == "paper" else ""
+        dark_active = ' data-active="true"' if initial_canvas == "dark" else ""
+        controls.append(f'<button type="button" data-svg-canvas="paper"{paper_active}>Paper</button>')
+        controls.append(f'<button type="button" data-svg-canvas="dark"{dark_active}>Dark</button>')
+    controls.append('<button type="button" data-svg-zoom="true" title="Open interactive pan & zoom viewer">Zoom / Pan</button>')
+    controls.append(f'<a href="{html.escape(initial_src, quote=True)}" target="_blank" rel="noopener">Open SVG</a>')
+
+    return (
+        f'<div class="mk-svg-frame" data-canvas="{initial_canvas}"{extra_attrs}>'
+        '<div class="mk-svg-bar">'
+        f"<span>{html.escape(initial_label)}</span>"
+        f'<div>{" ".join(controls)}</div>'
+        "</div>"
+        f'<div class="mk-svg-canvas"><img src="{html.escape(initial_src, quote=True)}" alt="{html.escape(alt, quote=True)}"></div>'
+        "</div>"
+    )
 
 
 def _upgrade_svg_frames(
@@ -849,34 +909,29 @@ def _upgrade_svg_frames(
     """Wrap standalone SVG ``<p><img ...></p>`` blocks in interactive ``.mk-svg-frame`` cards."""
 
     def _replace(match: re.Match[str]) -> str:
-        src = match.group(1)
-        alt = match.group(2)
-        label = posixpath.basename(src)
-        pair_attrs = ""
+        attrs = dict(_IMG_ATTR_RE.findall(match.group(1)))
+        src = attrs.get("src", "")
+        alt = attrs.get("alt", "")
+        if not src:
+            return match.group(0)
+        dark_src: str | None = None
+        ink_mode: str | None = None
         if out_dir is not None and dest_rel and not src.startswith(("http://", "https://", "data:")):
+            page_dir = (out_dir / dest_rel).parent
+            svg_file = (page_dir / src).resolve()
             stem, ext = posixpath.splitext(src)
             if not stem.endswith("_dark"):
-                dark_src = f"{stem}_dark{ext}"
-                page_dir = (out_dir / dest_rel).parent
-                if (page_dir / dark_src).is_file():
-                    dark_label = posixpath.basename(dark_src)
-                    pair_attrs = (
-                        f' data-paper-src="{html.escape(src, quote=True)}"'
-                        f' data-paper-name="{html.escape(label, quote=True)}"'
-                        f' data-dark-src="{html.escape(dark_src, quote=True)}"'
-                        f' data-dark-name="{html.escape(dark_label, quote=True)}"'
-                    )
-        return (
-            f'<div class="mk-svg-frame" data-canvas="paper"{pair_attrs}>'
-            '<div class="mk-svg-bar">'
-            f"<span>{html.escape(label)}</span>"
-            "<div>"
-            '<button type="button" data-svg-canvas="paper" data-active="true">Paper</button> '
-            '<button type="button" data-svg-canvas="dark">Dark</button> '
-            f'<a href="{src}" target="_blank">Open SVG</a>'
-            "</div></div>"
-            f'<div class="mk-svg-canvas"><img src="{src}" alt="{alt}"></div>'
-            "</div>"
+                candidate = f"{stem}_dark{ext}"
+                if (page_dir / candidate).is_file():
+                    dark_src = candidate
+            if dark_src is None and svg_file.is_file():
+                ink_mode = _svg_ink_mode(svg_file)
+        return _render_svg_frame(
+            src,
+            alt,
+            dark_src=dark_src,
+            default_canvas="paper",
+            ink_mode=ink_mode,
         )
 
     return _STANDALONE_SVG_IMG_RE.sub(_replace, rendered_html)
@@ -1112,7 +1167,7 @@ def build_site(
     for ex in examples:
         preview_dir = out_dir / "examples" / "previews" / ex.example_id
         detail_parts: list[str] = [
-            f'<p class="eyebrow"><a href="index.html">Examples Showcase</a> / {html.escape(ex.example_id)}</p>',
+            f'<p class="eyebrow"><a href="index.html">Examples</a> / {html.escape(ex.example_id)}</p>',
             f"<h1>{html.escape(ex.title)}</h1>",
             f'<p class="mk-lead">{html.escape(ex.summary)}</p>',
         ]
@@ -1130,56 +1185,97 @@ def build_site(
             )
         detail_toc: list[TocEntry] = []
 
+        model_dir = repo_root / "assets" / "models" / ex.example_id
+        preview_glbs = sorted(model_dir.glob("*.glb")) if model_dir.is_dir() else []
+        em_wasm = repo_root / "assets" / "wasm" / "thunderscope_em_wasm.wasm"
+        has_em_wasm = ex.example_id == "thunderscope_impedance_solver" and em_wasm.is_file()
         default_canvas = (
             "dark"
             if any(a in _DARK_DEFAULT_AREAS for a in ex.areas)
             else "paper"
         )
-        if ex.preview_svgs:
+        if ex.preview_svgs or preview_glbs or has_em_wasm:
             preview_dir.mkdir(parents=True, exist_ok=True)
             detail_toc.append(TocEntry(2, "output-previews", "Output Previews"))
             detail_parts.append('<h2 id="output-previews">Output Previews</h2>')
-            for svg_path in ex.preview_svgs:
+            if has_em_wasm or preview_glbs:
+                detail_parts.append(
+                    '<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>'
+                )
+            if has_em_wasm:
+                detail_parts.append(
+                    '<script type="module" src="../assets/wn-fdtd-3d-viewer.js"></script>'
+                )
+                detail_parts.append(
+                    '<wn-fdtd-3d-viewer wasm="../assets/wasm/thunderscope_em_wasm.wasm" lvds="../assets/wasm/thunderscope_lvds_3d.json"></wn-fdtd-3d-viewer>'
+                )
+                detail_parts.append(
+                    '<script type="module" src="../assets/wn-em-solver.js"></script>'
+                )
+                detail_parts.append(
+                    '<wn-em-solver wasm="../assets/wasm/thunderscope_em_wasm.wasm"></wn-em-solver>'
+                )
+            if preview_glbs:
+                detail_parts.append(
+                    '<script type="module" src="../assets/wn-glb-viewer.js"></script>'
+                )
+                for glb_path in preview_glbs:
+                    glb_url = f"../assets/models/{ex.example_id}/{glb_path.name}"
+                    detail_parts.append(
+                        f'<wn-glb-viewer src="{html.escape(glb_url, quote=True)}" label="{html.escape(glb_path.name, quote=True)}"></wn-glb-viewer>'
+                    )
+            def _render_example_svg(svg_path: Path) -> str:
                 shutil.copy2(svg_path, preview_dir / svg_path.name)
                 svg_url = f"previews/{ex.example_id}/{svg_path.name}"
                 dark_path = svg_path.with_name(f"{svg_path.stem}_dark.svg")
-                pair_attrs = ""
-                initial_src = svg_url
-                initial_label = svg_path.name
-                initial_canvas = default_canvas
+                dark_url: str | None = None
+                dark_label: str | None = None
+                ink_mode: str | None = None
                 if dark_path.is_file():
                     shutil.copy2(dark_path, preview_dir / dark_path.name)
                     dark_url = f"previews/{ex.example_id}/{dark_path.name}"
-                    pair_attrs = (
-                        f' data-paper-src="{html.escape(svg_url, quote=True)}"'
-                        f' data-paper-name="{html.escape(svg_path.name, quote=True)}"'
-                        f' data-dark-src="{html.escape(dark_url, quote=True)}"'
-                        f' data-dark-name="{html.escape(dark_path.name, quote=True)}"'
-                    )
-                    if default_canvas == "dark":
-                        initial_src = dark_url
-                        initial_label = dark_path.name
+                    dark_label = dark_path.name
                 else:
-                    ink = _svg_ink_mode(svg_path)
-                    pair_attrs = f' data-svg-ink="{ink}"'
-                    if ink == "color" and default_canvas == "dark":
-                        # Keep color SVGs without dark pairs legible on their native paper canvas unless toggled.
-                        initial_canvas = "paper"
-                paper_active = ' data-active="true"' if initial_canvas == "paper" else ""
-                dark_active = ' data-active="true"' if initial_canvas == "dark" else ""
-                frame_html = (
-                    f'<div class="mk-svg-frame" data-canvas="{initial_canvas}"{pair_attrs}>'
-                    '<div class="mk-svg-bar">'
-                    f"<span>{html.escape(initial_label)}</span>"
-                    "<div>"
-                    f'<button type="button" data-svg-canvas="paper"{paper_active}>Paper</button> '
-                    f'<button type="button" data-svg-canvas="dark"{dark_active}>Dark</button> '
-                    f'<a href="{html.escape(initial_src, quote=True)}" target="_blank">Open SVG</a>'
-                    "</div></div>"
-                    f'<div class="mk-svg-canvas"><img src="{html.escape(initial_src, quote=True)}" alt="{html.escape(ex.title, quote=True)}"></div>'
-                    "</div>"
+                    ink_mode = _svg_ink_mode(svg_path)
+                return _render_svg_frame(
+                    svg_url,
+                    ex.title,
+                    label=svg_path.name,
+                    dark_src=dark_url,
+                    dark_label=dark_label,
+                    default_canvas=default_canvas,
+                    ink_mode=ink_mode,
                 )
-                detail_parts.append(frame_html)
+
+            svg_by_stem = {p.stem: p for p in ex.preview_svgs}
+            consumed_stems: set[str] = set()
+            for svg_path in ex.preview_svgs:
+                stem = svg_path.stem
+                if stem in consumed_stems:
+                    continue
+                if stem.endswith("_after") and f"{stem[:-6]}_before" in svg_by_stem:
+                    before_p = svg_by_stem[f"{stem[:-6]}_before"]
+                    consumed_stems.add(stem)
+                    consumed_stems.add(before_p.stem)
+                    detail_parts.append(
+                        '<div class="mk-compare-pair">'
+                        f"{_render_example_svg(before_p)}"
+                        f"{_render_example_svg(svg_path)}"
+                        "</div>"
+                    )
+                elif stem.endswith("_before") and f"{stem[:-7]}_after" in svg_by_stem:
+                    after_p = svg_by_stem[f"{stem[:-7]}_after"]
+                    consumed_stems.add(stem)
+                    consumed_stems.add(after_p.stem)
+                    detail_parts.append(
+                        '<div class="mk-compare-pair">'
+                        f"{_render_example_svg(svg_path)}"
+                        f"{_render_example_svg(after_p)}"
+                        "</div>"
+                    )
+                else:
+                    consumed_stems.add(stem)
+                    detail_parts.append(_render_example_svg(svg_path))
 
         if ex.doc:
             doc_path = repo_root / "examples" / ex.doc
@@ -1194,7 +1290,13 @@ def build_site(
                     ),
                     strip_first_h1=True,
                 )
-                detail_parts.append(rendered.html)
+                detail_parts.append(
+                    _upgrade_svg_frames(
+                        rendered.html,
+                        dest_rel=f"examples/{ex.example_id}.html",
+                        out_dir=out_dir,
+                    )
+                )
                 detail_toc.extend(rendered.toc)
 
         if ex.entrypoint:
@@ -1221,14 +1323,14 @@ def build_site(
 
     write_html(
         "examples/index.html",
-        title="Examples Showcase",
+        title="Examples",
         section="examples",
         body_html=_render_examples_gallery(examples),
         toc=(
-            TocEntry(2, "featured-showcase", "Featured Showcase"),
+            TocEntry(2, "featured-examples", "Featured Examples"),
             TocEntry(2, "all-examples", "All Examples"),
         ),
-        keywords="examples showcase svg virtual layers fab gerber impedance hello world micro-step",
+        keywords="examples svg virtual layers fab gerber impedance hello world micro-step",
     )
 
     # 5. Release Notes Index + Per-Release Pages with Pager

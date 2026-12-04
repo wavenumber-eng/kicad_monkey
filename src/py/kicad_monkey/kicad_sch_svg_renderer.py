@@ -101,6 +101,11 @@ class KiCadSvgRenderOptions:
     # public ``to_svg(fill=..., stroke=..., black_and_white=False)`` API.
     default_fill_color: str | None = None
     default_stroke_color: str | None = None
+    # Optional per-layer colour map keyed by KiCad layer name (e.g.
+    # ``{"F.Cu": "#C83434", "F.SilkS": "#0F172A", "User.1": "#0284C7"}``).
+    # Active when ``black_and_white`` is False so PCB/footprint renders can
+    # distinguish pads, silkscreen, fab, courtyard, and User.* layers.
+    layer_colors: dict[str, str] | None = None
     # Optional PCB layer filter.  ``None`` renders all layers; a sequence
     # restricts IR rendering to matching PCB layers such as ``F.Cu`` or
     # ``F.SilkS``. Schematic rendering ignores this unless records carry

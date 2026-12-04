@@ -18,9 +18,9 @@ same geometry is shared consistently across:
 - **CLI workflows** (`kcr fab`, `kcr vdoc`, `kcr pcb-svg`, and `kcr toon`)
 - **Native KiCad `User.*` baking** (`pcb.bake_virtual_layers(...)` / `bake_virtual_layers_to_pcb`)
 
-![Composite virtual fab layers rendered on the 34-component KiCad 10 showcase board](../assets/images/virtual_layers/virtual_composite.svg)
+![Composite virtual fab layers rendered on the 34-component KiCad 10 reference board](../assets/images/virtual_layers/virtual_composite.svg)
 
-*Composite `kcr pcb-svg` view of the real `virtual_fab_layers.kicad_pcb` KiCad 10 showcase board (`92.71 × 56.39 mm`, 34 footprints, **24 embedded 3D STEP models**, 7 interior cutouts) combining `BOARD_OUTLINE`, `VIRTUAL_CUTOUTS`, `F.Cu`, `DRILLS`, `SLOTS`, `F.SilkS`, `ASSEMBLY_HLR_TOP` (3D STEP HLR), `ILLUSTRATION_TOP` (translucent 3D models), `ASSEMBLY_DESIGNATORS_TOP`, `PIN1_TOP`, `DIODES_TOP`, `CAPACITORS_TOP`, `INDUCTORS_TOP`, and `RESISTORS_TOP`. Use **Paper** (`pcb-svg` palette) or **Dark** (karashi-yellow designators) on any card, or click to pan, zoom, and copy.*
+*Composite `kcr pcb-svg` view of `virtual_fab_layers.kicad_pcb` (`92.71 × 56.39 mm`, 34 footprints, **24 embedded 3D STEP models**, 7 interior cutouts) combining `BOARD_OUTLINE`, `VIRTUAL_CUTOUTS`, `F.Cu`, `DRILLS`, `SLOTS`, `F.SilkS`, `ASSEMBLY_HLR_TOP` (3D STEP HLR), `ILLUSTRATION_TOP` (translucent 3D models), `ASSEMBLY_DESIGNATORS_TOP`, `PIN1_TOP`, `DIODES_TOP`, `CAPACITORS_TOP`, `INDUCTORS_TOP`, and `RESISTORS_TOP`. Use **Paper** (`pcb-svg` palette) or **Dark** (karashi-yellow designators) on any card, or click to pan, zoom, and copy.*
 
 ## Supported Virtual Layer Keys
 
@@ -296,7 +296,7 @@ Define `"virtual_layers"` once in `fab.jsonc` beside your board or project:
 
 Sibling Python `kcr vdoc` (`vdoc.jsonc`), `kcr pcb-svg`, and `kcr toon`
 automatically inherit `fab.jsonc`'s `"virtual_layers"` block read-only and
-merge any tool-local overrides cleanly on top. *(See
+merge any tool-local overrides on top. *(See
 [Python vs Native Rust Parity](#python-vs-native-rust-kicad-monkey-fab-parity)
 and [Python API vs `fab.jsonc` Defaults](#python-api-vs-fabjsonc-defaults)
 below.)*
@@ -312,9 +312,9 @@ clipped parallel vector hatch lines, and an automatically fitted `"CUTOUT"`
 label with a cleared hatch window. Supports rectangles, circles, concave
 L/T/U/C shapes, and narrow slots.
 
-![Board Cutouts virtual layer on the KiCad showcase board](../assets/images/virtual_layers/virtual_cutouts.svg)
+![Board Cutouts virtual layer on the KiCad reference board](../assets/images/virtual_layers/virtual_cutouts.svg)
 
-*`CUTOUTS` on `virtual_fab_layers.kicad_pcb`: 7 real interior `Edge.Cuts` cutouts — rectangular opening, composite opening with circular feature, and narrow vertical/horizontal slots including intersecting slots automatically boolean-unioned into one seamless `+` cutout — with 45° clipped hatching and cleared `"CUTOUT"` callout windows.*
+*`CUTOUTS` on `virtual_fab_layers.kicad_pcb`: 7 interior `Edge.Cuts` cutouts (rectangular opening, composite opening with circular feature, and narrow vertical/horizontal slots including intersecting slots boolean-unioned into a single `+` cutout) with 45° clipped hatching and cleared `"CUTOUT"` callout windows.*
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -340,9 +340,9 @@ unifying IC/connector Pin 1 markers, diode `A`/`K` labels, polarized capacitor
 `+`/`-` labels, explicit `POSITIVE_PAD`/`NEGATIVE_PAD` callouts, and polarized
 inductor markers onto one consistent layer.
 
-![Pin 1 and polarity virtual layer rendered on the KiCad showcase board](../assets/images/virtual_layers/virtual_pin1.svg)
+![Pin 1 and polarity virtual layer rendered on the KiCad reference board](../assets/images/virtual_layers/virtual_pin1.svg)
 
-*`PIN1_TOP` (`style="dot"`) on `virtual_fab_layers.kicad_pcb`: SOT-23 `U1`, 45°-rotated LQFP-64 `U2`, 64-ball BGA `U3` (`A1` grid pad fill), USB-C/SMA/header/Tag-Connect connectors `J1`–`J7`, polarized inductor `L2`, polarized capacitors `C1`/`C2` (`+`/`-`), and diodes/LEDs `D1`, `D2`, `D4`, `D5`, `D7`–`D11` (`A`/`K`), while non-polarized MLCC `C3`, resistor `R1`, fiducials `FID1`–`FID4`, and single-pin test points `TP1`–`TP3` stay cleanly unmarked.*
+*`PIN1_TOP` (`style="dot"`) on `virtual_fab_layers.kicad_pcb`: SOT-23 `U1`, 45°-rotated LQFP-64 `U2`, 64-ball BGA `U3` (`A1` grid pad fill), USB-C/SMA/header/Tag-Connect connectors `J1`–`J7`, polarized inductor `L2`, polarized capacitors `C1`/`C2` (`+`/`-`), and diodes/LEDs `D1`, `D2`, `D4`, `D5`, `D7`–`D11` (`A`/`K`), while non-polarized MLCC `C3`, resistor `R1`, fiducials `FID1`–`FID4`, and single-pin test points `TP1`–`TP3` stay unmarked.*
 
 #### Four Pin 1 Styles & Pure Geometric `knockout=True`
 
@@ -406,7 +406,7 @@ rays. Multi-pin parts without explicit `CATHODE_PAD`/`ANODE_PAD` (like multi-pad
 RGB LEDs `D3` and `D6`) are never given a misleading 2-pin diode glyph, while
 explicit `POSITIVE_PAD` properties still render `+` on `PIN1_TOP`.
 
-![Diode Orientation virtual layer rendered on the KiCad showcase board](../assets/images/virtual_layers/virtual_diodes.svg)
+![Diode Orientation virtual layer rendered on the KiCad reference board](../assets/images/virtual_layers/virtual_diodes.svg)
 
 *`DIODES_TOP` paired with `PIN1_TOP`: colour-coded 0603 LEDs (`D1` yellow, `D2` red, `D4` blue, `D5` green), 45°-rotated SMB TVS `D8` (`SMBJ100A`), Schottky `D10` (`1N5819HW-7-F`), Zener `D11` (`BZT52C5V6-7-F`), standard rectifier `D9` (`1N4148W-13-F`), and 3-pin SOT-23 `D7` (`BAL99-7` via `DiodeOverride(anode_pad="1", cathode_pad="3")`), while multi-pad RGB LED `D6` stays free of misleading 2-pin diode glyphs.*
 
@@ -429,9 +429,9 @@ explicit `POSITIVE_PAD` properties still render `+` on `PIN1_TOP`.
 ### Passive Component Layers (`CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`)
 
 Three dedicated passive virtual layers render schematic-grade symbols scaled
-cleanly from pad center to pad center:
+from pad center to pad center:
 
-![Capacitors, Inductors, and Resistors virtual layers on the KiCad showcase board](../assets/images/virtual_layers/virtual_passives.svg)
+![Capacitors, Inductors, and Resistors virtual layers on the KiCad reference board](../assets/images/virtual_layers/virtual_passives.svg)
 
 *`CAPACITORS_TOP`, `INDUCTORS_TOP`, and `RESISTORS_TOP` (`visibility_mode="all"`): polarized tantalum `C1` (`10µF`) and aluminum electrolytic `C2` (`100µF`, flat positive plate, curved negative plate, `+` sign), MLCC ceramic `C3` (`1µF`, parallel plates), power inductors `L1` (non-polarized) and `L2` (polarized 4-lobe coil with pin 1 start dot), and 45°-rotated IEEE zig-zag resistor `R1` (`10kΩ`).*
 
@@ -488,11 +488,11 @@ cleanly from pad center to pad center:
 
 ### Assembly Outlines & Designators (`ASSEMBLY_OUTLINES_*` & `ASSEMBLY_DESIGNATORS_*`)
 
-Synthesizes crisp assembly drawings from each footprint's 3D STEP HLR
+Generates assembly drawings from each footprint's 3D STEP HLR
 projection (supporting bottom-side mirroring and non-unit scale), falling back
-cleanly to single-pad outlines (for fiducials and test points) or pad envelopes
+to single-pad outlines (for fiducials and test points) or pad envelopes
 (and `F.Fab`/`B.Fab` in Rust `kicad-monkey-fab`), then fits each component's
-reference designator cleanly inside its outline using cutout-aware multi-center
+reference designator inside its outline using cutout-aware multi-center
 placement (preferring horizontal `0°` on ties and upright `+90°` top / `-90°`
 bottom on vertical parts; oblique component angles such as `45°` keep
 square-ish parts horizontal at `0°` unless their aspect ratio `long / short`
@@ -504,7 +504,7 @@ meets `oblique_min_aspect_ratio`, default `1.2`).
 > fall back to external `.step`/`.stp` files (plus `.wrl` → `.step`/`.stp`
 > siblings) resolved via KiCad `kicad_common.json` path variables and process
 > environment variables. Footprints without a resolved STEP model fall back
-> cleanly to single-pad or pad-envelope outlines.
+> to single-pad or pad-envelope outlines.
 >
 > - **Inspect preferences**: `kcr kicad prefs` lists resolved `${KICAD*_3DMODEL_DIR}`
 >   and user 3D model paths.
@@ -554,7 +554,7 @@ land using either vector stroke glyphs or outlined TrueType glyphs, with
 optional pure geometric `knockout=True` (boolean subtraction preserving counter
 islands inside `A`, `B`, `D`, `0`, `6`, `8`) and three orientation policies.
 
-![Pad Designator Labels full-board overview on the KiCad showcase board](../assets/images/virtual_layers/virtual_pad_labels.svg)
+![Pad Designator Labels full-board overview on the KiCad reference board](../assets/images/virtual_layers/virtual_pad_labels.svg)
 
 *Full-board overview — `PAD_LABELS_TOP` (`font_mode="stroke"`, `orientation="pad"`).*
 
@@ -678,12 +678,12 @@ so labels read left-to-right when viewed from the bottom of the board.
 - `scope="interior"` keeps cutouts strictly inside the outer board boundary
   (`> 100 nm` clearance from the outer ring, excluding board-edge notches).
 - Overlapping or crossing `Edge.Cuts` cutouts are **boolean-unioned** first so
-  intersecting routed slots become one seamless region.
+  intersecting routed slots become a single region.
 - Parallel vector hatch lines at `hatch_angle_deg` (`45°`) and `hatch_pitch_mm`
   (`1.0 mm`) are clipped to each unified cutout polygon.
 - The callout label (`"CUTOUT"`) is inset `0.15 mm` from walls and fitted using
   a 15-slice horizontal/vertical medial-chord scanline, 4-step hill-climb, and
-  arm recentering (so concave L/T/U/C shapes fit cleanly), with dominant
+  arm recentering (so concave L/T/U/C shapes fit properly), with dominant
   diagonal-edge orientation detection (`>= 35%` of max edge length, `>= 10°`
   off-axis). Cutouts where fitted height falls below `0.25 mm` omit the label;
   otherwise a `±22%` padded rectangular hatch window is cleared around the text.
@@ -727,7 +727,7 @@ so labels read left-to-right when viewed from the bottom of the board.
 - **Passives (`CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`)**: Construct an
   oriented `InterPadFrame` spanning **pad center to pad center** between the
   two terminal pads so parallel/curved capacitor plates, 4-lobe inductor coils,
-  and IEEE zig-zag / IEC box resistors align cleanly along the component axis.
+  and IEEE zig-zag / IEC box resistors align along the component axis.
   Cross-family prefix guards prevent e.g. a resistor mentioning `"LED"` in its
   value/description from matching `DIODES_*`.
 
@@ -789,7 +789,7 @@ dataclass defaults for ready-to-use manufacturing output:
 ## Baking Virtual Layers To Native KiCad `F.Fab` / `B.Fab` / `User.*` Layers (`vdoc`)
 
 `kicad_monkey.fab` includes a collision-guarded native KiCad baking engine,
-also exposed through the turnkey [`kcr vdoc`](cli/commands/vdoc.md) command
+also exposed through [`kcr vdoc`](cli/commands/vdoc.md)
 (which shares its safe documentation-layer cleanup engine with `kcr pcb clean`):
 
 - **Three built-in layout presets** (`resolve_vdoc_preset_layer_map(preset)` / `vdoc.jsonc` `"layer_preset"` / `--preset`):
@@ -843,7 +843,7 @@ else:
         print(f"{layer_rep.virtual_key} -> {layer_rep.kicad_layer} ({layer_rep.items_written} items)")
     pcb.save("virtual_fab_layers_vdoc.kicad_pcb")
 
-# Strip baked virtual layers cleanly later
+# Strip baked virtual layers later
 removed = clear_baked_virtual_layers(pcb)
 ```
 
@@ -852,7 +852,7 @@ removed = clear_baked_virtual_layers(pcb)
 `kcr vdoc` and `k3 vdoc` also accept a standalone `.kicad_mod` footprint or an entire `.pretty` footprint library directory, backed by `bake_virtual_layers_to_footprint(fp, options=BakeFootprintVirtualLayersOptions(...))` in `kicad_monkey.fab`:
 
 - Synthesizes footprint-local assembly outlines on `F.Fab` plus optional Pin 1, diode, capacitor, inductor, and resistor symbols onto configurable `User.*` layers (`DEFAULT_FOOTPRINT_VIRTUAL_LAYERS`).
-- Pass `--fab-only` (alias `--outlines-only`) on the CLI — or `layers=("ASSEMBLY_OUTLINES_TOP",)` in Python — to bake clean `F.Fab` component outlines without adding passive/diode/Pin 1 symbols.
+- Pass `--fab-only` (alias `--outlines-only`) on the CLI (or `layers=("ASSEMBLY_OUTLINES_TOP",)` in Python) to bake `F.Fab` component outlines without adding passive/diode/Pin 1 symbols.
 - Honors the same documentation-layer cleanup guard (`--clean` / `--no-clean` / `--clean-only` / `--clear-only`) while protecting pads, courtyards (`*.CrtYd`), silkscreen, copper, and 3D models.
 
 ### Inspecting `VirtualLayerResult` Directly
@@ -880,4 +880,4 @@ print(
 
 - [Fab & `KiCadFabView`](fab.md) — Gerber X2, Excellon NC Drill, IPC-2581B, SVG, PnP/BOM, and Micro-STEP
 - [CLI Fabrication Guide (`kcr fab`, `kcr vdoc`)](cli/fab.md)
-- [34-Part Virtual Fab Layers Showcase Example](../examples/fab_virtual_layers/README.md)
+- [34-Part Virtual Fab Layers Example](../examples/fab_virtual_layers/README.md)

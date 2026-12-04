@@ -126,7 +126,7 @@ Unlike `kcr pcb-svg`, `kcr toon` does **not** write generated per-board `compone
    - If `--side top` or `--side bottom` is also passed and does not match the footprint's mounted side, `kcr toon` aborts with an error (`footprint is outside requested --side`).
    - One-footprint views automatically strip board-level tokens (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_CUTOUTS`, `BOARD_OUTLINE`) and board-level graphics/tracks/zones, framing with a 3 mm margin around the isolated part.
 4. **`--assembly` layer injection**:
-   - Injects `ASSEMBLY_DESIGNATORS_TOP` (or `_BOTTOM`) immediately **after** `ILLUSTRATION_TOP` (or `_BOTTOM`) in the view's token list if not already present — ensuring designators draw crisply on top of 3D component bodies.
+   - Injects `ASSEMBLY_DESIGNATORS_TOP` (or `_BOTTOM`) immediately **after** `ILLUSTRATION_TOP` (or `_BOTTOM`) in the view's token list if not already present, ensuring designators draw on top of 3D component bodies.
 5. **View uniqueness & strict boolean validation**:
    - Each requested side (`top`, `bottom`) must resolve to **at most one** enabled view (matched by view name `top`/`toon_top`/`toon-top` or side tokens); multiple enabled views for the same side fail with an error, and zero enabled views also fail.
    - Unlike `kcr pcb-svg`'s permissive boolean coercion, `toon.config` enforces **strict JSON booleans** (`true`/`false`, never `0`/`1`/strings) for `enabled`, `mirror`, and `mirror_bottom_view`.

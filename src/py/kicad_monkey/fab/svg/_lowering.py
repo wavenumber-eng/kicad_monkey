@@ -1294,6 +1294,21 @@ class _Board:
         if key == HOLES_KEY:
             self.add_holes(colour)
             return
+        if key == "PROFILE" and self.profile is not None:
+            mask_id = f"fab-profile-{len(self.groups)}"
+            elements = svg_profile_elements(
+                view, replace(options, color=colour), mask_id=mask_id
+            )
+            self.groups.extend(
+                [
+                    '<g data-key="PROFILE" data-layer="Edge.Cuts" data-role="profile" data-side="none" data-polarity="positive">',
+                    *elements,
+                    "</g>",
+                ]
+            )
+            self.boxes.append(_shape_bounds(self.profile.outer))
+            self.written += 1 + len(self.profile.cutouts)
+            return
         from kicad_monkey.fab.virtual import build_virtual_layer, is_virtual_layer_key
 
         if is_virtual_layer_key(key):

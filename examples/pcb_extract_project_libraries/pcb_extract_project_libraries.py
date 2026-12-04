@@ -25,6 +25,20 @@ OUT_DIR = HERE / "output"
 PRETTY_DIR = OUT_DIR / "hlr_local.pretty"
 SYM_LIB_PATH = OUT_DIR / "hlr_local.kicad_sym"
 
+_PAPER_FP_COLORS: dict[str, str] = {
+    "F.Cu": "#C83434",
+    "F.SilkS": "#0F172A",
+    "F.Fab": "#0284C7",
+    "F.CrtYd": "#7C3AED",
+}
+
+_DARK_FP_COLORS: dict[str, str] = {
+    "F.Cu": "#F87171",
+    "F.SilkS": "#F8FAFC",
+    "F.Fab": "#38BDF8",
+    "F.CrtYd": "#C4B5FD",
+}
+
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -69,21 +83,29 @@ def main() -> None:
     preview_files: list[str] = []
     if written_mods:
         fp = KiCadFootprint.from_file(written_mods[0])
-        fp_paper = fp.to_svg(black_and_white=False, options=KiCadSvgRenderOptions(background_color="#FFFFFF"))
+        fp_paper = fp.to_svg(
+            fill="#334155",
+            stroke="#334155",
+            black_and_white=False,
+            options=KiCadSvgRenderOptions(
+                background_color="#FFFFFF",
+                layer_colors=_PAPER_FP_COLORS,
+            ),
+        )
         fp_dark = fp.to_svg(
-            fill="#E2E8F0",
-            stroke="#E2E8F0",
+            fill="#CBD5E1",
+            stroke="#CBD5E1",
             black_and_white=False,
             options=KiCadSvgRenderOptions(
                 background_color="#11161D",
-                color_overrides={"F.SilkS": "#F8FAFC", "F.Fab": "#94A3B8", "F.CrtYd": "#38BDF8"},
+                layer_colors=_DARK_FP_COLORS,
             ),
         )
         (OUT_DIR / f"footprint_{written_mods[0].stem}.svg").write_text(fp_paper, encoding="utf-8")
         (OUT_DIR / f"footprint_{written_mods[0].stem}_dark.svg").write_text(fp_dark, encoding="utf-8")
         preview_files.extend([f"footprint_{written_mods[0].stem}.svg", f"footprint_{written_mods[0].stem}_dark.svg"])
 
-    for sym_name, units in sym_lib.to_svg().items():
+    for sym_name, units in sym_lib.to_svg(style=1).items():
         safe = sym_name.replace(":", "_").replace("/", "_")
         for unit_idx, svg_text in units.items():
             suffix = "" if len(units) == 1 else f"_unit{unit_idx}"

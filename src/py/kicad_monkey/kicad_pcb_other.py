@@ -902,26 +902,61 @@ class StackupLayer:
     @classmethod
     def from_sexp(cls, sexp: list) -> 'StackupLayer':
         name = unquote_string(sexp[1])
-        reader = SexpReader(sexp, start_index=2)
-        type_name = unquote_string(reader.take_value('type', ''))
+        # KiCad splits multi-ply dielectrics with bare `addsublayer` tokens
+        # inside `(layer ...)`; parse each group independently so sublayer
+        # thicknesses do not clobber the primary ply and total thickness is preserved.
+        groups: list[list] = [[]]
+        for item in sexp[2:]:
+            if isinstance(item, str) and not isinstance(item, QuotedString) and item == 'addsublayer':
+                groups.append([])
+            else:
+                groups[-1].append(item)
 
-        color_raw = reader.take_value('color')
-        color = unquote_string(color_raw) if color_raw is not None else None
-        material_raw = reader.take_value('material')
-        material = unquote_string(material_raw) if material_raw is not None else None
-        epsilon_r = reader.take_value('epsilon_r')
-        loss_tangent = reader.take_value('loss_tangent')
+        def _parse_group(items: list) -> tuple[str, Optional[str], Optional[str], Optional[float], Optional[float], float, bool, bool, list]:
+            r = SexpReader(['layer', *items], start_index=1)
+            tn = unquote_string(r.take_value('type', ''))
+            col_raw = r.take_value('color')
+            col = unquote_string(col_raw) if col_raw is not None else None
+            mat_raw = r.take_value('material')
+            mat = unquote_string(mat_raw) if mat_raw is not None else None
+            eps = r.take_value('epsilon_r')
+            lt = r.take_value('loss_tangent')
+            th = 0.0
+            th_locked = False
+            th_elem = r.take_last('thickness')
+            if th_elem is not None:
+                if len(th_elem) < 2:
+                    raise ValueError("Stackup thickness requires a finite numeric value")
+                th = float(th_elem[1])
+                if not math.isfinite(th):
+                    raise ValueError("Stackup thickness requires a finite numeric value")
+                th_locked = 'locked' in th_elem
+            return (
+                tn,
+                col,
+                mat,
+                float(eps) if eps is not None else None,
+                float(lt) if lt is not None else None,
+                th,
+                th_locked,
+                th_elem is not None,
+                r.remaining(),
+            )
 
-        thickness = 0.0
-        thickness_locked = False
-        thickness_elem = reader.take_last('thickness')
-        if thickness_elem is not None:
-            if len(thickness_elem) < 2:
-                raise ValueError("Stackup thickness requires a finite numeric value")
-            thickness = float(thickness_elem[1])
-            if not math.isfinite(thickness):
-                raise ValueError("Stackup thickness requires a finite numeric value")
-            thickness_locked = 'locked' in thickness_elem
+        type_name, color, material, epsilon_r, loss_tangent, thickness, thickness_locked, has_thickness, unknown = _parse_group(groups[0])
+        sublayers: list[StackupLayerSubLayer] = []
+        for sub_items in groups[1:]:
+            _, s_col, s_mat, s_eps, s_lt, s_th, s_locked, _, _ = _parse_group(sub_items)
+            sublayers.append(
+                StackupLayerSubLayer(
+                    thickness=s_th,
+                    thickness_locked=s_locked,
+                    material=s_mat,
+                    epsilon_r=s_eps,
+                    loss_tangent=s_lt,
+                    color=s_col,
+                )
+            )
 
         return cls(
             name=name,
@@ -929,17 +964,18 @@ class StackupLayer:
             thickness=thickness,
             thickness_locked=thickness_locked,
             material=material,
-            epsilon_r=float(epsilon_r) if epsilon_r is not None else None,
-            loss_tangent=float(loss_tangent) if loss_tangent is not None else None,
+            epsilon_r=epsilon_r,
+            loss_tangent=loss_tangent,
             color=color,
-            has_thickness=thickness_elem is not None,
-            _unknown_sexp=reader.remaining(),
+            sublayers=sublayers,
+            has_thickness=has_thickness,
+            _unknown_sexp=unknown,
         )
 
     def to_sexp(self) -> list:
         if not math.isfinite(self.thickness) or self.thickness < 0:
             raise ValueError("Stackup thickness must be finite and nonnegative")
-        result = ['layer', QuotedString(self.name), ['type', QuotedString(self.type_name)]]
+        result: list = ['layer', QuotedString(self.name), ['type', QuotedString(self.type_name)]]
 
         if self.color:
             result.append(['color', QuotedString(self.color)])
@@ -958,6 +994,22 @@ class StackupLayer:
 
         if self.loss_tangent is not None:
             result.append(['loss_tangent', _RoundTripFloat(self.loss_tangent)])
+
+        for sub in self.sublayers:
+            result.append('addsublayer')
+            if sub.color:
+                result.append(['color', QuotedString(sub.color)])
+            if sub.thickness > 0:
+                sub_th: list = ['thickness', sub.thickness]
+                if sub.thickness_locked:
+                    sub_th.append('locked')
+                result.append(sub_th)
+            if sub.material:
+                result.append(['material', QuotedString(sub.material)])
+            if sub.epsilon_r is not None:
+                result.append(['epsilon_r', _RoundTripFloat(sub.epsilon_r)])
+            if sub.loss_tangent is not None:
+                result.append(['loss_tangent', _RoundTripFloat(sub.loss_tangent)])
 
         append_unclaimed(result, self._unknown_sexp)
         return result

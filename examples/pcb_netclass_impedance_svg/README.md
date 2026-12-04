@@ -1,30 +1,39 @@
 # pcb_netclass_impedance_svg
 
-Load the 4-layer controlled-impedance reference project (`impedance_4layer.kicad_pro`
-and `impedance_4layer.kicad_pcb`), read `KiCadProject.net_settings.classes` and
-`netclass_assignments`, and generate per-layer Paper and Dark SVG review diagrams
-highlighting each controlled-impedance class (`RF_50OHM`, `USB_90OHM_DIFF`,
-`ETH_100OHM_DIFF` across both `F.Cu` and `B.Cu`, and `PWR_3V3`) alongside
-standalone HTML review pages.
+Load the open-source 6-layer **ThunderScope Rev 5.3** oscilloscope hardware
+design (`Thunderscope_Rev5.3.kicad_pro`, `.kicad_pcb`, and `.kicad_dru`),
+resolve wildcard net-class patterns from `KiCadProject.net_settings`, and
+generate per-layer Paper and Dark SVG review diagrams highlighting controlled-impedance
+and high-speed differential classes across both outer microstrip (`F.Cu`, `B.Cu`)
+and inner stripline (`In3.Cu`) layers alongside standalone HTML review pages.
 
 With `metadata=True`, `Fab.to_svg()` tags every copper primitive with `data-kind`
-and `data-net`. Post-processing those attributes turns a single board render into
-color-coded SI/impedance sign-off plots without duplicating geometry code.
+and `data-net`. Caching one base render per `(layer, theme)` and recoloring by
+`data-net` generates per-class SI/impedance review plots for a 1,022-footprint,
+6-layer board in a few seconds.
 
 ## What It Shows
 
-1. Reading controlled-impedance net classes from `KiCadProject.from_file()` via `KiCadProjectNetSettings` and `KiCadProjectNetClass`
-2. Identifying only the copper layers (`F.Cu`, `B.Cu`) carrying real routed `Segment` or `Arc` length per net class
-3. Rendering metadata-enriched copper + outline + drill SVGs through `Fab.to_svg(metadata=True, scale=10.0)`
-4. Recoloring elements by `data-kind` (`route`, `pad_land`, `via_land`) and `data-net` with review draw ordering for both Paper and Dark themes
-5. Writing standalone HTML review pages and `impedance_review_manifest.json`
+1. Resolving controlled-impedance net classes from both `netclass_assignments` and wildcard `netclass_patterns` (`fnmatchcase`) in `KiCadProject.net_settings`
+2. Pairing project net classes with per-layer outer/inner trace-width and differential-pair gap constraints from `.kicad_dru`
+3. Mapping an arbitrary N-layer stackup (`F.Cu`, `In1.Cu`..`In4.Cu`, `B.Cu`) dynamically via `KiCadFabView.layers()`
+4. Caching one metadata-enriched `Fab.to_svg(metadata=True)` render per `(layer, theme)` and highlighting active class traces, pads, and vias over muted background copper
+5. Writing standalone HTML review pages and `impedance_review_manifest.json` for `FE_50Z` (50 Ω front-end), `FE_100Z_Diff` (100 Ω front-end diff pairs), `LVDS_ADC` (100 Ω ADC bus), and `PCIe` (85 Ω Gen3 diff pairs on `In3.Cu` and `B.Cu`)
 
-## Input
+## Input & Hardware License
 
 ```text
-examples/assets/projects/impedance_4layer/impedance_4layer.kicad_pro
-examples/assets/projects/impedance_4layer/impedance_4layer.kicad_pcb
+examples/assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_pro
+examples/assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_pcb
+examples/assets/projects/thunderscope_rev5_3/Thunderscope_Rev5.3.kicad_dru
 ```
+
+This example uses the open-source **ThunderScope Rev 5.3** PCB by **EEVengers**
+(`https://github.com/EEVengers/ThunderScope`, commit `df2b845927f9`), licensed
+under the **CERN Open Hardware Licence Version 2 — Permissive (`CERN-OHL-P-2.0`)**.
+The full unmodified license text and upstream provenance notice are bundled
+alongside the board in
+`examples/assets/projects/thunderscope_rev5_3/LICENSE` and `SOURCE.md`.
 
 ## Run
 
@@ -37,16 +46,16 @@ uv run python examples/pcb_netclass_impedance_svg/pcb_netclass_impedance_svg.py
 ## Output
 
 ```text
-examples/pcb_netclass_impedance_svg/output/svgs/RF_50OHM_F_Cu.svg
-examples/pcb_netclass_impedance_svg/output/svgs/RF_50OHM_F_Cu_dark.svg
-examples/pcb_netclass_impedance_svg/output/svgs/USB_90OHM_DIFF_F_Cu.svg
-examples/pcb_netclass_impedance_svg/output/svgs/USB_90OHM_DIFF_F_Cu_dark.svg
-examples/pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_F_Cu.svg
-examples/pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_F_Cu_dark.svg
-examples/pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_B_Cu.svg
-examples/pcb_netclass_impedance_svg/output/svgs/ETH_100OHM_DIFF_B_Cu_dark.svg
-examples/pcb_netclass_impedance_svg/output/svgs/PWR_3V3_F_Cu.svg
-examples/pcb_netclass_impedance_svg/output/svgs/PWR_3V3_F_Cu_dark.svg
+examples/pcb_netclass_impedance_svg/output/svgs/FE_50Z_F_Cu.svg
+examples/pcb_netclass_impedance_svg/output/svgs/FE_50Z_F_Cu_dark.svg
+examples/pcb_netclass_impedance_svg/output/svgs/FE_100Z_Diff_F_Cu.svg
+examples/pcb_netclass_impedance_svg/output/svgs/FE_100Z_Diff_F_Cu_dark.svg
+examples/pcb_netclass_impedance_svg/output/svgs/LVDS_ADC_F_Cu.svg
+examples/pcb_netclass_impedance_svg/output/svgs/LVDS_ADC_F_Cu_dark.svg
+examples/pcb_netclass_impedance_svg/output/svgs/PCIe_In3_Cu.svg
+examples/pcb_netclass_impedance_svg/output/svgs/PCIe_In3_Cu_dark.svg
+examples/pcb_netclass_impedance_svg/output/svgs/PCIe_B_Cu.svg
+examples/pcb_netclass_impedance_svg/output/svgs/PCIe_B_Cu_dark.svg
 examples/pcb_netclass_impedance_svg/output/html/
 examples/pcb_netclass_impedance_svg/output/impedance_review_manifest.json
 ```

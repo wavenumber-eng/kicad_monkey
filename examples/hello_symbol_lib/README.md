@@ -30,4 +30,7 @@ uv run python examples/hello_symbol_lib/hello_symbol_lib.py
 ```text
 examples/hello_symbol_lib/output/hello_symbols.kicad_sym
 examples/hello_symbol_lib/output/symbol_LDO_3V3.svg
+examples/hello_symbol_lib/output/symbol_OPAMP_DUAL_unit1.svg
+examples/hello_symbol_lib/output/symbol_OPAMP_DUAL_unit2.svg
+examples/hello_symbol_lib/output/symbol_GND.svg
 ```

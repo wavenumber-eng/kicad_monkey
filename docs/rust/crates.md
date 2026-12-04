@@ -99,5 +99,5 @@ The standalone `kicad-monkey` Rust workspace contains **six pure-Rust crates** (
 ## Related
 
 - [Rust Workspace Overview](index.md) — dependency DAG, safety policy, and Cargo usage.
-- [Fabrication & Virtual Layers (`kicad-monkey-fab`)](fab.md) — deep dive into `FabViewData` and `KiCadFab`.
+- [Fabrication & Virtual Layers (`kicad-monkey-fab`)](fab.md) — `FabViewData` and `KiCadFab` reference.
 - [Practical Rust Cookbook](cookbook.md) — runnable code recipes for all major crates.

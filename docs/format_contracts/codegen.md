@@ -1,6 +1,6 @@
 # The Multi-Language Codegen Pipeline
 
-Writing a contract once in TypeSpec only pays off if every target language stays mechanically locked to the compiled schemas. `kicad-monkey` enforces that lock with deterministic generators and `--check` CI gates across **JSON Schema**, **Python**, **TypeScript**, and **Rust**.
+`kicad-monkey` keeps generated bindings locked to the compiled TypeSpec schemas with deterministic generators and `--check` CI gates across **JSON Schema**, **Python**, **TypeScript**, and **Rust**.
 
 ---
 
@@ -29,7 +29,7 @@ contracts/generated/schema/*.json (30 Draft 2020-12 schemas)
 | **JSON Schema → TypeScript** | `npm run generate:typescript` | `npm run check:typescript-generation` | `scripts/generate-contract-bindings.mjs --typescript` (`json-schema-to-typescript` + `tsc --noEmit -p tsconfig.contracts.json`) |
 | **JSON Schema → Rust** | `cargo run --package kicad-monkey-codegen --locked` | `cargo run --package kicad-monkey-codegen --locked -- --check` | `kicad-monkey-codegen` (`schemars` + `typify` + `syn` + `prettyplease` + `rustfmt`) |
 
-`npm run check:typespec` verifies TypeSpec compilation (`--no-emit` with `warn-as-error`), while the three binding `--check` commands above — plus `node packages/kicad_cruncher/scripts/generate-svg-contracts.mjs --check` for standalone `PcbSvgConfig` — regenerate in memory and fail with a non-zero exit code if any committed artifact differs by even one byte.
+`npm run check:typespec` verifies TypeSpec compilation (`--no-emit` with `warn-as-error`), while the three binding `--check` commands above (plus `node packages/kicad_cruncher/scripts/generate-svg-contracts.mjs --check` for standalone `PcbSvgConfig`) regenerate in memory and fail with a non-zero exit code if any committed artifact differs by even one byte.
 
 ### Pipeline 2 — Cruncher Standalone Config (`PcbSvgConfig`)
 
@@ -52,7 +52,7 @@ The `--standalone` mode of `kicad-monkey-codegen` reuses the same Draft 2020-12 
 
 ## Key Engineering Projections
 
-Raw JSON Schema code generators rarely produce sound, ergonomic bindings out of the box across Python, Rust, and TypeScript. `kicad-monkey`'s codegen scripts and `kicad-monkey-codegen` apply five deliberate engineering projections so every target language enforces the same invariants.
+Raw JSON Schema code generators rarely produce sound, ergonomic bindings directly across Python, Rust, and TypeScript. `kicad-monkey`'s codegen scripts and `kicad-monkey-codegen` apply five deliberate engineering projections so every target language enforces the same invariants.
 
 ### 1. Safe Integers & Decimal-String `uint64` Across JS/WASM Boundaries
 
@@ -77,7 +77,7 @@ Instead, the two manifest contracts keep raw bytes out-of-band in parallel binar
 
 ### 4. `kicad-monkey-codegen` Rust AST Transforms
 
-`typify` expects JSON Schema Draft 07 / `schemars::schema::RootSchema` shapes and produces verbose generic boilerplate if fed raw Draft 2020-12 output. `kicad-monkey-codegen` bridges that gap cleanly in three stages (schema normalization → `typify::TypeSpace` → `syn` AST rewrite + `prettyplease` + `rustfmt`):
+`typify` expects JSON Schema Draft 07 / `schemars::schema::RootSchema` shapes and produces verbose generic boilerplate if fed raw Draft 2020-12 output. `kicad-monkey-codegen` handles this conversion in three stages (schema normalization → `typify::TypeSpace` → `syn` AST rewrite + `prettyplease` + `rustfmt`):
 
 - **`anyOf` → `oneOf` enum promotion**: Draft 2020-12 TypeSpec unions emit `anyOf`; `kicad-monkey-codegen` rewrites tagged and nullable `anyOf` branches into `oneOf` forms that `typify` lowers into clean Rust `enum`s rather than untyped `serde_json::Value`.
 - **Validated transparent newtypes**: constrained scalars map onto dedicated checked wrapper types in `kicad-monkey-contracts` instead of raw primitives:
@@ -95,7 +95,7 @@ Instead, the two manifest contracts keep raw bytes out-of-band in parallel binar
 
 ### 5. Python Strict JSON Preflight (`preflight_strict_json`)
 
-JSON parsers — including fast native decoders — often accept duplicate object keys (silently keeping the last value) or non-standard float tokens (`NaN`, `Infinity`). Before decoding generated contract payloads, Python's `_generated_codecs.py` runs `preflight_strict_json` (`_strict_json.py`) to reject:
+JSON parsers (including fast native decoders) often accept duplicate object keys (silently keeping the last value) or non-standard float tokens (`NaN`, `Infinity`). Before decoding generated contract payloads, Python's `_generated_codecs.py` runs `preflight_strict_json` (`_strict_json.py`) to reject:
 
 - Invalid UTF-8 byte sequences or unpaired UTF-16 surrogates,
 - Duplicate keys within any JSON object at any nesting depth, and

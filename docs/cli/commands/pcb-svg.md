@@ -66,7 +66,7 @@ Outputs are staged into a temporary sibling directory and published atomically i
 1. **Input resolution**:
    - Accepts `.kicad_pcb` or `.kicad_pro` (use `--doc <board>` to pick a board inside a multi-board project).
    - If omitted, auto-detects a single `*.kicad_pro` in CWD, falling back to a single `*.kicad_pcb`.
-2. **`pcb.svg.config` discovery order (auto-creates with board-derived `components`!)**:
+2. **`pcb.svg.config` discovery order (auto-creates with board-derived `components`)**:
    1. Explicit `--config <path>` — if missing, **auto-creates** a full commented JSONC config pre-populated with generated `components` entries derived from the board's assembly part rules, then runs with it.
    2. `<input_dir>/<stem>.pcb.svg.config` — per-board/per-project config (so two boards in the same folder keep separate configs).
    3. `<input_dir>/pcb.svg.config` — shared folder fallback.
@@ -217,7 +217,7 @@ Merge order (highest wins):
 ## Precedence, Traps & Runtime Guards
 
 1. **The `--views` vs `--layers` trap**:
-   - Passing `--layers F.Cu,DIODES_TOP` updates `layer_outputs.layers`, **but does NOT turn `layer_outputs.enabled` on!** Because `layer_outputs.enabled` defaults to `false`, you must also pass `--views layers` (or `--views top_assy_view,layers`, or set `layer_outputs.enabled: true` in config) for per-layer SVGs to be emitted.
+   - Passing `--layers F.Cu,DIODES_TOP` updates `layer_outputs.layers`, **but does NOT turn `layer_outputs.enabled` on.** Because `layer_outputs.enabled` defaults to `false`, you must also pass `--views layers` (or `--views top_assy_view,layers`, or set `layer_outputs.enabled: true` in config) for per-layer SVGs to be emitted.
    - `--views none` disables all composed views and `layer_outputs`; `--views all` leaves the config's enabled flags untouched.
 2. **3D STEP model resolution (`--embedded-only` & `KCR_EMBEDDED_MODELS_ONLY=1`)**:
    - Embedded `kicad-embed://` STEP payloads are preferred, with automatic fallback to external STEP libraries; pass `--embedded-only` or set `KCR_EMBEDDED_MODELS_ONLY=1` for strict self-contained CI builds. See [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models).

@@ -34,6 +34,8 @@ from kicad_monkey.fab_view_contracts.generated import (
     FabComponent,
     FabComponentPin,
     FabCutout,
+    FabDielectric,
+    FabDielectricType,
     FabDrill,
     FabDrillPair,
     FabFileIdentity,
@@ -52,6 +54,7 @@ from kicad_monkey.fab_view_contracts.generated import (
     FabProducer,
     FabProfile,
     FabStackRow,
+    FabStackRowKind,
     FabStackup,
     FabStroke,
     FabViaProtection,
@@ -358,15 +361,64 @@ def _ring_area_signed(pts: Sequence[tuple[int, int]]) -> float:
     return 0.5 * area2
 
 
+def _ring_signed_area_with_arcs(ring: GeomRing2D) -> float:
+    """Signed area of a ``GeomRing2D`` including circular-arc bulges (handles 2-point circles)."""
+    pts = [(float(p[0]), float(p[1])) for p in ring.points]
+    n = len(pts)
+    if n < 2:
+        return 0.0
+    sampled: list[tuple[float, float]] = []
+    segs = list(ring.segs)
+    for idx in range(n):
+        p0 = pts[idx]
+        p1 = pts[(idx + 1) % n]
+        sampled.append(p0)
+        seg = segs[idx] if idx < len(segs) else None
+        if isinstance(seg, GeomPathSegmentCircularArc):
+            cx, cy = float(seg.center[0]), float(seg.center[1])
+            r = math.hypot(p0[0] - cx, p0[1] - cy)
+            if r > 1.0:
+                a0 = math.atan2(p0[1] - cy, p0[0] - cx)
+                a1 = math.atan2(p1[1] - cy, p1[0] - cx)
+                ccw_arc = seg.direction == "ccw"
+                if ccw_arc:
+                    sweep = (a1 - a0) % math.tau
+                    if sweep == 0.0:
+                        sweep = math.tau
+                else:
+                    sweep = -((a0 - a1) % math.tau)
+                    if sweep == 0.0:
+                        sweep = -math.tau
+                steps = max(4, int(math.ceil(abs(sweep) / (math.pi / 8.0))))
+                for step in range(1, steps):
+                    ang = a0 + sweep * (step / steps)
+                    sampled.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    if len(sampled) < 3:
+        return 0.0
+    area2 = 0.0
+    m = len(sampled)
+    for i in range(m):
+        x0, y0 = sampled[i]
+        x1, y1 = sampled[(i + 1) % m]
+        area2 += x0 * y1 - x1 * y0
+    return 0.5 * area2
+
+
 def _ensure_ring_orientation(ring: GeomRing2D, *, ccw: bool) -> GeomRing2D:
     pts = [(int(p[0]), int(p[1])) for p in ring.points]
-    if len(pts) < 3:
+    n = len(pts)
+    if n < 2:
         return ring
-    is_ccw = _ring_area_signed(pts) > 0.0
+    has_arcs = any(isinstance(s, GeomPathSegmentCircularArc) for s in ring.segs)
+    if n < 3 and not has_arcs:
+        return ring
+    signed = _ring_signed_area_with_arcs(ring) if has_arcs else _ring_area_signed(pts)
+    if signed == 0.0:
+        return ring
+    is_ccw = signed > 0.0
     if is_ccw == ccw:
         return ring
     # Reverse points and segments (flipping arc directions too)
-    n = len(pts)
     rev_pts: list[GeomPoint2D] = [
         GeomPoint2D(p[0], p[1]) for p in ([pts[0]] + list(reversed(pts[1:])))
     ]
@@ -2290,11 +2342,16 @@ class KiCadFabView(FabView):
             self._cutout_source_meta = ()
             return None
         scored.sort(key=lambda t: t[0], reverse=True)
-        _, outer_poly, outer_ring, _outer_meta = scored[0]
+        outer_area, outer_poly, outer_ring, _outer_meta = scored[0]
         outer_ring = _ensure_ring_orientation(outer_ring, ccw=True)
         cutouts: list[FabCutout] = []
         cutout_meta: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
-        for _, poly, ring, meta in scored[1:]:
+        for area, poly, ring, meta in scored[1:]:
+            # Guard against duplicate outer outline loops becoming full-board cutouts.
+            if outer_area > 0.0 and area >= outer_area * 0.99:
+                inter = outer_poly.intersection(poly).area
+                if inter >= outer_area * 0.95:
+                    continue
             # Include interior regions (or any secondary closed Edge.Cuts loop) as cutouts
             if outer_poly.contains(poly.representative_point()) or outer_poly.intersects(poly):
                 cutouts.append(FabCutout(ring=_ensure_ring_orientation(ring, ccw=False)))
@@ -2327,6 +2384,8 @@ class KiCadFabView(FabView):
             rect_attr = f"{prefix}rects"
             poly_attr = f"{prefix}polys"
             curve_attr = f"{prefix}curves"
+            ellipse_attr = f"{prefix}ellipses"
+            ellipse_arc_attr = f"{prefix}ellipse_arcs"
 
             for line in getattr(owner, line_attr, ()) or ():
                 if str(getattr(line, "layer", "") or "") != "Edge.Cuts":
@@ -2334,7 +2393,8 @@ class KiCadFabView(FabView):
                 p0 = xf(float(line.start_x), float(line.start_y))
                 p1 = xf(float(line.end_x), float(line.end_y))
                 uid = str(getattr(line, "uuid", "") or "")
-                if p0 != p1:
+                # Drop sub-1 um degenerate Edge.Cuts stubs so they cannot hijack loop chaining.
+                if max(abs(p1[0] - p0[0]), abs(p1[1] - p0[1])) >= 1_000:
                     open_segs.append((p0, p1, None, False, False, f"{prefix}line", uid))
 
             for arc in getattr(owner, arc_attr, ()) or ():
@@ -2435,9 +2495,73 @@ class KiCadFabView(FabView):
                 if ring is not None:
                     rings.append((ring, ((f"{prefix}poly",), (uid,) if uid else ())))
 
+            from kicad_monkey.kicad_ellipse_math import sample_ellipse_points_mm
+
+            for ell in getattr(owner, ellipse_attr, ()) or ():
+                if str(getattr(ell, "layer", "") or "") != "Edge.Cuts":
+                    continue
+                pts_local = sample_ellipse_points_mm(
+                    float(ell.center_x),
+                    float(ell.center_y),
+                    float(ell.major_radius),
+                    float(ell.minor_radius),
+                    float(ell.rotation_angle),
+                    close=True,
+                )
+                if len(pts_local) >= 4:
+                    pts = [xf(px, py) for px, py in pts_local[:-1]]
+                    uid = str(getattr(ell, "uuid", "") or "")
+                    ring = _ring_from_points_nm(pts)
+                    if ring is not None:
+                        rings.append((ring, ((f"{prefix}ellipse",), (uid,) if uid else ())))
+
+            for earc in getattr(owner, ellipse_arc_attr, ()) or ():
+                if str(getattr(earc, "layer", "") or "") != "Edge.Cuts":
+                    continue
+                pts_local = sample_ellipse_points_mm(
+                    float(earc.center_x),
+                    float(earc.center_y),
+                    float(earc.major_radius),
+                    float(earc.minor_radius),
+                    float(earc.rotation_angle),
+                    float(earc.start_angle),
+                    float(earc.end_angle),
+                    close=False,
+                )
+                uid = str(getattr(earc, "uuid", "") or "")
+                pts_nm = [xf(px, py) for px, py in pts_local]
+                for s_idx in range(len(pts_nm) - 1):
+                    if pts_nm[s_idx] != pts_nm[s_idx + 1]:
+                        open_segs.append(
+                            (
+                                pts_nm[s_idx],
+                                pts_nm[s_idx + 1],
+                                None,
+                                False,
+                                False,
+                                f"{prefix}ellipse_arc",
+                                uid,
+                            )
+                        )
+
         collect_owner(self._pcb, None)
         for fp in self._pcb.footprints or ():
             collect_owner(fp, fp)
+
+        # Deduplicate exact duplicate / back-and-forth straight line segments so they
+        # cannot create 2-edge zero-area foldback loops and destroy the real outline.
+        dedup_segs: list[
+            tuple[tuple[int, int], tuple[int, int], tuple[int, int] | None, bool, bool, str, str]
+        ] = []
+        seen_lines: set[tuple[tuple[int, int], tuple[int, int]]] = set()
+        for seg in open_segs:
+            if seg[2] is None:
+                a, b = (seg[0], seg[1]) if seg[0] <= seg[1] else (seg[1], seg[0])
+                if (a, b) in seen_lines:
+                    continue
+                seen_lines.add((a, b))
+            dedup_segs.append(seg)
+        open_segs = dedup_segs
 
         # Chain open segments into closed loops (tolerance 100 um = 100_000 nm, matching KiCad outline closure)
         tol_nm = 100_000
@@ -2457,6 +2581,7 @@ class KiCadFabView(FabView):
             if used[start_idx]:
                 continue
             used[start_idx] = True
+            picked = [start_idx]
             p0, p1, ctr, ccw, major, kind_s, uid_s = open_segs[start_idx]
             chain: list[
                 tuple[tuple[int, int], tuple[int, int], tuple[int, int] | None, bool, bool, str, str]
@@ -2465,7 +2590,10 @@ class KiCadFabView(FabView):
             cur_end = p1
             closed = False
             while True:
-                if len(chain) >= 2 and close_enough(cur_end, loop_start):
+                has_arc = any(s[2] is not None for s in chain)
+                if (len(chain) >= 3 or (len(chain) == 2 and has_arc)) and close_enough(
+                    cur_end, loop_start
+                ):
                     closed = True
                     break
                 best_idx = -1
@@ -2490,6 +2618,7 @@ class KiCadFabView(FabView):
                 if best_idx < 0:
                     break
                 used[best_idx] = True
+                picked.append(best_idx)
                 s0, s1, sc, sccw, smaj, skind, suid = open_segs[best_idx]
                 if best_rev:
                     chain.append((s1, s0, sc, not sccw, smaj, skind, suid))
@@ -2497,7 +2626,12 @@ class KiCadFabView(FabView):
                 else:
                     chain.append((s0, s1, sc, sccw, smaj, skind, suid))
                     cur_end = s1
-            if closed and len(chain) >= 2:
+            if not closed:
+                # Roll back traversal marks on dead-end spur walks so real outline edges stay available.
+                for idx_used in picked[1:]:
+                    used[idx_used] = False
+                continue
+            if len(chain) >= 2:
                 ring_pts: list[GeomPoint2D] = [
                     GeomPoint2D(seg[0][0], seg[0][1]) for seg in chain
                 ]
@@ -2926,18 +3060,127 @@ class KiCadFabView(FabView):
 
     def stackup(self) -> FabStackup:
         rows: list[FabStackRow] = []
-        for idx, kname in enumerate(self._copper_stack):
-            fab_key = _kicad_layer_to_fab_key(kname, self._copper_stack) or kname
-            rows.append(
-                FabStackRow(
-                    id=f"row-cu-{idx + 1}",
-                    name=kname,
-                    kind="copper",
-                    layer_key=fab_key,
-                    thickness=35_000,
+        pcb_stackup = getattr(self._pcb, "stackup", None)
+        authored_layers = list(getattr(pcb_stackup, "layers", None) or ()) if pcb_stackup else []
+        if authored_layers:
+            diel_idx = 0
+            for idx, sl in enumerate(authored_layers, start=1):
+                tn = str(getattr(sl, "type_name", "") or "").strip().lower()
+                name = str(getattr(sl, "name", "") or "").strip()
+                sublayers = list(getattr(sl, "sublayers", None) or ())
+                primary_th = float(getattr(sl, "thickness", 0.0) or 0.0)
+                total_th_mm = primary_th + sum(float(getattr(sub, "thickness", 0.0) or 0.0) for sub in sublayers)
+                th_nm = max(0, _nm(total_th_mm))
+
+                # Effective dielectric parameters across multi-ply addsublayer groups
+                ply_specs = [
+                    (
+                        primary_th,
+                        getattr(sl, "epsilon_r", None),
+                        getattr(sl, "loss_tangent", None),
+                    ),
+                    *[
+                        (
+                            float(getattr(sub, "thickness", 0.0) or 0.0),
+                            getattr(sub, "epsilon_r", None),
+                            getattr(sub, "loss_tangent", None),
+                        )
+                        for sub in sublayers
+                    ],
+                ]
+                eps_vals = [(t, float(e)) for t, e, _ in ply_specs if e is not None and float(e) > 0.0]
+                lt_vals = [(t, float(lt)) for t, _, lt in ply_specs if lt is not None and float(lt) >= 0.0]
+                eff_eps: float | None = None
+                if eps_vals:
+                    w_sum = sum(t for t, _ in eps_vals if t > 0.0)
+                    if w_sum > 0.0:
+                        # Series-capacitor effective Dk for stacked dielectric plies: sum(t) / sum(t / eps)
+                        eff_eps = w_sum / sum(t / e for t, e in eps_vals if t > 0.0)
+                    else:
+                        eff_eps = eps_vals[0][1]
+                eff_lt: float | None = None
+                if lt_vals:
+                    w_sum = sum(t for t, _ in lt_vals if t > 0.0)
+                    eff_lt = (
+                        sum(t * lt for t, lt in lt_vals if t > 0.0) / w_sum
+                        if w_sum > 0.0
+                        else lt_vals[0][1]
+                    )
+
+                kind: FabStackRowKind
+                layer_key: str | Any = UNSET
+                dielectric: FabDielectric | Any = UNSET
+                if tn == "copper":
+                    kind = "copper"
+                    layer_key = _kicad_layer_to_fab_key(name, self._copper_stack) or name
+                    if th_nm <= 0:
+                        th_nm = 35_000
+                elif tn in ("core", "prepreg"):
+                    kind = "dielectric"
+                    diel_idx += 1
+                    layer_key = f"DIELECTRIC{diel_idx}"
+                    d_type: FabDielectricType = "core" if tn == "core" else "prepreg"
+                    if eff_eps is not None or eff_lt is not None:
+                        dielectric = FabDielectric(
+                            type=d_type,
+                            constant=eff_eps if eff_eps is not None else 4.5,
+                            loss_tangent=eff_lt if eff_lt is not None else 0.02,
+                        )
+                elif "solder mask" in tn or tn == "soldermask":
+                    kind = "solder_mask"
+                    layer_key = _kicad_layer_to_fab_key(name, self._copper_stack) or UNSET
+                    if eff_eps is not None or eff_lt is not None:
+                        dielectric = FabDielectric(
+                            type="surface_material",
+                            constant=eff_eps if eff_eps is not None else 3.8,
+                            loss_tangent=eff_lt if eff_lt is not None else 0.02,
+                        )
+                elif "silk" in tn:
+                    kind = "overlay"
+                    layer_key = _kicad_layer_to_fab_key(name, self._copper_stack) or UNSET
+                elif "paste" in tn:
+                    kind = "paste"
+                    layer_key = _kicad_layer_to_fab_key(name, self._copper_stack) or UNSET
+                else:
+                    kind = "dielectric"
+                    diel_idx += 1
+                    layer_key = f"DIELECTRIC{diel_idx}"
+                    if eff_eps is not None or eff_lt is not None:
+                        dielectric = FabDielectric(
+                            type="none",
+                            constant=eff_eps if eff_eps is not None else 4.5,
+                            loss_tangent=eff_lt if eff_lt is not None else 0.02,
+                        )
+
+                mat = getattr(sl, "material", None)
+                rows.append(
+                    FabStackRow(
+                        id=f"row-{idx}",
+                        name=name or f"Row {idx}",
+                        kind=kind,
+                        layer_key=layer_key,
+                        thickness=th_nm,
+                        material=str(mat) if mat else UNSET,
+                        dielectric=dielectric,
+                    )
                 )
-            )
-        total_mm = float(getattr(getattr(self._pcb, "general", None), "thickness", 1.6) or 1.6)
+        else:
+            for idx, kname in enumerate(self._copper_stack):
+                fab_key = _kicad_layer_to_fab_key(kname, self._copper_stack) or kname
+                rows.append(
+                    FabStackRow(
+                        id=f"row-cu-{idx + 1}",
+                        name=kname,
+                        kind="copper",
+                        layer_key=fab_key,
+                        thickness=35_000,
+                    )
+                )
+        total_mm = float(getattr(self._pcb, "thickness", 0.0) or 0.0)
+        if total_mm <= 0.0 and rows:
+            total_mm = sum(r.thickness for r in rows) / 1_000_000.0
+        if total_mm <= 0.0:
+            total_mm = 1.6
         return FabStackup(thickness=_nm(total_mm), rows=tuple(rows), substacks=())
 
     def bom(self) -> tuple[FabBomLine, ...]:

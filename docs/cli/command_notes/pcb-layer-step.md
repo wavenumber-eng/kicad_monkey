@@ -101,7 +101,7 @@ Schema contract: `kicad_cruncher.pcb_layer_step.config.a0`. One config can emit 
    - Passing `--no-hole-cuts` forces `drills.mode = "none"` and disables all drill-hole cutting/overlays, completely winning over `--drill-hole-mode` and any `drills.*` config setting.
 3. **Drill color cascade (highest wins)**:
    1. Specific CLI split flag (`--drill-plated-hole-color` / `--drill-non-plated-hole-color`).
-   2. Generic CLI `--drill-hole-color` — **note that setting `--drill-hole-color` overrides BOTH split `drills.plated_color` and `drills.non_plated_color` from the config file!**
+   2. Generic CLI `--drill-hole-color` — **setting `--drill-hole-color` overrides both split `drills.plated_color` and `drills.non_plated_color` from the config file.**
    3. Config split colors (`drills.plated_color`, `drills.non_plated_color`).
    4. Config fallback (`drills.color`).
 4. **Zero-geometry conflict (`--outline-only` + `--no-board-outline`)**:

@@ -51,7 +51,7 @@ k3 jlc [-o OUTPUT] [--units {mm}] [--position-mode {component-center}] [--exclud
 
 ## How It Works
 
-`kcr jlc` generates a ready-to-upload JLCPCB assembly pair — **JLCPCB BOM** (`jlc-xlsx` with `Comment`, `Designator`, `Footprint`, `JLCPCB Part #`) and **JLCPCB CPL** (`jlc-cpl-xlsx` with `Designator`, `Layer`, `Mid X`, `Mid Y`, `Rotation`) — from one KiCad project (`.kicad_pro`) or board (`.kicad_pcb`).
+`kcr jlc` generates a ready-to-upload JLCPCB assembly pair (**JLCPCB BOM** `jlc-xlsx` with `Comment`, `Designator`, `Footprint`, `JLCPCB Part #`, and **JLCPCB CPL** `jlc-cpl-xlsx` with `Designator`, `Layer`, `Mid X`, `Mid Y`, `Rotation`) from one KiCad project (`.kicad_pro`) or board (`.kicad_pcb`).
 
 After writing the workbooks, `kcr jlc` audits every **fitted** grouped BOM line for a populated `jlcpcb_part_number` (matching aliases such as `JLCPCB Part #`, `JLC Part #`, `LCSC Part #`, and `LCSC`). Any fitted lines lacking an LCSC/JLCPCB part number are printed in a colorized terminal table (`QTY`, `DESIGNATORS`, `VALUE`, `FOOTPRINT`, `MPN`, `MFG`) alongside a warning banner so missing order codes are caught before upload.
 
@@ -83,7 +83,7 @@ See [`kcr bom` Configuration](bom.md#configuration-bomconfig) for the full annot
 ## Precedence & Conflict Rules
 
 1. **Hard error when effective units are not `mm`**:
-   - JLCPCB CPL strictly requires millimeters. If `--units mils` is passed — **or** `pnp.units: "mils"` is set in `./bom.config` without overriding `--units mm` on the CLI — `kcr jlc` aborts immediately with exit code `1`.
+   - JLCPCB CPL strictly requires millimeters. If `--units mils` is passed (or `pnp.units: "mils"` is set in `./bom.config` without overriding `--units mm` on the CLI), `kcr jlc` aborts immediately with exit code `1`.
 2. **DNP parts are ALWAYS excluded from CPL**:
    - Even when `bom.include_dnp: true` retains DNP items in the BOM review output, DNP components are **always omitted** from `jlc-cpl-xlsx` and from the missing-JLCPCB-Part-# audit.
 3. **`--exclude-no-bom` is OR-only**:

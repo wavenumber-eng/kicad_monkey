@@ -220,9 +220,26 @@ class BoardVisibility:
                 local, *closed = _owner_edge_cuts(source, transform, sampling=sampling)
                 expected = sum(
                     1
-                    for kind in ["lines", "arcs", "curves", "rects", "circles", "polys"]
-                    for g in getattr(source, "gr_" + kind)
+                    for kind in [
+                        "lines",
+                        "arcs",
+                        "curves",
+                        "rects",
+                        "circles",
+                        "polys",
+                        "ellipses",
+                        "ellipse_arcs",
+                    ]
+                    for g in (getattr(source, "gr_" + kind, ()) or ())
                     if g.layer == "Edge.Cuts"
+                    and not (
+                        kind == "lines"
+                        and math.hypot(
+                            float(getattr(g, "end_x", 0.0)) - float(getattr(g, "start_x", 0.0)),
+                            float(getattr(g, "end_y", 0.0)) - float(getattr(g, "start_y", 0.0)),
+                        )
+                        < 1.0e-3
+                    )
                 )
                 if expected != len(local) + sum(len(regions) for regions in closed):
                     raise ValueError("unsupported/degenerate Edge.Cuts primitive")
@@ -252,23 +269,85 @@ class BoardVisibility:
             ]
             if any(not p.is_valid or p.is_empty or p.area <= 0 for p in polygons):
                 raise ValueError("invalid Edge.Cuts topology")
-            for i, a in enumerate(polygons):
-                for b in polygons[i + 1 :]:
-                    if a.boundary.intersects(b.boundary) or (
-                        a.intersects(b) and not a.contains(b) and not b.contains(a)
-                    ):
+            def _loops_overlap(a: Polygon, b: Polygon) -> bool:
+                return bool(
+                    a.boundary.intersects(b.boundary)
+                    or (a.intersects(b) and not a.contains(b) and not b.contains(a))
+                )
+
+            def _strictly_contains(outer_p: Polygon, inner_p: Polygon) -> bool:
+                return bool(
+                    outer_p.contains(inner_p)
+                    and not outer_p.boundary.intersects(inner_p.boundary)
+                )
+
+            outer_indices = [
+                i
+                for i, poly in enumerate(polygons)
+                if not any(
+                    j != i and _strictly_contains(other, poly)
+                    for j, other in enumerate(polygons)
+                )
+            ]
+            outer_set = set(outer_indices)
+            # Outermost contours must not touch or cross each other, and no interior
+            # cutout may touch or cross an outermost boundary.
+            for idx_pos, i in enumerate(outer_indices):
+                for j in outer_indices[idx_pos + 1 :]:
+                    if _loops_overlap(polygons[i], polygons[j]):
                         raise ValueError("intersecting Edge.Cuts")
-            domain = GeometryCollection()
-            for polygon in polygons:
-                domain = domain.symmetric_difference(polygon)
-            depths = [
-                sum(1 for j, other in enumerate(polygons) if j != i and other.contains(polygon))
-                for i, polygon in enumerate(polygons)
-            ]
-            loops = [
-                ([(x, y) for x, y in polygons[i].exterior.coords], depths[i])
-                for i in sorted(range(len(polygons)), key=lambda i: depths[i])
-            ]
+            for i in range(len(polygons)):
+                if i in outer_set:
+                    continue
+                for oi in outer_indices:
+                    if _loops_overlap(polygons[i], polygons[oi]):
+                        raise ValueError("intersecting Edge.Cuts")
+
+            has_interior_overlap = any(
+                _loops_overlap(polygons[i], polygons[j])
+                for i in range(len(polygons))
+                if i not in outer_set
+                for j in range(i + 1, len(polygons))
+                if j not in outer_set
+            )
+            if not has_interior_overlap:
+                domain = GeometryCollection()
+                for polygon in polygons:
+                    domain = domain.symmetric_difference(polygon)
+                depths = [
+                    sum(1 for j, other in enumerate(polygons) if j != i and other.contains(polygon))
+                    for i, polygon in enumerate(polygons)
+                ]
+                loops = [
+                    ([(x, y) for x, y in polygons[i].exterior.coords], depths[i])
+                    for i in sorted(range(len(polygons)), key=lambda i: depths[i])
+                ]
+            else:
+                # Overlapping interior cutouts (e.g. crossing slot cutouts) cut their union
+                # from their enclosing outer profile rather than toggling back to material.
+                parts = []
+                for oi in outer_indices:
+                    outer_poly = polygons[oi]
+                    interior = [
+                        polygons[k]
+                        for k in range(len(polygons))
+                        if k not in outer_set and outer_poly.contains(polygons[k])
+                    ]
+                    cut = outer_poly.difference(unary_union(interior)) if interior else outer_poly
+                    if not cut.is_empty:
+                        parts.append(cut)
+                domain = unary_union(parts) if parts else GeometryCollection()
+                geoms = (
+                    list(domain.geoms)
+                    if hasattr(domain, "geoms")
+                    else ([domain] if not domain.is_empty else [])
+                )
+                loops = []
+                for geom in geoms:
+                    if isinstance(geom, Polygon) and not geom.is_empty:
+                        loops.append(([(x, y) for x, y in geom.exterior.coords], 0))
+                        for hole in geom.interiors:
+                            loops.append(([(x, y) for x, y in hole.coords], 1))
         except ValueError as exc:
             warnings.append(
                 f"Physical visibility unqualified: {exc}; retain authored-side artwork only"
