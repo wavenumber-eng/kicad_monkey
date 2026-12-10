@@ -622,13 +622,14 @@ class TestRoundTrip:
         assert "(sheetfile \"power.kicad_sch\")" in output
 
     def test_roundtrip_preserves_generated_tuning_patterns(self):
-        """Board-level generated tuning patterns should survive round-trip as typed objects.
+        """Board-level generated tuning patterns survive round-trip in canonical KiCad 8/9/10+ form.
 
-        KiCad's `(generated ...)` block uses `(id <bare-uuid>)` as the FIRST
-        child (NOT `(uuid ...)`) and bare-token members (NOT quoted).
-        Misordering or quoting causes kicad-cli to segfault on parse.
+        Both legacy KiCad 7 `(id <bare-uuid>)` and modern KiCad 8/9/10+
+        `(uuid "<quoted-uuid>")` inputs must parse into ``GeneratedObject.uuid``
+        without leaking into ``properties``, and serialize with `(uuid "...")`
+        as the FIRST child of `(generated ...)` and quoted `(members "..." ...)`.
         """
-        pcb_text = """(kicad_pcb
+        kicad10_pcb = """(kicad_pcb
 \t(version 20260206)
 \t(generator "pcbnew")
 \t(generator_version "10.0")
@@ -639,7 +640,7 @@ class TestRoundTrip:
 \t\t(31 "B.Cu" signal)
 \t)
 \t(generated
-\t\t(id 4f22a815-3048-42b3-86fa-eb71720d35ae)
+\t\t(uuid "bd13d2a7-97ce-4f51-a310-9587b947c704")
 \t\t(type tuning_pattern)
 \t\t(name "Tune 1")
 \t\t(layer "F.Cu")
@@ -647,17 +648,17 @@ class TestRoundTrip:
 \t\t(origin (xy 10 20))
 \t\t(target_length 42.5)
 \t\t(rounded yes)
-\t\t(members 0376a7f9-ca8e-458b-9d43-8cd3a2a6bc63 0461661b-2681-445d-844d-36fe87fd5675)
+\t\t(members "0376a7f9-ca8e-458b-9d43-8cd3a2a6bc63" "0461661b-2681-445d-844d-36fe87fd5675")
 \t)
 )
 """
-        pcb1 = KiCadPcb.from_string(pcb_text)
+        pcb1 = KiCadPcb.from_string(kicad10_pcb)
         output = pcb1.to_string()
         pcb2 = KiCadPcb.from_string(output)
 
         assert len(pcb2.generated_items) == 1
         generated = pcb2.generated_items[0]
-        assert generated.uuid == "4f22a815-3048-42b3-86fa-eb71720d35ae"
+        assert generated.uuid == "bd13d2a7-97ce-4f51-a310-9587b947c704"
         assert generated.generator_type == "tuning_pattern"
         assert generated.name == "Tune 1"
         assert generated.layer == "F.Cu"
@@ -669,8 +670,39 @@ class TestRoundTrip:
         assert [prop.name for prop in generated.properties] == ["origin", "target_length", "rounded"]
         assert "(generated" in output
         assert "(type tuning_pattern)" in output
-        # Critical: (id ...) must be the FIRST child of (generated ...).
-        assert "(generated\n\t\t(id " in output
+        # Critical: (uuid "...") must be the FIRST child of (generated ...) and members quoted.
+        assert '(generated\n\t\t(uuid "bd13d2a7-97ce-4f51-a310-9587b947c704")' in output
+        assert '(members "0376a7f9-ca8e-458b-9d43-8cd3a2a6bc63" "0461661b-2681-445d-844d-36fe87fd5675")' in output
+
+        # Legacy KiCad 7 `(id <bare-uuid>)` + bare `(members ...)` normalizes to canonical form.
+        legacy_pcb = """(kicad_pcb
+\t(version 20231212)
+\t(generator "pcbnew")
+\t(generator_version "7.99")
+\t(general (thickness 1.6))
+\t(paper "A4")
+\t(layers
+\t\t(0 "F.Cu" signal)
+\t\t(31 "B.Cu" signal)
+\t)
+\t(generated
+\t\t(id 4f22a815-3048-42b3-86fa-eb71720d35ae)
+\t\t(type tuning_pattern)
+\t\t(name "Legacy Tune")
+\t\t(layer "F.Cu")
+\t\t(origin (xy 1 2))
+\t\t(members 0376a7f9-ca8e-458b-9d43-8cd3a2a6bc63 0461661b-2681-445d-844d-36fe87fd5675)
+\t)
+)
+"""
+        leg1 = KiCadPcb.from_string(legacy_pcb)
+        leg_out = leg1.to_string()
+        leg2 = KiCadPcb.from_string(leg_out)
+        assert len(leg2.generated_items) == 1
+        assert leg2.generated_items[0].uuid == "4f22a815-3048-42b3-86fa-eb71720d35ae"
+        assert [p.name for p in leg2.generated_items[0].properties] == ["origin"]
+        assert '(generated\n\t\t(uuid "4f22a815-3048-42b3-86fa-eb71720d35ae")' in leg_out
+        assert '(members "0376a7f9-ca8e-458b-9d43-8cd3a2a6bc63" "0461661b-2681-445d-844d-36fe87fd5675")' in leg_out
 
     @pytest.mark.parametrize("pcb_path", get_all_pcb_files(), ids=get_pcb_test_ids())
     def test_roundtrip_double_parse_stable(self, pcb_path: Path):

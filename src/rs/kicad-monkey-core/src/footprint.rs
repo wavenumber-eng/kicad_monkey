@@ -21,6 +21,13 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::ops::Range;
 
+#[path = "footprint/extract.rs"]
+mod extract;
+#[path = "footprint/extract_pcb.rs"]
+mod extract_pcb;
+pub use extract::extract_standalone_footprint;
+pub use extract_pcb::{ExtractedPcbFootprint, ExtractedPcbFootprints, extract_pcb_footprints};
+
 /// Optional parse limits, defaulting to `usize::MAX` (no limit). Retained for
 /// callers that still configure explicit caps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

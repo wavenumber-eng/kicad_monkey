@@ -17,6 +17,10 @@ We check our output against **KiCad 10.0.8** for stable formats and **KiCad 10.9
 | **`.kicad_sym`** | `20251024` | `20261130` | Symbol library parsing, inheritance (`extends`), and in-place edits that leave surrounding formatting untouched. |
 | **Building New Boards & Footprints in Rust** | `20241229` & `20260206` | `20261031` | `kicad-monkey-core::pcb_authoring` (`AuthoredPcb` / `AuthoredStandaloneFootprint`) defaults to `20241229` (`KICAD_SOURCE_VERSION_2024_12_29`) and supports KiCad 10 (`20260206`, `KICAD_SOURCE_VERSION_2026_02_06`) and KiCad 11 (`20261031`, `KICAD_SOURCE_VERSION_2026_10_31`) via `with_version(...)` or setting `.version`. |
 
+### Canonical Modern Output on Write
+
+While the readers accept KiCad 7–11 files (including legacy KiCad 7 forms such as `(id <bare-uuid>)` identifiers and unquoted `(members ...)` tokens on `(group ...)` and `(generated ...)` blocks), **`kicad-monkey` always writes in the canonical modern KiCad 8/9/10+ format**—for example, emitting `(uuid "<uuid>")` as the first child of `(generated ...)` and quoting UUID strings inside `(members "<uuid>" ...)`. Boards saved by `kicad-monkey` or `kcr` are validated against modern KiCad (`kicad-cli 10.0+`) and are not intended to be downgraded back into KiCad 7.
+
 ---
 
 ## KiCad 11 Compatibility — Supported Features & Remaining Gaps

@@ -72,7 +72,8 @@ Board and footprint models also read and preserve KiCad 11 ellipses and elliptic
 
 ## Key Capabilities
 
-- **Full Board AST**: footprints, pads (all shapes including `roundrect`, `chamfered_rect`, `trapezoid`, `custom`), tracks, track arcs, vias (including blind/buried/microvia spans and tenting), copper zones & filled polygons, graphics, text/textboxes, dimensions, groups, embedded 3D STEP/WRL files, and stackup tables.
+- **Full Board AST**: footprints, pads (all shapes including `roundrect`, `chamfered_rect`, `trapezoid`, `custom`), tracks, track arcs, vias (including blind/buried/microvia spans and tenting), copper zones & filled polygons, graphics, text/textboxes, dimensions, groups, generated items (e.g., tuning patterns), embedded 3D STEP/WRL files, and stackup tables.
+- **Canonical Modern Output**: reads both legacy KiCad 7 `(id <bare-uuid>)` and modern KiCad 8–11 `(uuid "...")` identifiers on `(group ...)` and `(generated ...)` objects, and always writes the canonical modern KiCad 8+ form (`(uuid "...")` first, quoted `(members "..." ...)`). See [Canonical Modern Output on Write](known_limitations.md#canonical-modern-output-on-write).
 - **Layer Flash Policy**: `PcbLayerFlashResolver.from_board(pcb)` resolves connected-only vs all-copper pad/via flashing identically to KiCad.
 - **Analytic Fabrication**: `pcb.fab()` creates a shared `KiCadFabView` for Gerber, NC Drill, IPC-2581B, SVG, Micro-STEP, and all 17 virtual fab layers.
 - **Virtual Documentation Baking**: `pcb.bake_virtual_layers(...)` writes grouped native graphics onto KiCad `User.*` layers.

@@ -9,8 +9,16 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+#[path = "symbol_library/extract.rs"]
+mod extract;
+#[path = "symbol_library/extract_sch.rs"]
+mod extract_sch;
 #[path = "symbol_library/rename.rs"]
 mod rename;
+pub use extract::extract_standalone_symbol;
+pub use extract_sch::{
+    ExtractedSchematicSymbol, ExtractedSchematicSymbols, extract_schematic_library_symbols,
+};
 pub(crate) use rename::item_prefix;
 
 /// Supported focused boolean writes on a top-level library symbol.

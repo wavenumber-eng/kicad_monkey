@@ -20,7 +20,6 @@ from .kicad_sexp_preserve import (
     SexpReader,
     append_custom_properties,
     append_unclaimed,
-    parse_custom_properties,
     parse_uuid_field,
     take_custom_properties,
 )
@@ -798,35 +797,40 @@ class GeneratedObject:
     properties: List[GeneratedProperty] = field(default_factory=list)
     members: List[str] = field(default_factory=list)
     custom_properties: dict[str, str] = field(default_factory=dict, kw_only=True)
+    _has_empty_uuid: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _has_members: bool = field(default=False, repr=False, compare=False, kw_only=True)
     _unknown_atoms: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
     @classmethod
     def from_sexp(cls, sexp: list) -> "GeneratedObject":
-        # KiCad uses `(id <bare-uuid>)` for the generated-object identifier
-        # — NOT `(uuid ...)` like most other board children.
-        uuid = unquote_string(get_value(sexp, "id"))
-        generator_type = unquote_string(get_value(sexp, "type"))
-        name = unquote_string(get_value(sexp, "name"))
-        layer = unquote_string(get_value(sexp, "layer"))
-        locked = has_flag(sexp, "locked") or _parse_yes_no_bool(find_element(sexp, "locked"), False)
+        reader = SexpReader(sexp, start_index=1)
+        # KiCad 7.x used `(id <bare-uuid>)`, whereas KiCad 8/9/10+ uses
+        # `(uuid "<quoted-uuid>")` as the first child of `(generated ...)`.
+        # Accept both on parse and always emit canonical `(uuid "...")` first.
+        uuid_raw = reader.take_value("uuid")
+        id_raw = reader.take_value("id")
+        uuid, has_empty_uuid = parse_uuid_field(
+            uuid_raw if uuid_raw is not None else id_raw
+        )
+        generator_type = unquote_string(reader.take_value("type", ""))
+        name = unquote_string(reader.take_value("name", ""))
+        layer = unquote_string(reader.take_value("layer", ""))
+        locked_present, locked_val, _ = reader.take_flag("locked")
+        locked = bool(locked_val) if locked_present else False
 
-        members_elem = find_element(sexp, "members")
+        members_elem = reader.take_last("members")
         has_members = members_elem is not None
         members = [unquote_string(token) for token in members_elem[1:]] if members_elem else []
-        custom_properties = parse_custom_properties(find_all_elements(sexp, "custom_property"))
+        custom_properties = take_custom_properties(reader)
 
-        known_elements = {"id", "type", "name", "layer", "locked", "members", "custom_property"}
+        remaining = reader.remaining()
         properties = [
             GeneratedProperty.from_sexp(elem)
-            for elem in sexp[1:]
-            if isinstance(elem, list) and elem and elem[0] not in known_elements
+            for elem in remaining
+            if isinstance(elem, list) and elem
         ]
-        unknown_atoms = [
-            elem for elem in sexp[1:]
-            if type(elem) is str and elem != "locked"
-        ]
+        unknown_atoms = [elem for elem in remaining if type(elem) is str]
 
         return cls(
             uuid=uuid,
@@ -837,6 +841,7 @@ class GeneratedObject:
             properties=properties,
             members=members,
             custom_properties=custom_properties,
+            _has_empty_uuid=has_empty_uuid,
             _has_members=has_members,
             _unknown_atoms=unknown_atoms,
             _raw_sexp=sexp,
@@ -844,12 +849,11 @@ class GeneratedObject:
 
     def to_sexp(self) -> list:
         result: SexpList = ["generated"]
-        # KiCad's parser requires `(id ...)` to be the FIRST child of
-        # `(generated ...)`. Misordering causes a kicad-cli segfault
-        # (rc 0xC0000005). Members are emitted as bare uuid tokens
-        # (no quotes) — matches the KiCad canonical form.
-        if self.uuid:
-            result.append(["id", self.uuid])
+        # KiCad's parser requires `(uuid ...)` to be the FIRST child of
+        # `(generated ...)`. Always emit canonical KiCad 8/9/10+ quoted
+        # `(uuid "...")` and quoted `(members "..." ...)` forms (matching Group).
+        if self.uuid or self._has_empty_uuid:
+            result.append(["uuid", QuotedString(self.uuid or "")])
         if self.generator_type:
             result.append(["type", self.generator_type])
         if self.name:
@@ -861,7 +865,7 @@ class GeneratedObject:
         for prop in self.properties:
             result.append(prop.to_sexp())
         if self.members or self._has_members:
-            result.append(["members"] + list(self.members))
+            result.append(["members"] + [QuotedString(m) for m in self.members])
         append_custom_properties(result, self.custom_properties)
         for atom in self._unknown_atoms:
             result.append(atom)

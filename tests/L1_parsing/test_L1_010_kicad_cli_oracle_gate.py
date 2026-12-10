@@ -101,13 +101,21 @@ CASES = [
         None,
     ),
     (
-        # Root cause #8 (erratum to original inventory): KiCad uses
-        # (id <bare-uuid>) NOT (uuid ...) for the first child of (generated),
-        # and the parser SEGFAULTs (rc 0xC0000005) — not just rejects — when
-        # the order is wrong or members are quoted. Fixed via GeneratedObject
-        # parse/emit corrections.
+        # Root cause #8: KiCad 7.x used `(id <bare-uuid>)` while KiCad 8/9/10+
+        # uses `(uuid "<quoted-uuid>")`, and KiCad's parser requires the
+        # identifier to be the FIRST child of `(generated ...)`. GeneratedObject
+        # accepts both `(uuid ...)` and legacy `(id ...)` on read and always
+        # emits canonical `(uuid "...")` first with quoted `(members "..." ...)`.
         "rc8_generated_id_first",
         r"kicad/upstream_qa/pcbnew/tuning_generators_load_save/tuning_generators_load_save.kicad_pcb",
+        ["#8"],
+        None,
+    ),
+    (
+        # KiCad 9+ board with `(generated (uuid "...") ... (members "..." ...))`
+        # — ensures `(uuid ...)` is parsed cleanly and emitted first on round-trip.
+        "rc8_generated_uuid_kicad9",
+        r"kicad/common/openair-max/input/One-Air-Max.kicad_pcb",
         ["#8"],
         None,
     ),

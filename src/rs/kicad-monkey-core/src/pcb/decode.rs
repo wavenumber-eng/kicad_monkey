@@ -1370,6 +1370,7 @@ pub(super) fn generated_from_span(
     let header = scalar_values(source, span)?;
     let children = direct_children(source, span, limits.max_generated_children, limits)?;
     let known = [
+        "uuid",
         "id",
         "type",
         "name",
@@ -1388,7 +1389,7 @@ pub(super) fn generated_from_span(
         kind: optional_child_string(source, &children, "type")?,
         name: optional_child_string(source, &children, "name")?,
         layer: optional_child_string(source, &children, "layer")?,
-        uuid: optional_child_string(source, &children, "id")?,
+        uuid: optional_uuid_or_id(source, &children)?,
         locked: has_flag(&header, "locked") || child_bool(source, &children, "locked")?,
         members: child_strings(source, &children, "members", limits.max_members)?,
         property_heads,

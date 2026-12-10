@@ -733,6 +733,7 @@ fn groups_generated_items_and_embedded_files_are_typed() {
         .next()
         .expect("generated")
         .expect("typed generated");
+    assert_eq!(generated.uuid.as_deref(), Some("generated-id"));
     assert_eq!(generated.kind.as_deref(), Some("tuned_delay"));
     assert_eq!(generated.name.as_deref(), Some("Tune"));
     assert_eq!(generated.property_heads, ["corner_radius"]);
@@ -746,6 +747,46 @@ fn groups_generated_items_and_embedded_files_are_typed() {
     assert_eq!(file.file_type, "model");
     assert_eq!(file.checksum.as_deref(), Some("abcd"));
     assert_eq!(file.encoded_data_bytes, 8);
+}
+
+#[test]
+fn generated_item_accepts_kicad9_uuid_form() {
+    let source = r#"(kicad_pcb
+        (version 20260206)
+        (generator "pcbnew")
+        (layers (0 "F.Cu" signal))
+        (generated
+            (uuid "bd13d2a7-97ce-4f51-a310-9587b947c704")
+            (type tuning_pattern)
+            (name "Tuning Pattern")
+            (layer "F.Cu")
+            (locked yes)
+            (corner_radius_percent 80)
+            (members "02b5efcc-fe99-4825-b7f9-6907a1f4302b" "0f23d4b7-2ac0-4ba1-9ae4-1d3a957b9a05")
+        )
+    )"#;
+    let view = PcbView::parse(source, PcbLimits::default()).expect("board view");
+    let generated = view
+        .generated_items()
+        .next()
+        .expect("generated")
+        .expect("typed generated");
+    assert_eq!(
+        generated.uuid.as_deref(),
+        Some("bd13d2a7-97ce-4f51-a310-9587b947c704")
+    );
+    assert_eq!(generated.kind.as_deref(), Some("tuning_pattern"));
+    assert_eq!(generated.name.as_deref(), Some("Tuning Pattern"));
+    assert_eq!(generated.layer.as_deref(), Some("F.Cu"));
+    assert!(generated.locked);
+    assert_eq!(
+        generated.members,
+        [
+            "02b5efcc-fe99-4825-b7f9-6907a1f4302b",
+            "0f23d4b7-2ac0-4ba1-9ae4-1d3a957b9a05"
+        ]
+    );
+    assert_eq!(generated.property_heads, ["corner_radius_percent"]);
 }
 
 #[test]

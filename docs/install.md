@@ -17,9 +17,9 @@
 
 | Channel | Best For | Reproducible? | Tradeoff |
 | --- | --- | --- | --- |
-| **Pinned PyPI release** (`==2026.12.9`) | Production hardware pipelines, CI, shared repos | **Yes** | Upgrade explicitly when ready |
+| **Pinned PyPI release** (`==2026.12.10`) | Production hardware pipelines, CI, shared repos | **Yes** | Upgrade explicitly when ready |
 | **Latest PyPI release** | Everyday local CLI & library use | Lockfile-pinned | Tracks published releases only |
-| **Git release tag or commit SHA** (`@v2026.12.9` / `@<sha>`) | Testing a specific unreleased fix reproducibly | **Yes** | Requires Git + `uv` (or `pip`) |
+| **Git release tag or commit SHA** (`@v2026.12.10` / `@<sha>`) | Testing a specific unreleased fix reproducibly | **Yes** | Requires Git + `uv` (or `pip`) |
 | **Git `main`** (`@main`) | Trying bleeding-edge changes before the next PyPI release | No (moves with `main`) | May include in-progress changes |
 
 > [!TIP]
@@ -34,10 +34,10 @@
 uv add kicad-monkey
 
 # Pin an exact dated release (recommended for CI / hardware release repos)
-uv add "kicad-monkey==2026.12.9"
+uv add "kicad-monkey==2026.12.10"
 
 # Or with pip
-pip install "kicad-monkey==2026.12.9"
+pip install "kicad-monkey==2026.12.10"
 ```
 
 ### From GitHub (Tag, Commit SHA, or Bleeding-Edge `main`)
@@ -50,7 +50,7 @@ uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@ma
 uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@<commit-sha>"
 
 # Pin a tagged release directly from GitHub
-uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@v2026.12.9"
+uv add "kicad-monkey @ git+https://github.com/wavenumber-eng/kicad_monkey.git@v2026.12.10"
 ```
 
 ## CLI (`kicad-cruncher` / `kcr`) as a `uv tool`
@@ -63,7 +63,7 @@ uv tool install kicad-cruncher
 kcr --version
 
 # Pin an exact PyPI release
-uv tool install --force "kicad-cruncher==2026.12.9"
+uv tool install --force "kicad-cruncher==2026.12.10"
 
 # Upgrade later to the newest PyPI release
 uv tool upgrade kicad-cruncher
@@ -131,9 +131,9 @@ The Rust crates are developed in the repository workspace and consumed directly 
 ```toml
 [dependencies]
 # Recommended: pin to a dated release tag
-kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.9" }
-kicad-monkey-fab = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.9" }
-kicad-monkey-svg = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.9" }
+kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.10" }
+kicad-monkey-fab = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.10" }
+kicad-monkey-svg = { git = "https://github.com/wavenumber-eng/kicad_monkey.git", tag = "v2026.12.10" }
 
 # Bleeding edge: replace `tag = "..."` with `branch = "main"` or a pinned `rev = "<commit-sha>"`
 ```

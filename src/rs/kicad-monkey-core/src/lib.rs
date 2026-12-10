@@ -180,7 +180,9 @@ pub use font_outline::{
     HintedFontOutlineFace, extract_font_outline_a0,
 };
 pub use footprint::{
-    FootprintDocument, FootprintEdit, FootprintLimits, FootprintProperty, FootprintView,
+    ExtractedPcbFootprint, ExtractedPcbFootprints, FootprintDocument, FootprintEdit,
+    FootprintLimits, FootprintProperty, FootprintView, extract_pcb_footprints,
+    extract_standalone_footprint,
 };
 pub use footprint_plot_contract::project_footprint_plot_document_a0;
 pub use footprint_text::{
@@ -398,7 +400,10 @@ pub use symbol_authoring::{
     KICAD_DEFAULT_TEXT_SIZE_NM, KICAD_SYMBOL_LIBRARY_VERSION_2025_10_24, SymbolAuthoringLimits,
     escape_lib_item_name, unescape_lib_item_name, unescape_string,
 };
-pub use symbol_library::{SymbolBooleanField, SymbolLibraryEdit, SymbolLibraryView, SymbolSummary};
+pub use symbol_library::{
+    ExtractedSchematicSymbol, ExtractedSchematicSymbols, SymbolBooleanField, SymbolLibraryEdit,
+    SymbolLibraryView, SymbolSummary, extract_schematic_library_symbols, extract_standalone_symbol,
+};
 pub use symbol_plot_contract::project_symbol_plot_document_a0;
 pub use symbol_plotter_ir::{
     SymbolPlotDocument, SymbolPlotRecord, SymbolPlotSelectorEntry, SymbolPlotSelectors,

@@ -803,3 +803,60 @@ def test_pcb_embed_models_fp_lib_table_sexp_cross_lib_guard_and_reembed_refs(
     del tmp_pcb
     gc.collect()
     assert ref_pcb() is None
+
+
+def test_pcb_embed_models_preserves_kicad10_generated_uuid_order(tmp_path: Path) -> None:
+    """Embedding STEP models on a KiCad 10 board must keep (uuid ...) first inside (generated ...)."""
+    from kicad_cruncher.kicad_cruncher_pcb_clean import (
+        build_pcb_clean_config,
+        pcb_clean_operations_on_board,
+    )
+
+    (tmp_path / "pkg.step").write_bytes(_STEP_A)
+    footprints = """
+\t(footprint "Lib:U1" (layer "F.Cu") (at 5 5)
+\t\t(property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+\t\t(model "pkg.step" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+\t)
+"""
+    gen_uuid = "bd13d2a7-97ce-4f51-a310-9587b947c704"
+    mem_a = "02b5efcc-fe99-4825-b7f9-6907a1f4302b"
+    mem_b = "0f23d4b7-2ac0-4ba1-9ae4-1d3a957b9a05"
+    extra = f"""\t(generated
+\t\t(uuid "{gen_uuid}")
+\t\t(type tuning_pattern)
+\t\t(name "Tuning Pattern")
+\t\t(layer "F.Cu")
+\t\t(origin (xy 10 20))
+\t\t(members "{mem_a}" "{mem_b}")
+\t)"""
+    board_path = _write_test_board(tmp_path / "gen_uuid.kicad_pcb", footprints, extra)
+
+    res = embed_models_in_file(
+        board_path,
+        options=EmbedModelsOptions(include_installed_kicad=False),
+    )
+    assert res.wrote_file
+    assert res.models_embedded == 1
+
+    written = board_path.read_text(encoding="utf-8")
+    assert f'(generated\n\t\t(uuid "{gen_uuid}")' in written
+    assert f'(members "{mem_a}" "{mem_b}")' in written
+
+    reloaded = KiCadPcb.from_file(board_path)
+    assert len(reloaded.generated_items) == 1
+    gen = reloaded.generated_items[0]
+    assert gen.uuid == gen_uuid
+    assert gen.members == [mem_a, mem_b]
+    assert [p.name for p in gen.properties] == ["origin"]
+
+    # Cross-package check: pcb clean planner must see the real generated item UUID.
+    cfg = build_pcb_clean_config(
+        include_layers=["F.Cu"],
+        exclude_layers=[],
+        generated_graphics=True,
+    )
+    ops = pcb_clean_operations_on_board(reloaded, cfg)
+    gen_ops = [op for op in ops if op.get("target") == "board.generated_item"]
+    assert len(gen_ops) == 1
+    assert gen_ops[0]["item_uuid"] == gen_uuid

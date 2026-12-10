@@ -5,7 +5,7 @@
 ## Install
 
 ```sh
-# Python library (Python 3.11–3.14) — pin ==YYYY.M.D (e.g. ==2026.12.9) for CI/production
+# Python library (Python 3.11–3.14) — pin ==YYYY.M.D (e.g. ==2026.12.10) for CI/production
 uv add kicad-monkey
 # or: pip install kicad-monkey
 

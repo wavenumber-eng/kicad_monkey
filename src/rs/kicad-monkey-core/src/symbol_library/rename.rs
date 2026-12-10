@@ -116,7 +116,11 @@ fn append_units(
     Ok(())
 }
 
-fn owned_suffix<'a>(name: &'a str, prefix: &str, position: Position) -> Result<&'a str, Error> {
+pub(super) fn owned_suffix<'a>(
+    name: &'a str,
+    prefix: &str,
+    position: Position,
+) -> Result<&'a str, Error> {
     let suffix = name.strip_prefix(prefix).and_then(|s| s.strip_prefix('_'));
     let valid = suffix.is_some_and(|suffix| {
         let parts = suffix.split('_').collect::<Vec<_>>();
@@ -131,7 +135,7 @@ fn owned_suffix<'a>(name: &'a str, prefix: &str, position: Position) -> Result<&
     Ok(&name[prefix.len()..])
 }
 
-fn slash_name(name: &str) -> Cow<'_, str> {
+pub(super) fn slash_name(name: &str) -> Cow<'_, str> {
     if name.contains("{slash}") {
         Cow::Owned(name.replace("{slash}", "/"))
     } else {

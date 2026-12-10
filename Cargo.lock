@@ -375,7 +375,7 @@ dependencies = [
 
 [[package]]
 name = "kicad-monkey-codegen"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "anyhow",
  "prettyplease",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "kicad-monkey-contracts"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "cad-text-realization",
  "serde",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "kicad-monkey-core"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "cad-text-realization",
  "harfrust",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "kicad-monkey-fab"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "cad-text-realization",
  "geo",
@@ -427,7 +427,7 @@ dependencies = [
 
 [[package]]
 name = "kicad-monkey-svg"
-version = "2026.12.9"
+version = "2026.12.10"
 dependencies = [
  "kicad-monkey-contracts",
  "kicad-monkey-core",

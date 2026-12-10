@@ -50,9 +50,9 @@ All six workspace crates currently set `publish = false` while crates.io publica
 ```toml
 [dependencies]
 # Option 1: Git dependency (pin to a release tag or commit rev)
-kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.9" }
-kicad-monkey-fab  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.9" }
-kicad-monkey-svg  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.9" }
+kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.10" }
+kicad-monkey-fab  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.10" }
+kicad-monkey-svg  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.10" }
 
 # Option 2: Local workspace / vendor checkout
 # kicad-monkey-core = { path = "../kicad_monkey/src/rs/kicad-monkey-core" }
