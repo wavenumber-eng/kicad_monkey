@@ -24,8 +24,8 @@ impl FootprintFieldTextKind {
 }
 
 /// Explicit Source field role plus its actual authored text/presentation.
-/// Presentation uses the same validation as `AuthoredFootprintText`, including
-/// visible text only; no Reference/Value string or formatting is inferred.
+/// Presentation uses the same validation as `AuthoredFootprintText`;
+/// no Reference/Value string or formatting is inferred.
 #[derive(Clone, Debug)]
 pub struct FootprintFieldText {
     pub kind: FootprintFieldTextKind,

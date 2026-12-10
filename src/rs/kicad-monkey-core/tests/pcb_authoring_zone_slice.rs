@@ -416,12 +416,16 @@ fn rule_area_board() -> AuthoredPcb {
                 copperpour: AuthoredRestriction::NotAllowed,
                 footprints: AuthoredRestriction::Allowed,
             },
-            placement: placement
-                .map(|(enabled, source)| AuthoredPlacementConstraint { enabled, source }),
+            placement: placement.map(|(enabled, source)| AuthoredPlacementConstraint {
+                enabled,
+                source,
+                link: None,
+            }),
             outlines: vec![
                 polygon(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0), (1.0, 9.0)]),
                 polygon(&[(3.0, 3.0), (3.0, 5.0), (5.0, 5.0), (5.0, 3.0)]),
             ],
+            custom_properties: Default::default(),
         });
     }
     input

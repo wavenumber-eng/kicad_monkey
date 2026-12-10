@@ -22,7 +22,8 @@
 //!   [`text_block_layout`]): reproducible rendering IR backed by
 //!   `cad-text-realization`.
 //! - **File writing & library edits** ([`pcb_authoring`], [`symbol_authoring`],
-//!   [`library_edits`]): validated KiCad output and targeted patch edits.
+//!   [`library_edits`]): validated fresh KiCad 9/10/11 PCB and footprint
+//!   authoring, symbol output, and targeted patch edits.
 
 #![forbid(unsafe_code)]
 mod assembly_variant_reader;
@@ -217,29 +218,32 @@ pub use pcb::{
 };
 pub use pcb_authoring::{
     AuthoredBackdrill, AuthoredBarcode, AuthoredBarcodeEccLevel, AuthoredBarcodeKind,
-    AuthoredBoardText, AuthoredChamferCorner, AuthoredColor, AuthoredCustomPadClearance,
-    AuthoredDimension, AuthoredDimensionArrowDirection, AuthoredDimensionFormat,
-    AuthoredDimensionKind, AuthoredDimensionOrientation, AuthoredDimensionStyle,
-    AuthoredDimensionText, AuthoredDimensionTextFrame, AuthoredDimensionTextPosition,
-    AuthoredDimensionUnits, AuthoredDimensionUnitsFormat, AuthoredDrill, AuthoredEmbeddedFile,
-    AuthoredFootprint, AuthoredFootprintOccurrence, AuthoredFootprintProperty,
-    AuthoredFootprintScalarProperty, AuthoredFootprintText, AuthoredFrontBackPolicy,
-    AuthoredGraphic, AuthoredGraphicGeometry, AuthoredGroup, AuthoredKeepout, AuthoredLayer,
-    AuthoredModel, AuthoredNet, AuthoredNetRef, AuthoredPad, AuthoredPadAnchor, AuthoredPadKind,
-    AuthoredPadPolygonPoint, AuthoredPadPrimitive, AuthoredPadPrimitiveFill,
-    AuthoredPadPrimitiveGeometry, AuthoredPadShape, AuthoredPadstack, AuthoredPadstackLayer,
-    AuthoredPadstackLayerSelector, AuthoredPadstackMode, AuthoredPadstackZoneConnection,
-    AuthoredPcb, AuthoredPlacementConstraint, AuthoredPlacementSource, AuthoredPoint,
-    AuthoredPolygonPoint, AuthoredProperty, AuthoredResourceData, AuthoredRestriction,
-    AuthoredRoutingArc, AuthoredRuleArea, AuthoredSegment, AuthoredSetup, AuthoredStackup,
-    AuthoredStackupLayer, AuthoredStackupSubLayer, AuthoredStandaloneFootprint, AuthoredTextBox,
-    AuthoredTextBoxGeometry, AuthoredTextEffects, AuthoredTextHorizontalJustification,
-    AuthoredTextVerticalJustification, AuthoredVia, AuthoredViaKind, AuthoredViaStack,
-    AuthoredViaStackLayer, AuthoredZone, AuthoredZoneConnection, AuthoredZoneFill,
-    AuthoredZoneFilledPolygon, AuthoredZoneHatch, AuthoredZoneHatchBorder, AuthoredZoneHatchedFill,
-    AuthoredZonePadConnection, AuthoredZonePolygon, KICAD_SOURCE_VERSION_2024_12_29,
-    PcbAuthoredText, PcbAuthoringLimits, PcbAuthoringWarning, PcbAuthoringWarningCode,
-    recover_board_text_knockout_cache,
+    AuthoredBoardText, AuthoredChamferCorner, AuthoredColor, AuthoredConstraint,
+    AuthoredConstraintAnchor, AuthoredConstraintMember, AuthoredConstraintType,
+    AuthoredCustomPadClearance, AuthoredDimension, AuthoredDimensionArrowDirection,
+    AuthoredDimensionFormat, AuthoredDimensionKind, AuthoredDimensionOrientation,
+    AuthoredDimensionStyle, AuthoredDimensionText, AuthoredDimensionTextFrame,
+    AuthoredDimensionTextPosition, AuthoredDimensionUnits, AuthoredDimensionUnitsFormat,
+    AuthoredDrill, AuthoredEmbeddedFile, AuthoredExtrudedLayer, AuthoredExtrudedMaterial,
+    AuthoredExtrudedModel, AuthoredFootprint, AuthoredFootprintOccurrence,
+    AuthoredFootprintProperty, AuthoredFootprintScalarProperty, AuthoredFootprintText,
+    AuthoredFrontBackPolicy, AuthoredGraphic, AuthoredGraphicGeometry, AuthoredGroup,
+    AuthoredKeepout, AuthoredLayer, AuthoredModel, AuthoredNet, AuthoredNetChain, AuthoredNetRef,
+    AuthoredPad, AuthoredPadAnchor, AuthoredPadKind, AuthoredPadPolygonPoint, AuthoredPadPrimitive,
+    AuthoredPadPrimitiveFill, AuthoredPadPrimitiveGeometry, AuthoredPadShape, AuthoredPadstack,
+    AuthoredPadstackLayer, AuthoredPadstackLayerSelector, AuthoredPadstackMode,
+    AuthoredPadstackZoneConnection, AuthoredPcb, AuthoredPlacementConstraint,
+    AuthoredPlacementLink, AuthoredPlacementSource, AuthoredPoint, AuthoredPolygonPoint,
+    AuthoredProperty, AuthoredResourceData, AuthoredRestriction, AuthoredRoutingArc,
+    AuthoredRuleArea, AuthoredSegment, AuthoredSetup, AuthoredStackup, AuthoredStackupLayer,
+    AuthoredStackupSubLayer, AuthoredStandaloneFootprint, AuthoredTextBox, AuthoredTextBoxGeometry,
+    AuthoredTextEffects, AuthoredTextHorizontalJustification, AuthoredTextVerticalJustification,
+    AuthoredVia, AuthoredViaKind, AuthoredViaStack, AuthoredViaStackLayer, AuthoredZone,
+    AuthoredZoneConnection, AuthoredZoneFill, AuthoredZoneFilledPolygon, AuthoredZoneHatch,
+    AuthoredZoneHatchBorder, AuthoredZoneHatchedFill, AuthoredZonePadConnection,
+    AuthoredZonePolygon, KICAD_SOURCE_VERSION_2024_12_29, KICAD_SOURCE_VERSION_2026_02_06,
+    KICAD_SOURCE_VERSION_2026_10_31, PcbAuthoredText, PcbAuthoringLimits, PcbAuthoringWarning,
+    PcbAuthoringWarningCode, recover_board_text_knockout_cache,
 };
 pub use plot_document_contract::{
     PlotDocumentMetadata, PlotProjectionError, PlotProjectionErrorKind,

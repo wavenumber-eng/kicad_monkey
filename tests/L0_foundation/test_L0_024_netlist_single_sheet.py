@@ -825,7 +825,8 @@ def test_compile_isolated_one_pin_bidirectional_symbol_gets_unconnected_auto_nam
     assert nl.get_net("Net-(U1-VREF)") is None
 
 
-def test_compile_isolated_named_bidirectional_pin_on_multi_pin_symbol_gets_normal_auto_name():
+def test_compile_isolated_named_bidirectional_pin_on_multi_pin_symbol_gets_unconnected_name():
+    """Single-pin auto-named nets always get ``unconnected-(...)`` matching KiCad (#783)."""
     sch = _empty_sch()
     libU = _libsym(
         "Test:BidiPair",
@@ -846,11 +847,11 @@ def test_compile_isolated_named_bidirectional_pin_on_multi_pin_symbol_gets_norma
     sch.symbols.append(_placed("Test:BidiPair", reference="U1", at_x=10.0, at_y=10.0))
 
     nl = compile_sheet_netlist(sch, sheet_path="/")
-    auto = nl.get_net("Net-(U1-VREF)")
+    auto = nl.get_net("unconnected-(U1-VREF-Pad1)")
     assert auto is not None
     assert auto.auto_named is True
     assert [(t.designator, t.pin) for t in auto.terminals] == [("U1", "1")]
-    assert nl.get_net("unconnected-(U1-VREF-Pad1)") is None
+    assert nl.get_net("Net-(U1-VREF)") is None
 
 
 def test_compile_hidden_no_connect_pins_at_same_coord_stay_separate():
@@ -967,3 +968,22 @@ def test_kicadnet_terminal_normalises_strings():
     t = KiCadNetlistTerminal(designator=1, pin=2)  # type: ignore[arg-type]
     assert t.designator == "1"
     assert t.pin == "2"
+
+
+def test_case_insensitive_description_property_maps_to_canonical_description():
+    """Uppercase ``DESCRIPTION`` maps to canonical ``Description`` and not user fields (#783)."""
+    from kicad_monkey.kicad_netlist_design import (
+        _component_user_fields,
+        _symbol_property_value,
+    )
+    from kicad_monkey.kicad_sym_property import SymProperty
+
+    sym = _placed("Device:R", reference="U7", at_x=0.0, at_y=0.0)
+    sym.properties.append(SymProperty(key="DESCRIPTION", value="Accelerometer"))
+    sym.properties.append(SymProperty(key="MF", value="ST"))
+
+    assert _symbol_property_value(sym, "Description") == "Accelerometer"
+    user_fields = _component_user_fields(sym)
+    assert "DESCRIPTION" not in user_fields
+    assert "Description" not in user_fields
+    assert user_fields == {"MF": "ST"}

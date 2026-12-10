@@ -125,7 +125,7 @@ fn placed_pin_has_drawing(
 }
 
 fn active_subsymbol(unit: i64, style: i64, placed_unit: i64, convert: i64) -> bool {
-    (unit == 0 || unit == placed_unit) && (style == 0 || style == convert)
+    (unit == 0 || unit == placed_unit) && (convert == 0 || style == 0 || style == convert)
 }
 
 /// Each library pin's own saved placed-pin UUID, by (subsymbol, pin) position.
@@ -268,8 +268,19 @@ fn limit_error(occurrence: &SchematicOccurrence, message: &str) -> SourceBundleE
 
 #[cfg(test)]
 mod tests {
-    use super::rounded_i64;
+    use super::{active_subsymbol, rounded_i64};
     use crate::SchematicOccurrence;
+
+    #[test]
+    fn active_subsymbol_treats_body_style_zero_as_unfiltered() {
+        assert!(active_subsymbol(1, 0, 1, 0));
+        assert!(active_subsymbol(1, 1, 1, 0));
+        assert!(active_subsymbol(1, 2, 1, 0));
+        assert!(!active_subsymbol(2, 1, 1, 0));
+        assert!(active_subsymbol(1, 0, 1, 1));
+        assert!(active_subsymbol(1, 1, 1, 1));
+        assert!(!active_subsymbol(1, 2, 1, 1));
+    }
 
     #[test]
     fn half_grid_rounding_is_ties_to_even() {

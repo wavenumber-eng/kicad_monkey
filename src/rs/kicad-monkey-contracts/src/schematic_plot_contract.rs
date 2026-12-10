@@ -1860,10 +1860,54 @@ fn validate_text_box(
     validate_text_box_lines(&record.operations, text_start, path)
 }
 
+fn is_valid_hatch_strip(operation: &PlotterOperation) -> bool {
+    let PlotterOperation::PlotPolyOperation(poly) = operation else {
+        return false;
+    };
+    poly.layer.is_none()
+        && poly.fill == PlotterFill::FilledShape
+        && poly.width_nm.get() == 0
+        && poly.points.len() >= 3
+        && poly.stroke_color.as_deref().is_some_and(valid_color)
+        && poly.fill_color == poly.stroke_color
+        && poly.line_style.is_some()
+}
+
 fn validate_text_box_prefix(
     operations: &[PlotterOperation],
     path: &str,
 ) -> Result<usize, ValidationError> {
+    if operations.first().is_some_and(is_valid_hatch_strip) {
+        let mut hatch_count = 0usize;
+        while operations
+            .get(hatch_count)
+            .is_some_and(is_valid_hatch_strip)
+        {
+            hatch_count += 1;
+        }
+        let Some(PlotterOperation::RectOperation(outline)) = operations.get(hatch_count) else {
+            return Err(error(
+                "invalid_text_box_fill_pass",
+                format!("{path}.operations[{hatch_count}]"),
+                "hatched text box strips must be followed by an outline rectangle",
+            ));
+        };
+        if outline.layer.is_some()
+            || outline.corner_radius_nm.get() != 0
+            || outline.fill != PlotterFill::NoFill
+            || outline.width_nm.get() < 0
+            || !outline.stroke_color.as_deref().is_some_and(valid_color)
+            || outline.fill_color.is_some()
+            || outline.line_style.is_none()
+        {
+            return Err(error(
+                "invalid_text_box_outline",
+                format!("{path}.operations[{hatch_count}]"),
+                "hatched text box outline rectangle style must be canonical",
+            ));
+        }
+        return Ok(hatch_count + 1);
+    }
     let Some(PlotterOperation::RectOperation(first)) = operations.first() else {
         return Err(error(
             "invalid_text_box",
@@ -2094,12 +2138,80 @@ fn graphic_ref(operation: &PlotterOperation, kind: GraphicKind) -> Option<Graphi
     }
 }
 
+fn require_closed_polyline(
+    value: GraphicRef<'_>,
+    closed: bool,
+    path: &str,
+) -> Result<(), ValidationError> {
+    if closed
+        && !matches!(
+            value,
+            GraphicRef::Polyline(polyline)
+                if !polyline.points.is_empty()
+                    && polyline
+                        .points
+                        .first()
+                        .zip(polyline.points.last())
+                        .is_some_and(|(first, last)| first.0 == last.0)
+        )
+    {
+        return Err(error(
+            "open_rule_area",
+            format!("{path}.points"),
+            "rule-area polylines must be closed",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_hatched_graphic_record(
+    operations: &[PlotterOperation],
+    kind: GraphicKind,
+    closed: bool,
+    path: &str,
+) -> Result<(), ValidationError> {
+    let last_index = operations.len() - 1;
+    for (index, op) in operations[..last_index].iter().enumerate() {
+        if !is_valid_hatch_strip(op) {
+            return Err(error(
+                "invalid_graphic_fill_pair",
+                format!("{path}.operations[{index}]"),
+                "hatched schematic graphic fill pass must consist of canonical hatch strip polygons",
+            ));
+        }
+    }
+    let outline_path = format!("{path}.operations[{last_index}]");
+    let outline = graphic_ref(&operations[last_index], kind).ok_or_else(|| {
+        error(
+            "invalid_graphic_record",
+            outline_path.clone(),
+            "schematic graphic outline kind must match its record",
+        )
+    })?;
+    validate_graphic_operation(outline, &outline_path)?;
+    require_closed_polyline(outline, closed, &outline_path)?;
+    if outline.fill() != PlotterFill::NoFill || outline.fill_color().is_some() {
+        return Err(error(
+            "invalid_graphic_fill_pair",
+            outline_path,
+            "hatched schematic graphic outline pass must be unfilled",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_graphic_record(
     operations: &[PlotterOperation],
     kind: GraphicKind,
     closed: bool,
     path: &str,
 ) -> Result<(), ValidationError> {
+    if operations.len() >= 2
+        && !matches!(kind, GraphicKind::Arc)
+        && is_valid_hatch_strip(&operations[0])
+    {
+        return validate_hatched_graphic_record(operations, kind, closed, path);
+    }
     if !matches!(operations.len(), 1 | 2) {
         return Err(error(
             "invalid_graphic_record",
@@ -2107,32 +2219,16 @@ fn validate_graphic_record(
             "schematic graphics contain one operation or a coherent fill pair",
         ));
     }
+    let first_path = format!("{path}.operations[0]");
     let first = graphic_ref(&operations[0], kind).ok_or_else(|| {
         error(
             "invalid_graphic_record",
-            format!("{path}.operations[0]"),
+            first_path.clone(),
             "schematic graphic operation kind must match its record",
         )
     })?;
-    validate_graphic_operation(first, &format!("{path}.operations[0]"))?;
-    if closed
-        && !matches!(
-            first,
-            GraphicRef::Polyline(value)
-                if !value.points.is_empty()
-                    && value
-                        .points
-                        .first()
-                        .zip(value.points.last())
-                        .is_some_and(|(first, last)| first.0 == last.0)
-        )
-    {
-        return Err(error(
-            "open_rule_area",
-            format!("{path}.operations[0].points"),
-            "rule-area polylines must be closed",
-        ));
-    }
+    validate_graphic_operation(first, &first_path)?;
+    require_closed_polyline(first, closed, &first_path)?;
     if operations.len() == 1 {
         let canonical = match first.fill() {
             PlotterFill::NoFill => first.fill_color().is_none(),
@@ -2142,7 +2238,7 @@ fn validate_graphic_record(
         return canonical.then_some(()).ok_or_else(|| {
             error(
                 "invalid_graphic_fill",
-                format!("{path}.operations[0]"),
+                first_path,
                 "single-pass schematic graphic fill state must be canonical",
             )
         });
@@ -2608,7 +2704,14 @@ fn read_i32_le(value: &[u8]) -> Option<i32> {
 fn validate_table(record: &SchematicTablePlotRecord, path: &str) -> Result<(), ValidationError> {
     let mut operation_index = 0usize;
     let mut cells = 0usize;
-    while operation_index < record.operations.len() {
+    while cells < record.cell_count as usize {
+        if operation_index >= record.operations.len() {
+            return Err(error(
+                "table_cell_count_mismatch",
+                format!("{path}.cell_count"),
+                "table cell_count must equal the rendered cell blocks",
+            ));
+        }
         let prefix = validate_text_box_prefix(
             &record.operations[operation_index..],
             &format!("{path}.operations[{operation_index}]"),
@@ -2629,12 +2732,37 @@ fn validate_table(record: &SchematicTablePlotRecord, path: &str) -> Result<(), V
         }
         cells = cells.saturating_add(1);
     }
-    if cells != record.cell_count as usize {
-        return Err(error(
-            "table_cell_count_mismatch",
-            format!("{path}.cell_count"),
-            "table cell_count must equal the rendered cell blocks",
-        ));
+    while operation_index < record.operations.len() {
+        let op = &record.operations[operation_index];
+        if matches!(op, PlotterOperation::RectOperation(_)) || is_valid_hatch_strip(op) {
+            return Err(error(
+                "table_cell_count_mismatch",
+                format!("{path}.cell_count"),
+                "table cell_count must equal the rendered cell blocks",
+            ));
+        }
+        let PlotterOperation::PlotPolyOperation(seg) = op else {
+            return Err(error(
+                "invalid_table_border",
+                format!("{path}.operations[{operation_index}]"),
+                "table border operations after cells must be 2-point PlotPoly segments",
+            ));
+        };
+        if seg.layer.is_some()
+            || seg.fill != PlotterFill::NoFill
+            || seg.fill_color.is_some()
+            || seg.width_nm.get() < 0
+            || !seg.stroke_color.as_deref().is_some_and(valid_color)
+            || seg.line_style.is_none()
+            || seg.points.len() != 2
+        {
+            return Err(error(
+                "invalid_table_border",
+                format!("{path}.operations[{operation_index}]"),
+                "table border segment style and geometry must be canonical",
+            ));
+        }
+        operation_index += 1;
     }
     Ok(())
 }

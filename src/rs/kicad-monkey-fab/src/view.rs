@@ -4,6 +4,7 @@ pub mod components;
 pub mod extruded;
 pub mod graphics;
 pub mod holes;
+pub(crate) mod knockout;
 pub mod pads;
 pub mod profile;
 pub mod text;
@@ -20,7 +21,7 @@ use crate::pose::{FabBody3D, FabExtrudedBody, normalize_scale};
 use kicad_monkey_core::pcb::{PcbLimits, PcbRoutingArc, PcbSegment, PcbView};
 use kicad_monkey_core::{BoardPlotLimits, board_import_facts_from_view};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Canonical whole-nm, `+Y`-up fabrication model built from a KiCad PCB.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -138,7 +139,7 @@ impl FabViewData {
 
         for zone in &zones_list {
             let net = holes::resolve_net(zone.net.ordinal, zone.net.name.as_deref(), &net_names);
-            zones::emit_zone(zone, net.as_deref(), &layer_map, &mut buckets);
+            zones::emit_zone(zone, net.as_deref(), None, &layer_map, &mut buckets);
         }
         for fpz in &fp_zones {
             let net = holes::resolve_net(
@@ -146,7 +147,8 @@ impl FabViewData {
                 fpz.zone.net.name.as_deref(),
                 &net_names,
             );
-            zones::emit_zone(&fpz.zone, net.as_deref(), &layer_map, &mut buckets);
+            let comp_id = comp_ids.get(fpz.footprint_index).copied();
+            zones::emit_zone(&fpz.zone, net.as_deref(), comp_id, &layer_map, &mut buckets);
         }
 
         for pad in &pads_list {
@@ -184,10 +186,33 @@ impl FabViewData {
 
         let source = view.source();
         let mut designator_sources: BTreeSet<String> = BTreeSet::new();
+        let mut knockout_glyphs = text::KnockoutGlyphMap::new();
         for bt in &board_texts {
-            text::emit_board_text(source, bt, &layer_map, &mut buckets);
+            text::emit_board_text(source, bt, &layer_map, &mut buckets, &mut knockout_glyphs);
+        }
+        // Mirror Python's primary-field resolution: skip legacy `fp_text reference`/`value`
+        // when the footprint already carries a graphical `(property "Reference"/"Value" ...)`.
+        let mut graphical_primary_props: HashSet<(usize, &'static str)> = HashSet::new();
+        for prop in &fp_props {
+            if prop.graphical {
+                if prop.name == "Reference" {
+                    graphical_primary_props.insert((prop.footprint_index, "reference"));
+                } else if prop.name == "Value" {
+                    graphical_primary_props.insert((prop.footprint_index, "value"));
+                }
+            }
         }
         for ft in &fp_texts {
+            if ft.kind.eq_ignore_ascii_case("reference")
+                && graphical_primary_props.contains(&(ft.footprint_index, "reference"))
+            {
+                continue;
+            }
+            if ft.kind.eq_ignore_ascii_case("value")
+                && graphical_primary_props.contains(&(ft.footprint_index, "value"))
+            {
+                continue;
+            }
             if let Some(fp) = footprints.get(ft.footprint_index) {
                 let comp_id = comp_ids.get(ft.footprint_index).copied().unwrap_or("");
                 text::emit_footprint_text(
@@ -198,6 +223,7 @@ impl FabViewData {
                     &layer_map,
                     &mut buckets,
                     &mut designator_sources,
+                    &mut knockout_glyphs,
                 );
             }
         }
@@ -212,9 +238,11 @@ impl FabViewData {
                     &layer_map,
                     &mut buckets,
                     &mut designator_sources,
+                    &mut knockout_glyphs,
                 );
             }
         }
+        knockout::apply_knockout_glyph_subtractions(&mut buckets, &knockout_glyphs);
 
         let profile_data = profile::build_profile(&board_graphics, &fp_graphics, &footprints);
         let (drill_pairs, holes_list) = holes::build_holes_and_pairs(
@@ -491,5 +519,64 @@ fn extend_bounds(acc: &mut Option<[i64; 4]>, x: i64, y: i64) {
             b[3] = b[3].max(y);
         }
         None => *acc = Some([x, y, x, y]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FabViewData;
+
+    #[test]
+    fn footprint_zone_preserves_component_and_stackup_colors() {
+        let pcb = r#"(kicad_pcb (version 20240108) (generator test)
+          (general (thickness 1.6))
+          (layers
+            (0 "F.Cu" signal)
+            (31 "B.Cu" signal)
+            (37 "F.SilkS" user)
+            (39 "F.Mask" user)
+            (44 "Edge.Cuts" user)
+          )
+          (setup
+            (stackup
+              (layer "F.SilkS" (type "Top Silk Screen") (color "White"))
+              (layer "F.Mask" (type "Top Solder Mask") (color "Blue") (thickness 0.015))
+              (layer "F.Cu" (type "copper") (thickness 0.035))
+            )
+          )
+          (gr_rect (start 0 0) (end 20 10) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+          (zone (net 0) (net_name "") (layer "F.Cu") (uuid "board-zone-1")
+            (polygon (pts (xy 1 1) (xy 5 1) (xy 5 5) (xy 1 5)))
+            (filled_polygon (layer "F.Cu") (pts (xy 1 1) (xy 5 1) (xy 5 5) (xy 1 5)))
+          )
+          (footprint "Test:FP" (layer "F.Cu") (at 10 5) (uuid "fp-uuid-1")
+            (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+            (zone (net 0) (net_name "") (layer "F.Cu") (uuid "fp-zone-1")
+              (polygon (pts (xy 8 3) (xy 12 3) (xy 12 7) (xy 8 7)))
+              (filled_polygon (layer "F.Cu") (pts (xy 8 3) (xy 12 3) (xy 12 7) (xy 8 7)))
+            )
+          )
+        )"#;
+        let view = FabViewData::from_pcb_source(pcb, "test").expect("parse");
+        let top = view.layers_items.get("TOP").expect("TOP items");
+        let board_zone = top
+            .areas
+            .iter()
+            .find(|a| a.source.as_deref() == Some("board-zone-1"))
+            .expect("board zone");
+        assert!(board_zone.component.is_none());
+        let fp_zone = top
+            .areas
+            .iter()
+            .find(|a| a.source.as_deref() == Some("fp-zone-1"))
+            .expect("footprint zone");
+        assert_eq!(fp_zone.component.as_deref(), Some("fp-uuid-1"));
+
+        let mask_row = view
+            .stackup
+            .iter()
+            .find(|r| r.name == "F.Mask")
+            .expect("F.Mask stackup row");
+        assert_eq!(mask_row.color.as_deref(), Some("Blue"));
     }
 }

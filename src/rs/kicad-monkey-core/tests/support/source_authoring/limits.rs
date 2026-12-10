@@ -158,7 +158,10 @@ pub(super) fn assert_object_string_and_point_limits(
         stroke_width_mm: 0.1,
         stroke_kind: "solid".to_owned(),
         fill: None,
+        start_ending: None,
+        end_ending: None,
         uuid: uuid(900),
+        custom_properties: Default::default(),
     });
     with_points
         .canonical_text(PcbAuthoringLimits {

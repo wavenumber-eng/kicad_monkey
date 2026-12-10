@@ -147,6 +147,7 @@ pub fn build_stackup(setup: Option<&PcbSetup>, layer_map: &LayerMap) -> Vec<FabS
                 } else {
                     first_lt
                 };
+                let color = (!row.color.trim().is_empty()).then(|| row.color.trim().to_owned());
                 FabStackRow {
                     name: row.name.clone(),
                     kind: row.type_name.clone(),
@@ -155,6 +156,7 @@ pub fn build_stackup(setup: Option<&PcbSetup>, layer_map: &LayerMap) -> Vec<FabS
                     material: row.material.clone(),
                     epsilon_r,
                     loss_tangent,
+                    color,
                 }
             })
             .collect();
@@ -170,6 +172,7 @@ pub fn build_stackup(setup: Option<&PcbSetup>, layer_map: &LayerMap) -> Vec<FabS
             material: "copper".to_owned(),
             epsilon_r: None,
             loss_tangent: None,
+            color: None,
         })
         .collect()
 }

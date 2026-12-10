@@ -69,6 +69,7 @@ from ._inductors import (
     resolve_inductor_component,
 )
 from ._pad_labels import build_pad_labels_layer
+from ._params import detect_virtual_parameters
 from ._pin1 import (
     build_pin1_layer,
     choose_pin1_pad_designator,
@@ -258,6 +259,7 @@ __all__ = (
     "build_diodes_layer",
     "build_inductors_layer",
     "build_pad_labels_layer",
+    "detect_virtual_parameters",
     "build_pin1_layer",
     "build_profile_with_cutout_callouts",
     "build_resistors_layer",

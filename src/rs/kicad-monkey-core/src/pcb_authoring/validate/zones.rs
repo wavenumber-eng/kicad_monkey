@@ -30,7 +30,7 @@ impl Validation {
             }
             self.zone_points(&polygon.points, "zone filled polygon")?;
         }
-        Ok(())
+        self.custom_properties(&value.custom_properties)
     }
 
     /// An authored outline ring: three points, or two joined by an arc.
@@ -111,7 +111,7 @@ impl Validation {
         positive(value.min_thickness_mm, "zone minimum thickness")?;
         if value.filled_areas_thickness == Some(true) {
             return Err(invalid(
-                "filled_areas_thickness=yes is not supported by the 20241229 zone grammar",
+                "filled_areas_thickness=yes is not supported by the authored zone grammar",
             ));
         }
         self.zone_fill(value.fill.as_ref())?;

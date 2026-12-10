@@ -37,6 +37,61 @@ fn configuration_locations_use_only_existing_platform_inputs() {
         ),
         None
     );
+    assert_eq!(
+        environment::config_base_for(
+            Platform::Windows,
+            Some(Path::new("roaming")),
+            Some(Path::new("home")),
+            "kicad-x"
+        ),
+        Some(PathBuf::from("roaming/kicad-x"))
+    );
+    assert_eq!(
+        environment::config_base_for(
+            Platform::Windows,
+            Some(Path::new("roaming")),
+            Some(Path::new("home")),
+            ""
+        ),
+        None
+    );
+    for invalid in ["..", "../kicad", "a/b", r"a\b", "."] {
+        assert_eq!(
+            environment::config_base_for(
+                Platform::Windows,
+                Some(Path::new("roaming")),
+                Some(Path::new("home")),
+                invalid
+            ),
+            None,
+            "expected None for invalid dir_name {invalid:?}"
+        );
+    }
+    assert_eq!(
+        environment::config_bases(
+            Platform::Windows,
+            Some(Path::new("roaming")),
+            Some(Path::new("home"))
+        ),
+        vec![
+            PathBuf::from("roaming/kicad"),
+            PathBuf::from("roaming/kicad-x")
+        ]
+    );
+    assert_eq!(
+        environment::config_bases(Platform::Linux, None, Some(Path::new("home"))),
+        vec![
+            PathBuf::from("home/.config/kicad"),
+            PathBuf::from("home/.config/kicad-x")
+        ]
+    );
+    assert_eq!(
+        environment::config_bases(Platform::Macos, None, Some(Path::new("home"))),
+        vec![
+            PathBuf::from("home/Library/Preferences/kicad"),
+            PathBuf::from("home/Library/Preferences/kicad-x")
+        ]
+    );
 }
 
 #[test]

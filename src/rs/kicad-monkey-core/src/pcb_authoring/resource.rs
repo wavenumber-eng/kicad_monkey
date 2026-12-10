@@ -3,6 +3,7 @@ use crate::sexpr::Sexp;
 use crate::sexpr::{Error, ErrorKind};
 
 pub(super) struct ResourceEncoder {
+    legacy_checksum_tail: bool,
     maximum_work_bytes: usize,
     work_bytes: usize,
     maximum_encoded_bytes: usize,
@@ -10,8 +11,13 @@ pub(super) struct ResourceEncoder {
 }
 
 impl ResourceEncoder {
-    pub(super) fn new(maximum_work_bytes: usize, maximum_encoded_bytes: usize) -> Self {
+    pub(super) fn new(
+        version: i64,
+        maximum_work_bytes: usize,
+        maximum_encoded_bytes: usize,
+    ) -> Self {
         Self {
+            legacy_checksum_tail: version < KICAD_SOURCE_VERSION_2026_10_31,
             maximum_work_bytes,
             work_bytes: 0,
             maximum_encoded_bytes,
@@ -46,7 +52,7 @@ impl ResourceEncoder {
                 if self.work_bytes > self.maximum_work_bytes {
                     return Err(resource_work_limit());
                 }
-                let (checksum, encoded) = encode_bytes(bytes)?;
+                let (checksum, encoded) = encode_bytes(bytes, self.legacy_checksum_tail)?;
                 self.encoded_bytes = self
                     .encoded_bytes
                     .checked_add(encoded.len())
@@ -80,17 +86,17 @@ fn encoded_work_bound(_input_bytes: usize) -> Result<usize, Error> {
     Ok(0)
 }
 
-/// KiCad's own encoding of an embedded file. KiCad 10.0.8 compresses with the
+/// KiCad's own encoding of an embedded file. KiCad compresses with the
 /// one-shot `ZSTD_compress` at level 15 (common/embedded_files.cpp:274-278),
 /// which records the content size in the frame header; its loader refuses a
 /// frame without one (:327-336), and in a block of several files the refusal
 /// fails the whole embedded-files parse (:440-448), so the board does not
-/// load. The checksum is the MMH3 KiCad 10.0.8 computes (:297-299 and
-/// :355-366, libs/kimath/include/mmh3_hash.h:86-92, which pads the tail to
-/// four bytes); KiCad master accepts it as its V1 hash
-/// (common/embedded_files.cpp:378-395).
+/// load. When `legacy_checksum_tail` is `true` (targets `< 20261031`), this
+/// emits the KiCad 10.0.8 V1 MMH3-128 checksum (tail padded to four bytes,
+/// :355-366 / libs/kimath/include/mmh3_hash.h:86-92); when `false` (KiCad 11
+/// `20261031`), it emits the KiCad 11 V2 MMH3-128 checksum without tail padding.
 #[cfg(feature = "embedded-resource-zstd")]
-fn encode_bytes(bytes: &[u8]) -> Result<(String, String), Error> {
+fn encode_bytes(bytes: &[u8], legacy_checksum_tail: bool) -> Result<(String, String), Error> {
     const KICAD_ZSTD_LEVEL: i32 = 15;
     let mut compressed = Vec::with_capacity(zstd::zstd_safe::compress_bound(bytes.len()));
     zstd::zstd_safe::compress(&mut compressed, bytes, KICAD_ZSTD_LEVEL).map_err(|code| {
@@ -102,12 +108,12 @@ fn encode_bytes(bytes: &[u8]) -> Result<(String, String), Error> {
             ),
         )
     })?;
-    let checksum = crate::embedded_resource::mmh3_128(bytes, true);
+    let checksum = crate::embedded_resource::mmh3_128(bytes, legacy_checksum_tail);
     Ok((checksum, encode_base64(&compressed)))
 }
 
 #[cfg(not(feature = "embedded-resource-zstd"))]
-fn encode_bytes(_bytes: &[u8]) -> Result<(String, String), Error> {
+fn encode_bytes(_bytes: &[u8], _legacy_checksum_tail: bool) -> Result<(String, String), Error> {
     Err(Error::build(
         ErrorKind::InvalidBuildValue,
         "embedded resource byte authoring requires embedded-resource-zstd",

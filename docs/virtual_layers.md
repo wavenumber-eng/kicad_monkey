@@ -41,10 +41,10 @@ All **17 canonical virtual layer keys** — plus convenience aliases
 | `INDUCTORS_BOTTOM` | Bottom Inductors | `inductors` | `bottom` | `.GLB` | `User.5` | `#7C3AED` |
 | `RESISTORS_TOP` | Top Resistors | `resistors` | `top` | `.GRT` | `User.4` | `#059669` |
 | `RESISTORS_BOTTOM` | Bottom Resistors | `resistors` | `bottom` | `.GRB` | `User.5` | `#059669` |
-| `ASSEMBLY_OUTLINES_TOP` | Top Component Outlines | `assembly_drawing` | `top` | `.GAT` | `F.Fab` *(`User.6` in `user_only`)* | `#1F2937` |
-| `ASSEMBLY_OUTLINES_BOTTOM` | Bottom Component Outlines | `assembly_drawing` | `bottom` | `.GAB` | `B.Fab` *(`User.7` in `user_only`)* | `#1F2937` |
-| `ASSEMBLY_DESIGNATORS_TOP` | Top Component Designators | `assembly_drawing` | `top` | `.GADT` | `F.Fab` *(`User.6`/`User.8` in `fab_outlines`/`user_only`)* | `#111827` |
-| `ASSEMBLY_DESIGNATORS_BOTTOM` | Bottom Component Designators | `assembly_drawing` | `bottom` | `.GADB` | `B.Fab` *(`User.7`/`User.9` in `fab_outlines`/`user_only`)* | `#111827` |
+| `ASSEMBLY_OUTLINES_TOP` | Top Component Outlines | `assembly_drawing` | `top` | `.GAT` | `User.6` *(`F.Fab` in `fab`/`fab_outlines`)* | `#1F2937` |
+| `ASSEMBLY_OUTLINES_BOTTOM` | Bottom Component Outlines | `assembly_drawing` | `bottom` | `.GAB` | `User.7` *(`B.Fab` in `fab`/`fab_outlines`)* | `#1F2937` |
+| `ASSEMBLY_DESIGNATORS_TOP` | Top Component Designators | `assembly_drawing` | `top` | `.GADT` | `User.8` *(`User.6` in `fab_outlines`, `F.Fab` in `fab`)* | `#111827` |
+| `ASSEMBLY_DESIGNATORS_BOTTOM` | Bottom Component Designators | `assembly_drawing` | `bottom` | `.GADB` | `User.9` *(`User.7` in `fab_outlines`, `B.Fab` in `fab`)* | `#111827` |
 | `PAD_LABELS_TOP` | Top Pad Labels | `pad_labels` | `top` | `.GPLT` | `Eco1.User` | `#C2410C` |
 | `PAD_LABELS_BOTTOM` | Bottom Pad Labels | `pad_labels` | `bottom` | `.GPLB` | `Eco2.User` | `#C2410C` |
 
@@ -381,6 +381,7 @@ inductor markers onto one consistent layer.
 | `min_dot_diameter_mm` | `float` | `0.40` | Lower clamp for auto-scaled dot diameter in mm. |
 | `max_dot_diameter_mm` | `float` | `0.90` | Upper clamp for auto-scaled dot diameter in mm. |
 | `pad_parameter` | `str` | `"PIN1_PAD"` | Footprint property naming the Pin 1 pad (or `"NONE"`/`"FALSE"` to suppress). |
+| `style_parameter` | `str` | `"PIN1_STYLE"` | Footprint property overriding the per-part Pin 1 style (`"dot"`, `"square"`, `"pad"`, or `"pin_label"`). |
 | `positive_parameter` | `str` | `"POSITIVE_PAD"` | Footprint property naming explicit `+` pad(s). |
 | `negative_parameter` | `str` | `"NEGATIVE_PAD"` | Footprint property naming explicit `-` pad(s). |
 | `exclude_designator_prefixes` | `tuple[str, ...]` | `("R", "C", "L", "F", "FB", "FU", "SW")` | Prefixes skipped by generic Pin 1 auto-detection (bypassed by explicit properties or polarized passives). |
@@ -757,11 +758,11 @@ following implementation differences:
 | Area | Python `kicad-monkey` / `kcr` | Native Rust `kicad-monkey-fab` / `k3` |
 | --- | --- | --- |
 | **`CUTOUTS`** | Boolean-unioned cutouts, 45° vector hatch, cleared `"CUTOUT"` callouts | Plain `0.15 mm` cutout outline strokes (no hatch/label) |
-| **`ASSEMBLY_OUTLINES_*`** | Geometer `2026.12.4` C0 3D STEP HLR (`arcs` default, `0.005 mm`), KiCad 11 extruded 3D bodies, `single_pad_shape`, `dnp_mode="crossout"` | KiCad 11 extruded 3D bodies, `F.Fab`/`B.Fab` (`MECHANICAL1`/`2`), or pad bounding boxes (no STEP HLR or DNP crossout) |
+| **`ASSEMBLY_OUTLINES_*`** | Geometer `2026.12.9` C0 3D STEP HLR (`arcs` default, `0.005 mm`), KiCad 11 extruded 3D bodies, `single_pad_shape`, `dnp_mode="crossout"` | KiCad 11 extruded 3D bodies, `F.Fab`/`B.Fab` (`MECHANICAL1`/`2`), or pad bounding boxes (no STEP HLR or DNP crossout) |
 | **`ASSEMBLY_DESIGNATORS_*`** | Cutout subtraction, `0.06 mm`/8% wall inset, `polylabel`, 14-step binary search, measured glyph aspect, `oblique_min_aspect_ratio=1.2` | Cutout subtraction, `DesignatorFitSession` (no wall inset/`polylabel`, 12-step search, `0.62 × chars` aspect, `oblique_min_aspect_ratio=1.2`) |
 | **`PIN1_*`** | All 4 styles (`dot`/`square`/`pad`/`pin_label`), `knockout=True`, `A`/`K`, `+`/`-`, inductor markers, `("R","C","L","F","FB","FU","SW")` | `dot` (+ BGA full pad fill), `A`/`K`, `+`/`-`, inductor markers, `("R","C","L","F","FB","FU","SW")` (no `square`/`pad`/`knockout`) |
 | **`PAD_LABELS_*`** | `pad`/`orthogonal`/`upright` orientation, `knockout=True`, configurable bounds | Horizontal (`0°`) stroke labels sized `clamp(0.45 × min_dim, 0.25, 0.90) mm` |
-| **Aliases & `vdoc` defaults** | Includes `POLARITY_TOP`/`BOTTOM`; `vdoc` defaults to **15** layers; sibling `fab.jsonc` inheritance in `vdoc`/`pcb-svg`/`toon` | `PIN_1_*`, `BOARD_CUTOUTS`, `CAPS_*`, `ASSY_*` (no `POLARITY_*`); `vdoc` defaults to **9** layers; no automatic sibling `fab.jsonc` inheritance |
+| **Aliases & `vdoc` defaults** | Includes `POLARITY_TOP`/`BOTTOM`; `vdoc` defaults to **15** layers (`user_only` preset); sibling `fab.jsonc` inheritance in `vdoc`/`pcb-svg`/`toon` | `PIN_1_*`, `BOARD_CUTOUTS`, `CAPS_*`, `ASSY_*` (no `POLARITY_*`); `vdoc` defaults to **15** layers (`user_only` preset); no automatic sibling `fab.jsonc` inheritance |
 
 ### Python API vs `fab.jsonc` Defaults
 
@@ -770,7 +771,7 @@ dataclass defaults for ready-to-use manufacturing output:
 - `cutouts.on_profile`: `False` (Python API) vs `True` (`fab.jsonc`)
 - `cutouts.outline_width_mm` / `hatch_line_width_mm`: `0.10` / `0.075` (Python API) vs `0.15` / `0.08` (`fab.jsonc`)
 - `diodes.cathode_pad_names`: `("K", "C", "CATHODE", "CAT", "-")` (Python API) vs `("K", "C", "CAT", "CATHODE", "NEG", "-")` (`fab.jsonc`)
-- `pin1.exclude_single_pin` and `pad_labels.stroke_width_ratio` are currently Python API fields (not separate `fab.jsonc` keys).
+- `pin1.exclude_single_pin`, `pin1.style_parameter` (`"PIN1_STYLE"`), and `pad_labels.stroke_width_ratio` are currently Python API fields (not separate `fab.jsonc` keys).
 
 ### Inspecting, Debugging & Tuning Placements
 
@@ -793,9 +794,10 @@ also exposed through [`kcr vdoc`](cli/commands/vdoc.md)
 (which shares its safe documentation-layer cleanup engine with `kcr pcb clean`):
 
 - **Three built-in layout presets** (`resolve_vdoc_preset_layer_map(preset)` / `vdoc.jsonc` `"layer_preset"` / `--preset`):
-  - **`fab` (default)**: `F.Fab` / `B.Fab` carry **both** `ASSEMBLY_OUTLINES_*` and `ASSEMBLY_DESIGNATORS_*`; `CUTOUTS`, `PIN1_*`, `DIODES_*` go on `User.1`..`User.5`.
+  - **`user_only` (board default)**: all 15 board virtual layers get dedicated named `User.1`..`User.9` layers with native KiCad `front`/`back` flip pairs (`User.1` `CUTOUTS`, `User.2`/`User.3` `F./B.Pin1`, `User.4`/`User.5` `F./B.Diodes / Capacitors / Inductors / Resistors`, `User.6`/`User.7` `F./B.Assembly Outlines`, `User.8`/`User.9` `F./B.Assembly Designators`; `Eco1.User` / `Eco2.User` for `PAD_LABELS_*`), leaving `F.Fab` and `B.Fab` clean.
   - **`fab_outlines`**: `F.Fab` / `B.Fab` carry `ASSEMBLY_OUTLINES_*` only; `ASSEMBLY_DESIGNATORS_*` move to `User.6` / `User.7`.
-  - **`user_only`**: all virtual layers stay on `User.1`..`User.9` (`Eco1.User` / `Eco2.User` for `PAD_LABELS_*`).
+  - **`fab` (standalone footprint default)**: `F.Fab` / `B.Fab` carry **both** `ASSEMBLY_OUTLINES_*` and `ASSEMBLY_DESIGNATORS_*`; `CUTOUTS`, `PIN1_*`, and `DIODES_*`/passives go on `User.1`..`User.5`.
+- **`detect_virtual_parameters(view, options=None)`**: Returns `{refdes: {PARAM_NAME: value}}` for every fitted component (`ASSEMBLY_OUTLINE`, `PIN1_PAD`, `PIN1_STYLE`, `DIODE_TYPE`/`CATHODE_PAD`/`ANODE_PAD`, `CAPACITOR_TYPE`/`POSITIVE_PAD`/`NEGATIVE_PAD`, `INDUCTOR_TYPE`/`INDUCTOR_POLARITY_PAD`, `RESISTOR_STYLE`), powering `kcr vdoc --stamp-params`.
 - **`detect_user_layer_collisions(pcb, layers, layer_map=None)`**: Scans
   target layers for non-virtual artwork before mutating the board and
   returns `tuple[UserLayerCollision, ...]`.
@@ -811,7 +813,7 @@ also exposed through [`kcr vdoc`](cli/commands/vdoc.md)
 | Field (`BakeVirtualLayersOptions`) | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `layers` | `tuple[str, ...]` | 15 core virtual layers | Ordered virtual layer keys to bake (add `"PAD_LABELS_TOP"`/`"PAD_LABELS_BOTTOM"` as needed). |
-| `layer_map` | `Mapping[str, str] \| None` | `DEFAULT_KICAD_VIRTUAL_LAYER_MAP` (`fab` preset) | Optional override mapping canonical virtual keys to KiCad layer names (`F.Fab`, `B.Fab`, `User.1`..`User.9`, `Eco1.User`, `Eco2.User`). |
+| `layer_map` | `Mapping[str, str] \| None` | `DEFAULT_KICAD_VIRTUAL_LAYER_MAP` (`user_only` preset) | Optional override mapping canonical virtual keys to KiCad layer names (`User.1`..`User.9`, `F.Fab`, `B.Fab`, `Eco1.User`, `Eco2.User`). |
 | `virtual_options` | `VirtualLayerOptions \| None` | `None` | Shared virtual-layer options. |
 | `clear_existing` | `bool` | `True` | Remove prior `Virtual_<KEY>` items before writing new geometry. |
 | `force` | `bool` | `False` | Write even if non-virtual artwork occupies a target layer. |
@@ -851,9 +853,9 @@ removed = clear_baked_virtual_layers(pcb)
 
 `kcr vdoc` and `k3 vdoc` also accept a standalone `.kicad_mod` footprint or an entire `.pretty` footprint library directory, backed by `bake_virtual_layers_to_footprint(fp, options=BakeFootprintVirtualLayersOptions(...))` in `kicad_monkey.fab`:
 
-- Synthesizes footprint-local assembly outlines on `F.Fab` plus optional Pin 1, diode, capacitor, inductor, and resistor symbols onto configurable `User.*` layers (`DEFAULT_FOOTPRINT_VIRTUAL_LAYERS`).
-- Pass `--fab-only` (alias `--outlines-only`) on the CLI (or `layers=("ASSEMBLY_OUTLINES_TOP",)` in Python) to bake `F.Fab` component outlines without adding passive/diode/Pin 1 symbols.
-- Honors the same documentation-layer cleanup guard (`--clean` / `--no-clean` / `--clean-only` / `--clear-only`) while protecting pads, courtyards (`*.CrtYd`), silkscreen, copper, and 3D models.
+- Synthesizes footprint-local assembly outlines plus optional Pin 1, diode, capacitor, inductor, and resistor symbols (`DEFAULT_FOOTPRINT_VIRTUAL_LAYERS`). On the CLI (`kcr vdoc` / `k3 vdoc`), standalone `.kicad_mod` and `.pretty` targets default to the `fab` preset (`F.Fab` outlines); in the low-level Python API, `BakeFootprintVirtualLayersOptions(layer_map=None)` resolves against `DEFAULT_KICAD_VIRTUAL_LAYER_MAP` (`User.6` for `ASSEMBLY_OUTLINES_TOP`) unless you pass `layer_map=resolve_vdoc_preset_layer_map("fab")`.
+- Pass `--fab-only` (alias `--outlines-only`) on the CLI (or `layers=("ASSEMBLY_OUTLINES_TOP",)` in Python) to bake only component assembly outlines without adding passive, diode, or Pin 1 symbols.
+- Honors the same documentation-layer cleanup guard (`--clean` / `--no-clean` / `--clean-only`) while protecting pads, courtyards (`*.CrtYd`), silkscreen, copper, and 3D models. *(Note: `--clear-only` applies to board `Virtual_*` groups and is rejected on footprint/library targets.)*
 
 ### Inspecting `VirtualLayerResult` Directly
 

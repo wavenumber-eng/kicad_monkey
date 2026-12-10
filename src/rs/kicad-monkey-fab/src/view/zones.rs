@@ -9,6 +9,7 @@ use std::collections::HashMap;
 pub fn emit_zone(
     zone: &PcbZone,
     net: Option<&str>,
+    component: Option<&str>,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
 ) {
@@ -49,7 +50,7 @@ pub fn emit_zone(
                 },
                 placement: Placement2D::identity(),
                 net: if is_cu { net.map(str::to_owned) } else { None },
-                component: None,
+                component: component.map(str::to_owned),
                 source: zone.uuid.clone(),
             });
     }

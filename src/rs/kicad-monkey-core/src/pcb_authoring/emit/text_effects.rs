@@ -2,8 +2,8 @@
 
 use super::*;
 
-pub(super) fn effects(value: &AuthoredTextEffects) -> Sexp {
-    let mut children = vec![atom("effects"), font_effects(value)];
+pub(super) fn effects(value: &AuthoredTextEffects, ctx: EmitContext<'_>) -> Sexp {
+    let mut children = vec![atom("effects"), font_effects(value, ctx)];
     let justification = text_justification(value);
     if !justification.is_empty() {
         children.push(form("justify", justification));
@@ -14,7 +14,7 @@ pub(super) fn effects(value: &AuthoredTextEffects) -> Sexp {
     Sexp::List(children)
 }
 
-fn font_effects(value: &AuthoredTextEffects) -> Sexp {
+fn font_effects(value: &AuthoredTextEffects, ctx: EmitContext<'_>) -> Sexp {
     let mut font = vec![atom("font")];
     if let Some(face) = &value.face {
         font.push(form("face", [quoted(face)]));
@@ -33,7 +33,11 @@ fn font_effects(value: &AuthoredTextEffects) -> Sexp {
         font.push(form("bold", [atom("yes")]));
     }
     if value.italic {
-        font.push(atom("italic"));
+        if ctx.is_v10() {
+            font.push(form("italic", [yes_no(true)]));
+        } else {
+            font.push(atom("italic"));
+        }
     }
     if let Some(color) = value.color {
         font.push(form(

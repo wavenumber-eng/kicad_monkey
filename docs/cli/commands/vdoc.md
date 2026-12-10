@@ -17,9 +17,10 @@ kcr vdoc [-h] [--doc PCBDOC] [--live] [--ipc-socket SOCKET]
     [--preset {fab,fab-outlines,fab_outlines,user-only,user_only}]
     [--layers LAYERS] [--outlines-only] [--map MAP]
     [--variant VARIANT] [--clean | --no-clean]
-    [--clean-only] [--no-rename-layers] [--no-clear]
-    [--clear-only] [--force] [--no-backup] [--dry-run]
-    [-o OUTPUT] [--filter FILTER] [--embedded-only]
+    [--clean-only] [--stamp-params] [--no-sync-sch]
+    [--no-rename-layers] [--no-clear] [--clear-only]
+    [--force] [--no-backup] [--dry-run] [-o OUTPUT]
+    [--filter FILTER] [--embedded-only]
     [--model-search-dir MODEL_SEARCH_DIR] [--ref REF]
     [--diode-type {normal,led,schottky,zener,tvs}]
     [--cathode-pad CATHODE_PAD] [--anode-pad ANODE_PAD]
@@ -31,10 +32,10 @@ kcr vdoc [-h] [--doc PCBDOC] [--live] [--ipc-socket SOCKET]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` on top of `kicad-monkey-fab` across boards (`.kicad_pcb`), standalone footprints (`.kicad_mod`), and footprint libraries (`.pretty`). Live IPC (`--live`/`--reload`) and `.kcr/cache` options remain Python `kcr`-only. See the [Native Rust CLI (`k3`) Guide](../k3.md).
+Implemented natively in `k3` on top of `kicad-monkey-fab` across boards (`.kicad_pcb`), standalone footprints (`.kicad_mod`), and footprint libraries (`.pretty`). Live IPC (`--live`/`--reload`), `--stamp-params`, and `.kcr/cache` options remain Python `kcr`-only. See the [Native Rust CLI (`k3`) Guide](../k3.md).
 
 ```sh
-k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--preset {fab,fab-outlines,user-only}] [--layers LAYERS] [--fab-only | --outlines-only] [--map MAP] [--variant VARIANT] [--clean | --no-clean] [--clean-only] [--no-rename-layers] [--no-clear] [--clear-only] [--force] [--no-backup] [--dry-run] [--filter GLOB] [--embedded-only] [--model-search-dir DIR] [--ref REF] [--diode-type TYPE] [--cathode-pad PAD] [--anode-pad PAD] [--positive-pad PAD] [--negative-pad PAD] [--pin1-pad PAD] [--json] [-o OUTPUT] [file]
+k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--preset {user-only,fab-outlines,fab}] [--layers LAYERS] [--fab-only | --outlines-only] [--map MAP] [--variant VARIANT] [--clean | --no-clean] [--clean-only] [--no-rename-layers] [--no-clear] [--clear-only] [--force] [--no-backup] [--dry-run] [--filter GLOB] [--embedded-only] [--model-search-dir DIR] [--ref REF] [--diode-type TYPE] [--cathode-pad PAD] [--anode-pad PAD] [--positive-pad PAD] [--negative-pad PAD] [--pin1-pad PAD] [--json] [-o OUTPUT] [file]
 ```
 
 ## Positional Arguments
@@ -48,7 +49,7 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 | Flag | Description |
 | --- | --- |
 | `--doc` `PCBDOC` | Board filename/stem when input is .kicad_pro |
-| `--live` | Refresh generated Fab layers on the open PCB through KiCad IPC |
+| `--live` | Refresh virtual documentation layers on the open PCB through KiCad IPC |
 | `--ipc-socket` `SOCKET` | KiCad IPC socket URI for --live mode (default: $KICAD_API_SOCKET, or KiCad's default local socket) |
 | `--ipc-timeout` `MS` | KiCad IPC timeout in milliseconds (default: 30000 or KCR_IPC_TIMEOUT_MS) |
 | `--reload` | Save, apply the verified footprint-owned bake, and reload the PCB (clears undo) |
@@ -58,14 +59,16 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 | `--config` `CONFIG` | Path to vdoc.jsonc |
 | `--init-config` | Write a commented default vdoc.jsonc template and exit |
 | `--force-config` | Overwrite an existing config file when used with --init-config |
-| `--preset` `PRESET` | Target layer layout preset: fab (default: F.Fab/B.Fab get outlines+designators), fab-outlines (F.Fab/B.Fab get outlines only, designators on User.6/7), or user-only (all virtual layers on User.1..User.9). Choices: `fab`, `fab-outlines`, `fab_outlines`, `user-only`, `user_only`. |
+| `--preset` `PRESET` | Target layer layout preset: user-only (board default: all virtual layers on named User.1..User.9), fab-outlines (F.Fab/B.Fab get outlines only, designators on User.6/7), or fab (standalone footprint default: F.Fab/B.Fab get outlines+designators). Choices: `fab`, `fab-outlines`, `fab_outlines`, `user-only`, `user_only`. |
 | `--layers` `LAYERS` | Comma-separated canonical virtual layer keys to bake (default: all configured layers) |
-| `--outlines-only`, `--fab-only` | Bake only assembly outlines (F.Fab / B.Fab) without diodes, passives, Pin 1 markers, cutouts, or designators |
+| `--outlines-only`, `--fab-only` | Bake only assembly outlines (User.6/User.7 under default board preset, or F.Fab/B.Fab under fab/fab-outlines/footprint mode) without diodes, passives, Pin 1 markers, cutouts, or designators |
 | `--map` `MAP` | Explicit virtual-to-KiCad layer mapping KEY=LAYER (repeatable or comma-separated) |
 | `--variant` `VARIANT` | Board assembly variant name |
 | `--clean` | Run shared PCB doc-layer cleanup before baking (overrides vdoc.jsonc clean.enabled). Mutually exclusive with `--no-clean`. |
 | `--no-clean` | Skip PCB doc-layer cleanup before baking. Mutually exclusive with `--clean`. |
 | `--clean-only` | Run the shared PCB doc-layer cleanup without baking new virtual layers |
+| `--stamp-params` | Auto-stamp missing detected virtual-layer parameters (ASSEMBLY_OUTLINE, PIN1_PAD, PIN1_STYLE, DIODE_TYPE, RESISTOR_STYLE, etc.) as hidden properties on PCB footprints and sibling schematic symbols |
+| `--no-sync-sch` | With --stamp-params, stamp PCB footprints only without updating .kicad_sch symbols |
 | `--no-rename-layers` | Do not set KiCad User.N layer display names from baked virtual layers |
 | `--no-clear` | Keep previously baked Virtual_* groups instead of clearing before baking |
 | `--clear-only` | Remove baked Virtual_* groups for the selected layers without baking new items |
@@ -83,39 +86,41 @@ k3 vdoc [--doc PCBDOC] [--config CONFIG] [--init-config] [--force-config] [--pre
 | `--positive-pad` `POSITIVE_PAD` | Explicit positive pad name override in footprint library mode |
 | `--negative-pad` `NEGATIVE_PAD` | Explicit negative pad name override in footprint library mode |
 | `--pin1-pad` `PIN1_PAD` | Explicit Pin 1 pad name override in footprint library mode |
-| `--json` | Emit machine-readable JSON report (footprint library mode) |
+| `--json` | Emit machine-readable JSON report (footprint library mode and --live board mode) |
 | `--no-color` | Disable ANSI colors and animated spinners |
 
 ## How It Works
 
 `kcr vdoc` (alias `kcr virtual-doc`) bakes `FabView` virtual fabrication layers as native KiCad graphic primitives (`gr_line`/`gr_arc`/`gr_circle`/`gr_poly` on boards, or `fp_*` inside footprints) grouped under `Virtual_<LAYER_KEY>`. Supported targets:
 
-- **KiCad boards & projects** (`.kicad_pcb`, `.kicad_pro`) — cleans legacy doc artwork on `F.Fab`/`B.Fab`/`User.*`, assigns readable KiCad `User.N` display names, and bakes up to all 17 canonical virtual layers.
+- **KiCad boards & projects** (`.kicad_pcb`, `.kicad_pro`) — cleans legacy doc artwork on `F.Fab`/`B.Fab`/`User.*`, assigns readable KiCad `User.N` display names with native `front`/`back` flip pairs, and bakes up to all 17 canonical virtual layers.
 - **Standalone footprints & footprint libraries** (`.kicad_mod`, `.pretty`) — cleans footprint doc layers and bakes 3D HLR assembly outlines, Pin 1 markers, diode/capacitor/inductor/resistor polarity symbols, and pad labels directly into library parts.
 
 > [!IMPORTANT] **In-place edit by default**
 > When `-o` / `--output` is omitted, `kcr vdoc` edits the input board or footprint(s) **in place** after saving a `<file>.bak` backup (unless `--no-backup` or `backup: false` is set). Always preview unfamiliar targets with `--dry-run` first.
 
-## Live Fab Layers (`--live` & `--reload`)
+## Board Execution Modes (File vs. Live IPC vs. Live Reload)
 
-With KiCad's IPC API enabled, the target PCB open in KiCad, and a compatible `kicad-python` client installed in the same Python environment as `kcr`, you can bake virtual layers directly from the live editor snapshot (including unsaved placement edits):
+With KiCad's IPC API enabled, a PCB open in KiCad, and `kicad-python` installed (`uv tool install --force "kicad-cruncher[live]"`), you can run `kcr vdoc` directly against the live editor (omit the file path to auto-target the active board):
 
 ```sh
-kcr vdoc board.kicad_pcb --live --dry-run
-kcr vdoc board.kicad_pcb --live -o preview.kicad_pcb
-kcr vdoc board.kicad_pcb --live --reload
+kcr vdoc --live --dry-run                 # Preview what live vdoc will bake (no changes)
+kcr vdoc --live -o preview.kicad_pcb      # Save a baked preview copy of the live board to disk
+kcr vdoc --live --reload --stamp-params   # Full Refresh Virtual Layers (named layers + footprint-owned)
 ```
 
-- **Footprint-owned vs. board-scope graphics**: By default, live mode bakes front and back assembly outlines onto `F.Fab` and `B.Fab`. Outlines, assembly designators, diodes, resistors, capacitors, and inductors are attached directly to their placed footprints so they move and rotate with their parts; `CUTOUTS` stays at board scope.
-- **Native KiCad front/back `User.N` layer pairs**: In both file bakes and live reloads, whenever a category maps to distinct front and back `User.N` layers (even nonadjacent ones like `User.12` and `User.16`), `kcr vdoc` enables **both** layers even if one side is empty, sets their KiCad layer types to `front` and `back`, and assigns matching display-name suffixes such as `F.Capacitors` and `B.Capacitors`. KiCad natively pairs those layers on `F` flips in both directions. `CUTOUTS` stays Auxiliary (`user`), `F.Fab`/`B.Fab` remain the native Fab pair, `pcb clean` and `vdoc` preserve paired `front`/`back` `User.N` settings across clean/rebake cycles, and rebaking regenerates from each footprint's current side to clear graphics left behind by earlier flips. Pass `--no-rename-layers` or set `rename_user_layers: false` to retain existing display names. Direct IPC cutout bakes (without `--reload`) still require the target layer to be enabled in Board Setup; copper destinations are rejected.
-- **Selecting layers and styles**: Use `--layers` and `--map` just like file mode, e.g.:
-  ```sh
-  kcr vdoc board.kicad_pcb --live --dry-run \
-      --layers ASSEMBLY_DESIGNATORS_TOP,CAPACITORS_TOP \
-      --map ASSEMBLY_DESIGNATORS_TOP=User.4,CAPACITORS_TOP=User.12
-  ```
-  Live mode reads the same `vdoc.jsonc` / sibling `fab.jsonc` `virtual_layers` styles, variant settings, and `assembly_outlines.exclude_models` rules as file mode.
-- **Why `--reload` exists**: A `CUTOUTS`-only live bake applies directly over IPC in one KiCad undo step. On KiCad nightly builds (exercised on `10.99.0-7077-g1501ef4a4b` with `kicad-python 0.10.0.dev0`), IPC `CreateItems` reports success when adding children to a placed footprint but drops them on commit. `--reload` works around this safely by validating the baked copy in a scratch `kicad-cli` session (`--reload-kicad-cli`), saving and backing up the open PCB, and reloading the verified board via `RevertDocument` (which clears PCB undo history). If the board changes while the bake is running, the snapshot hash check aborts so you can retry against the updated board.
+| Mode | Named `User.1`–`User.9` & `front`/`back` Flip Pairs? | Graphic Ownership | Disk Writes & Undo |
+| --- | --- | --- | --- |
+| **File mode** (`kcr vdoc board.kicad_pcb`) | **Yes** | Board (`Virtual_*`) | Writes `.kicad_pcb` (`.bak` backup unless `--no-backup`) + unlocked `.kicad_sch` if `--stamp-params` |
+| **Direct `--live`** (`kcr vdoc --live`) | No *(KiCad IPC lacks layer-rename RPC; layers stay `User.1`–`User.9`)* | Board (`Virtual_*`) | Zero `.kicad_pcb` disk writes; pushes 2–3 KiCad IPC undo steps (`Ctrl+Z`). *(Still writes unlocked `.kicad_sch` if `--stamp-params` is passed without `--no-sync-sch`.)* |
+| **Live + Reload** (`kcr vdoc --live --reload --stamp-params`) | **Yes** *(used by Control Panel's Refresh Virtual Layers)* | **Footprint-owned** (moves & flips with parts) | Backs up (`pre-save__` & `pre-reload__` in `.kcr-backups/`), saves unsaved PCB edits, verifies with `kicad-cli`, and reloads via `RevertDocument` (**clears PCB undo**). |
+
+- **Unified defaults across file and live mode**: Both file mode and `--live` use the same `vdoc.jsonc` / `fab.jsonc` resolution, accept `--preset`, `--layers`, `--map`, `--clean` / `--no-clean`, and `--stamp-params` / `--no-sync-sch`, and default to `user_only` across all 15 board virtual layers (`User.1` `CUTOUTS`, `User.2`/`User.3` `F.Pin1`/`B.Pin1`, `User.4`/`User.5` `F./B.Diodes / Capacitors / Inductors / Resistors`, `User.6`/`User.7` `F./B.Assembly Outlines`, `User.8`/`User.9` `F./B.Assembly Designators`, leaving `F.Fab`/`B.Fab` clean).
+- **Auto-stamping virtual parameters (`--stamp-params`)**: Works in both **file mode** and **`--live`** mode. Detects active virtual-layer parameters (`ASSEMBLY_OUTLINE`, `PIN1_PAD`, `PIN1_STYLE`, `DIODE_TYPE`/`CATHODE_PAD`/`ANODE_PAD`, `CAPACITOR_TYPE`/`POSITIVE_PAD`/`NEGATIVE_PAD`, `INDUCTOR_TYPE`/`INDUCTOR_POLARITY_PAD`, `RESISTOR_STYLE`) and stamps **only missing** keys as hidden properties on PCB footprints and unlocked sibling `.kicad_sch` symbols (never overwrites manual overrides; skips any schematic sheet locked by an open Eeschema `.lck` file). Pass `--no-sync-sch` to stamp the PCB only.
+- **Native KiCad `front`/`back` `User.N` layer pairs**: In file bakes and `--live --reload`, whenever a category maps to distinct front and back `User.N` layers (even nonadjacent ones like `User.12` and `User.16`), `kcr vdoc` enables **both** layers even if one side is empty, sets their KiCad layer types to `front` and `back`, and assigns matching display-name suffixes such as `F.Assembly Outlines` and `B.Assembly Outlines`. KiCad natively pairs those layers on `F` flips in both directions. `CUTOUTS` stays Auxiliary (`user`), and `pcb clean` / `vdoc` preserve paired `front`/`back` `User.N` settings across clean/rebake cycles.
+- **Live-mode preview & flag constraints**:
+  - `kcr vdoc --live -o preview.kicad_pcb` snapshots the open KiCad board (including unsaved edits), bakes it, and writes a standalone preview copy without modifying the open editor; it refuses to overwrite an existing output file.
+  - `--live` cannot be combined with `--init-config`, `--clean-only`, `--clear-only`, `--no-clear`, or `--filter`; `--reload` cannot be combined with `--dry-run` or `-o` / `--output`.
 
 ## Target Auto-Detection & Config Discovery
 
@@ -134,7 +139,7 @@ Boards and projects **always** win over `.pretty` / `.kicad_mod` directories whe
 
 | Mode | Discovery Order | Auto-Creates `vdoc.jsonc`? |
 | --- | --- | --- |
-| **Board** (`.kicad_pcb` / `.kicad_pro`) | 1. `--config <path>` (errors if missing)<br>2. `<pcb_dir>/<stem>.vdoc.jsonc`<br>3. `<pcb_dir>/vdoc.jsonc`<br>4. Auto-create `<pcb_dir>/<stem>.vdoc.jsonc` | **Yes** — unless `--dry-run` is set |
+| **Board** (`.kicad_pcb` / `.kicad_pro`) | 1. `--config <path>` (errors if missing)<br>2. `<pcb_dir>/<stem>.vdoc.jsonc`<br>3. `<pcb_dir>/vdoc.jsonc`<br>4. Auto-create `<pcb_dir>/<stem>.vdoc.jsonc` | **Yes** — unless `--dry-run` or `--live` is set |
 | **Footprint** (`.kicad_mod` / `.pretty`) | 1. `--config <path>` (errors if missing)<br>2. `<search_root>/vdoc.jsonc`<br>3. `<search_root.parent>/vdoc.jsonc` (when `search_root` is `.pretty`)<br>4. In-memory defaults | **Never** |
 
 `--init-config` writes a commented template (defaulting to `<pcb_dir>/<stem>.vdoc.jsonc` when a board/project is resolved, else `./vdoc.jsonc`) and exits immediately (`--force-config` overwrites an existing file).
@@ -157,11 +162,11 @@ Schema contract: `kicad_cruncher.vdoc_config.a0`.
   "clear_existing": true,            // Remove prior Virtual_* groups before baking (boards)
   "rename_user_layers": true,        // Assign readable KiCad User.N display names (boards)
 
-  // Layout preset (hyphens or underscores accepted on CLI: fab | fab-outlines | user-only):
-  //   "fab"          : F.Fab/B.Fab carry outlines + designators; other layers on User.1..User.5
-  //   "fab_outlines" : F.Fab/B.Fab carry outlines only; designators move to User.6 / User.7
-  //   "user_only"    : all virtual layers stay on User.1..User.9 (Eco1/Eco2 for PAD_LABELS_*)
-  "layer_preset": "fab",
+  // Layout preset (hyphens or underscores accepted on CLI: user-only | fab-outlines | fab):
+  //   "user_only"    (default): dedicated User.1..User.9 layers (outlines User.6/7, designators User.8/9; F.Fab/B.Fab stay clean)
+  //   "fab_outlines"          : F.Fab/B.Fab carry outlines only; designators move to User.6 / User.7
+  //   "fab"                   : F.Fab/B.Fab carry BOTH outlines + designators; other layers on User.1..User.5
+  "layer_preset": "user_only",
 
   // Shared cleanup engine (same safe engine as `kcr pcb clean`).
   // May also be a plain boolean: `"clean": false`.
@@ -188,11 +193,17 @@ Schema contract: `kicad_cruncher.vdoc_config.a0`.
     "PIN1_BOTTOM": "User.3",
     "DIODES_TOP": "User.4",
     "DIODES_BOTTOM": "User.5",
-    "ASSEMBLY_OUTLINES_TOP": "F.Fab",
-    "ASSEMBLY_OUTLINES_BOTTOM": "B.Fab",
-    "ASSEMBLY_DESIGNATORS_TOP": "F.Fab",
-    "ASSEMBLY_DESIGNATORS_BOTTOM": "B.Fab"
-    // Optional layers: CAPACITORS_*, INDUCTORS_*, RESISTORS_*, PAD_LABELS_TOP/BOTTOM
+    "CAPACITORS_TOP": "User.4",
+    "CAPACITORS_BOTTOM": "User.5",
+    "INDUCTORS_TOP": "User.4",
+    "INDUCTORS_BOTTOM": "User.5",
+    "RESISTORS_TOP": "User.4",
+    "RESISTORS_BOTTOM": "User.5",
+    "ASSEMBLY_OUTLINES_TOP": "User.6",
+    "ASSEMBLY_OUTLINES_BOTTOM": "User.7",
+    "ASSEMBLY_DESIGNATORS_TOP": "User.8",
+    "ASSEMBLY_DESIGNATORS_BOTTOM": "User.9"
+    // Optional layers: PAD_LABELS_TOP ("Eco1.User"), PAD_LABELS_BOTTOM ("Eco2.User")
   },
 
   // Optional overrides merged on top of sibling fab.jsonc virtual_layers
@@ -205,7 +216,7 @@ Schema contract: `kicad_cruncher.vdoc_config.a0`.
 1. **`--outlines-only` / `--fab-only` vs `--layers` (hard error)**:
    - Combining `--outlines-only` (or its alias `--fab-only`) with `--layers` fails with exit code `1`. On boards, `--outlines-only` selects `ASSEMBLY_OUTLINES_TOP,ASSEMBLY_OUTLINES_BOTTOM`; on footprints, it selects `ASSEMBLY_OUTLINES_TOP`.
 2. **Layer-map resolution (`--preset` vs `config.layers` vs `--layers` vs `--map`)**:
-   - **Base map**: if `--preset` is passed, the 9-layer preset map replaces `config.layers`; otherwise `config.layers` is used (falling back to `config.layer_preset`).
+   - **Base map**: if `--preset` is passed, the 15-layer preset map replaces `config.layers`; otherwise `config.layers` is used (falling back to `config.layer_preset`). Standalone `.kicad_mod` / `.pretty` library targets still default to `fab` (`F.Fab` outlines) when neither `--preset` nor `vdoc.jsonc` is provided.
    - **When `--layers` is passed**: only the listed canonical keys are baked, resolving each key's destination via `--map` > base map > full preset map.
    - **Subtle board-mode `--map` rule**: on **boards**, passing `--map` **without** `--preset` or `--layers` **replaces** the entire layer map so only the mapped keys are baked. Passing `--map` **with** `--preset` merges your `--map` entries on top of the preset map. In **footprint mode**, `--map` always merges over the active base map.
 3. **`--clean`, `--no-clean`, `--clean-only`, and `--clear-only`**:
@@ -213,17 +224,17 @@ Schema contract: `kicad_cruncher.vdoc_config.a0`.
    - `--clean-only` runs only the shared documentation cleanup and saves without baking.
    - `--clear-only` removes `Virtual_*` groups on boards without baking — it is **rejected on footprint/library targets**.
 4. **Snapshot-before-clean safety order**:
-   - In board mode, `kcr vdoc` builds and snapshots `FabView` from the **untouched** board *before* `--clean` removes legacy `F.Fab` geometry or hides `Reference`/`Value` properties. That guarantees fallback outlines and designator snapshots never disappear during cleanup.
+   - In both file mode and `--live`, `kcr vdoc` builds and snapshots `FabView` from the **untouched** board *before* `--clean` removes legacy `F.Fab`/`B.Fab`/`User.*` geometry or hides visible `Reference`/`Value` fields. That guarantees fallback outlines and designator snapshots never disappear during cleanup. In `--live --reload`, cleanup and parameter stamping patch the raw S-expression file in place so untouched footprints and `render_cache` blocks stay byte-identical.
 5. **Non-virtual collision guard vs `--force`**:
-   - After cleanup (if enabled) and before baking, `kcr vdoc` checks every target layer for remaining non-virtual artwork. If any target layer is still occupied, baking aborts with exit code `1` and lists every colliding layer. Remap the layer, enable `--clean`, or pass `--force` to bake onto occupied layers.
+   - In file board mode and footprint mode, after cleanup (if enabled) and before baking, `kcr vdoc` checks every target layer for remaining non-virtual artwork and aborts with exit code `1` if any target layer is still occupied. Remap the layer, enable `--clean`, or pass `--force` to bake onto occupied layers. *(Live `--live` mode implicitly plans with `force=True` so interactive refreshes do not abort on existing graphics.)*
 6. **Footprint-mode output containment guard & footprint-only flags**:
    - When `-o <dir>` targets a `.pretty` library, the output directory must not nest inside the source `.pretty` directory to prevent recursive corruption.
-   - Footprint-only flags (`--filter`, `--ref`, `--diode-type`, `--cathode-pad`, `--anode-pad`, `--positive-pad`, `--negative-pad`, `--pin1-pad`, `--embedded-only`, `--model-search-dir`, `--json`) apply in `.kicad_mod` / `.pretty` mode and allow deterministic single-part polarity overrides and batch glob filtering.
+   - Footprint-only flags (`--filter`, `--ref`, `--diode-type`, `--cathode-pad`, `--anode-pad`, `--positive-pad`, `--negative-pad`, `--pin1-pad`, `--embedded-only`, `--model-search-dir`) apply in `.kicad_mod` / `.pretty` mode; `--json` is supported in both footprint library mode and `--live` board mode (`kicad_cruncher.vdoc.live.a0`).
 
 ## Quick Examples
 
 ```sh
-# Create a starter vdoc.jsonc (default 'fab' preset + shared clean enabled)
+# Create a starter vdoc.jsonc (default 'user_only' preset across User.1..User.9 + shared clean enabled)
 kcr vdoc --init-config --config vdoc.jsonc
 ```
 
@@ -233,8 +244,13 @@ kcr vdoc board.kicad_pcb --dry-run
 ```
 
 ```sh
-# Default 'fab' preset: clean F.Fab/B.Fab/User.* and bake outlines+designators onto F.Fab/B.Fab
+# Default 'user_only' preset: clean F.Fab/B.Fab/User.* and bake all 15 layers onto named User.1..User.9 pairs
 kcr vdoc board.kicad_pcb -o baked.kicad_pcb
+```
+
+```sh
+# Live KiCad IPC reload: save, clean, bake named User.1..User.9 layers, stamp hidden virtual params, and reload
+kcr vdoc --live --reload --stamp-params
 ```
 
 ```sh
@@ -243,8 +259,8 @@ kcr vdoc board.kicad_pcb --preset fab-outlines -o baked.kicad_pcb
 ```
 
 ```sh
-# Keep all virtual layers on User.1..User.9 (without touching F.Fab/B.Fab)
-kcr vdoc board.kicad_pcb --preset user-only --no-clean -o baked.kicad_pcb
+# Combine outlines and designators on F.Fab/B.Fab
+kcr vdoc board.kicad_pcb --preset fab -o baked.kicad_pcb
 ```
 
 ```sh
@@ -266,6 +282,7 @@ kcr vdoc board.kicad_pcb --clear-only
 ## Related
 
 - [Virtual Fab Layers Guide](../../virtual_layers.md)
+- [KiCad IPC Plugin & Control Panel](../../plugin.md)
 - [kcr fab](fab.md)
 - [kcr pcb](pcb.md)
 - [Native Rust CLI (k3)](../k3.md)

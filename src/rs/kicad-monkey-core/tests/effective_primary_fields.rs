@@ -763,6 +763,7 @@ fn reading_legacy_color_does_not_qualify_native_source_authoring() {
             },
             render_cache: None,
             uuid: "019a0df0-0000-7000-8000-000000000001".into(),
+            custom_properties: Default::default(),
         });
     let error = authored
         .canonical_text(PcbAuthoringLimits::default())

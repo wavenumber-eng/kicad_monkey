@@ -55,10 +55,10 @@ Any virtual layer's `FabLayerItems` can be rendered straight to Gerber with `ren
 
 - **`bake_virtual_layers_source(source, name, &BakeVirtualLayersOptions)`** (or `bake_virtual_layers_with_view` if you already constructed a `FabViewData`): cleans prior `Virtual_<KEY>` groups (`VIRTUAL_GROUP_PREFIX`) and optional legacy documentation layers (`PcbCleanOptions`), checks for user-layer collisions (`detect_user_layer_collisions`), and stamps reproducible KiCad primitives onto native `F.Fab` / `B.Fab` / `User.*` / `Eco*.User` layers.
 - **`VdocLayerPreset`**:
-  - `VdocLayerPreset::Fab` *(default)*: `ASSEMBLY_OUTLINES_*` + `ASSEMBLY_DESIGNATORS_*` share `F.Fab` / `B.Fab`; other virtual layers go on `User.1`–`User.5` / `Eco1.User` / `Eco2.User`.
+  - `VdocLayerPreset::UserOnly` *(board default)*: all 15 board virtual layers map to dedicated named `User.1`–`User.9` layers with native `front`/`back` flip pairs (`User.6`/`7` outlines, `User.8`/`9` designators; `Eco1.User`/`Eco2.User` for `PAD_LABELS_*`), leaving `F.Fab` / `B.Fab` clean.
   - `VdocLayerPreset::FabOutlines`: outlines stay on `F.Fab` / `B.Fab`; designators move to `User.6` / `User.7`.
-  - `VdocLayerPreset::UserOnly`: all virtual layers stay on `User.1`–`User.9` / `Eco1.User` / `Eco2.User`.
-- **`DEFAULT_VDOC_PCB_LAYERS`**: defaults to 9 core layers (`CUTOUTS`, `PIN1_TOP/BOTTOM`, `DIODES_TOP/BOTTOM`, `ASSEMBLY_OUTLINES_TOP/BOTTOM`, `ASSEMBLY_DESIGNATORS_TOP/BOTTOM`).
+  - `VdocLayerPreset::Fab` *(standalone footprint default)*: `ASSEMBLY_OUTLINES_*` + `ASSEMBLY_DESIGNATORS_*` share `F.Fab` / `B.Fab`; other virtual layers go on `User.1`–`User.5` / `Eco1.User` / `Eco2.User`.
+- **`DEFAULT_VDOC_PCB_LAYERS`**: defaults to all 15 board virtual layers (`CUTOUTS`, `PIN1_TOP/BOTTOM`, `DIODES_TOP/BOTTOM`, `CAPACITORS_TOP/BOTTOM`, `INDUCTORS_TOP/BOTTOM`, `RESISTORS_TOP/BOTTOM`, `ASSEMBLY_OUTLINES_TOP/BOTTOM`, `ASSEMBLY_DESIGNATORS_TOP/BOTTOM`).
 
 ### Standalone Footprint Baking (`bake_footprint.rs`)
 
@@ -92,10 +92,10 @@ pub fn bake_board_vdoc(pcb_source: &str) -> Result<String, kicad_monkey_fab::Fab
 
 `kicad-monkey-fab` is pure Rust with **no Geometer / OpenCASCADE dependency** and **no Python runtime**. Keep these deliberate differences in mind when choosing between the Rust library crate, the native `k3` CLI, and Python `kicad-monkey`:
 
-- **3D STEP HLR outlines**: Standalone `kicad-monkey-fab` derives `ASSEMBLY_OUTLINES_*` from KiCad 11 extruded 3D bodies, native `F.Fab`/`B.Fab` artwork, or pad bounding boxes (no STEP HLR or `dnp_mode="crossout"`). In the `k3` CLI binary, `kicad-cruncher-cli` layers Geometer `2026.12.4` C0 STEP HLR on top via `outline_override`.
+- **3D STEP HLR outlines**: Standalone `kicad-monkey-fab` derives `ASSEMBLY_OUTLINES_*` from KiCad 11 extruded 3D bodies, native `F.Fab`/`B.Fab` artwork, or pad bounding boxes (no STEP HLR or `dnp_mode="crossout"`). In the `k3` CLI binary, `kicad-cruncher-cli` layers Geometer `2026.12.9` C0 STEP HLR on top via `outline_override`.
 - **`CUTOUTS` styling**: Rust `build_virtual_layer(&view, "CUTOUTS")` emits `0.15 mm` cutout outline strokes (no 45° vector hatch or cleared `"CUTOUT"` text callout).
 - **`PIN1_*` & `PAD_LABELS_*`**: Rust `PIN1_*` uses the `dot` (+ full BGA pad fill) style with `A`/`K`, `+`/`-`, and inductor markers (no `square`/`pad`/`knockout` styles); `PAD_LABELS_*` emits horizontal (`0°`) stroke labels.
-- **Aliases & defaults**: Rust `resolve_virtual_layer_key` accepts `PIN_1_*`, `BOARD_CUTOUTS`, `CAPS_*`, and `ASSY_*` (not `POLARITY_*`), and `DEFAULT_VDOC_PCB_LAYERS` defaults to 9 layers (vs. Python's 15).
+- **Aliases & defaults**: Rust `resolve_virtual_layer_key` accepts `PIN_1_*`, `BOARD_CUTOUTS`, `CAPS_*`, and `ASSY_*` (not `POLARITY_*`), and `DEFAULT_VDOC_PCB_LAYERS` matches Python's 15 default board virtual layers (`VdocLayerPreset::UserOnly`).
 - **Wire model**: Rust `FabViewData` uses handwritten `serde` structs rather than the Python `kicad_monkey.fab_view.a0` `msgspec` envelope.
 
 For the complete side-by-side table, see the [Python vs. Native Rust (`kicad-monkey-fab`) Comparison](../virtual_layers.md#python-vs-native-rust-kicad-monkey-fab-parity) and the [Native Rust CLI (`k3`) Guide](../cli/k3.md).

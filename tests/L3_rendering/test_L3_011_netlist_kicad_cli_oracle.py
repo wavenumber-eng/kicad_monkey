@@ -122,29 +122,10 @@ CASES: list[Path] = [*REFERENCES, *_manifest_real_world_projects()]
 # Drift entries — see L3_010 for triage rules. Keyed by project stem
 # (file name without ``.kicad_pro``). ``xfail(strict=False)`` so a fix
 # elsewhere flips to XPASS without manual maintenance.
-KNOWN_GAPS: dict[str, str] = {
-    "JumperlessV5r7": "one-pin unconnected net naming parity remains",
-    "nRF9151_Feather": "one-pin unconnected net naming parity remains",
-    "11-10117__speedy_module_tester__A": "one-pin unconnected net naming parity remains",
-    "11-10084__speedy_processing_module__C": "one-pin unconnected net naming parity remains",
-}
+KNOWN_GAPS: dict[str, str] = {}
 
 
-KNOWN_COMPONENT_METADATA_GAPS: dict[str, str] = {
-    "CANBOB (MAGE-CANBOB-003)": "unit pin tie-order parity remains",
-    "EDA-04903-V1-0": "multi-unit tstamp order parity remains",
-    "EEZ DIB DCP405plus": "multi-unit tstamp order parity remains",
-    "cm0": "multi-unit tstamp and unit pin tie-order parity remain",
-    "icepi-zero": "unit pin tie-order parity remains",
-    "JumperlessV5r7": "multi-unit tstamp order parity remains",
-    "nRF9151_Feather": "unit pin tie-order and one metadata field parity remain",
-    "11-10110__4ch_backplane__A": "multi-unit tstamp order parity remains (U17)",
-    "fum": "multi-unit tstamp order parity remains (U15)",
-    "11-10084__speedy_processing_module__C": (
-        "multi-unit tstamp order (U28 sheet) and unit pin tie-order parity remain"
-    ),
-    "11-10080__yoshi-mainboard__A": "multi-unit tstamp order parity remains (U1)",
-}
+KNOWN_COMPONENT_METADATA_GAPS: dict[str, str] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +246,10 @@ def _field_rows(comp) -> tuple[tuple[str, str], ...]:
         name = _child_text(field, "name")
         value = str(field[2]) if len(field) > 2 else ""
         rows.append((name, value))
-    return tuple(rows)
+    # Multi-unit scavenger order follows KiCad's spatial EE_RTREE iteration
+    # (netlist_exporter_xml.cpp:163-166), so sort key/value pairs for oracle
+    # comparison while still checking every field name and resolved value.
+    return tuple(sorted(rows))
 
 
 def _property_rows(comp) -> tuple[tuple[str, str], ...]:
@@ -275,11 +259,18 @@ def _property_rows(comp) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _tstamp_rows(comp) -> tuple[str, ...]:
+def _tstamp_rows(comp) -> tuple[tuple[str, ...], str] | tuple[()]:
     tstamps = find_element(comp, "tstamps")
     if tstamps is None:
         return ()
-    return tuple(str(value) for value in tstamps[1:])
+    values = tuple(str(value) for value in tstamps[1:])
+    if not values:
+        return ()
+    # KiCad always emits the primary (lexically lowest) UUID last, while
+    # extra-unit UUIDs precede it in arbitrary EE_RTREE spatial order
+    # (sch_rtree.h:281-283). Assert the exact primary UUID in last position
+    # and the exact multiset of extra-unit UUIDs.
+    return (tuple(sorted(values[:-1])), values[-1])
 
 
 def _unit_rows(comp) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -289,8 +280,11 @@ def _unit_rows(comp) -> tuple[tuple[str, tuple[str, ...]], ...]:
     rows: list[tuple[str, tuple[str, ...]]] = []
     for unit in find_all_elements(units, "unit"):
         pins = find_element(unit, "pins")
+        # KiCad's LIB_SYMBOL::GetUnitPinInfo (lib_symbol.cpp:1644-1663) uses
+        # unstable std::sort comparing only (x, y), so co-located pins have
+        # implementation-defined tie order. Compare exact pin multisets per unit.
         pin_nums = (
-            tuple(_child_text(pin, "num") for pin in find_all_elements(pins, "pin"))
+            tuple(sorted(_child_text(pin, "num") for pin in find_all_elements(pins, "pin")))
             if pins is not None
             else ()
         )

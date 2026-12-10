@@ -9,7 +9,7 @@
 | Package | Role | Key Dependencies |
 | --- | --- | --- |
 | **`kicad-monkey`** (Python) | Core S-expression parser/writer, OOP PCB/Schematic/Symbol/Footprint/Project models, analytic `KiCadFabView`, all 17 virtual fab layers, Gerber/Drill/IPC-2581B/SVG/Micro-STEP writers, `vdoc` baking, Plotter IR, TypeSpec `msgspec` contracts | Pure Python + `shapely`, `msgspec`, `freetype-py`, `numpy` |
-| **`kicad-cruncher`** (`kcr`, Python CLI) | Full 19-command CLI for manufacturing, visualization, formatted `.xlsx` BOM/PnP/JLCPCB, Toon, `pcb-svg`, `fab`, `vdoc`, `pcb-layer-step`, `pcb`, `sch`, `variant`, `project-lib`, `health`, `megamaid`, `kicad`, and design-review bundles | `kicad-monkey`, `wn-geometer` |
+| **`kicad-cruncher`** (`kcr`, Python CLI) | Full 23-command CLI for manufacturing, visualization, whole-board 3D (`step`, `glb`), formatted `.xlsx` BOM/PnP/JLCPCB, Toon, `pcb-svg`, `fab`, `vdoc`, `pcb-layer-step`, `pcb`, `sch`, `variant`, `project-lib`, `health`, `megamaid`, `kicad`, `plugin`, `daemon`, and design-review bundles | `kicad-monkey`, `wn-geometer` |
 | **KiCad Monkey Rust Workspace** | Six `#![forbid(unsafe_code)]` pure-Rust crates (`kicad-monkey-core`, `kicad-monkey-fab`, `kicad-monkey-svg`, `kicad-monkey-contracts`, `cad-text-realization`, `kicad-monkey-codegen`) plus the standalone native Rust `k3` CLI (`kicad-cruncher-cli`) | Pure Rust (Edition 2024, MSRV 1.95, zero KiCad/OCCT runtime) |
 
 ## Where to Start
@@ -22,6 +22,7 @@
 
 - **Getting Started**
   - [Installation Guide](install.md) — Python (`uv`/`pip`), `kcr` CLI, Geometer 3D engine, and Rust toolchain setup
+  - [KiCad IPC Plugin & Control Panel](plugin.md) — toolbar button for KiCad 9+ (verified on 10.0.8 & 11 / `10.99`), floating Control Panel with auto theme sync, streaming ANSI terminal, live PCB Clean, and Refresh Virtual Layers
   - [KiCad Stroke & Font Engine](fonts.md) — built-in KiCad Newstroke vector font, TrueType outlines, and webfont preview
   - [Known Limitations & KiCad 11 Compatibility](known_limitations.md) — supported KiCad 7–11 versions, remaining KiCad 11 gaps, and 3D STEP vs. WRL rules
 - **PCB & Fab Domain**
@@ -37,7 +38,7 @@
   - [Fabrication, `vdoc` & Micro-STEP](cli/fab.md) — `kcr fab`, `kcr vdoc`, `kcr bom`/`pnp`/`jlc`, and `kcr pcb-layer-step`
   - [PCB SVG, Toon & Design Review](cli/rendering.md) — config-driven `kcr pcb-svg`, shaded `kcr toon` themes, and structured `kcr dr` review bundles
   - [Native Rust CLI (`k3`) Guide](cli/k3.md) — command-by-command comparison of Python `kcr` and native Rust `k3`
-  - [Full Command Reference](cli/commands.md) — all 19 core `kcr` commands with live options, annotated JSONC configs, and conflict rules
+  - [Full Command Reference](cli/commands.md) — all 23 `kcr` commands with live options, annotated JSONC configs, and conflict rules
 - **Rust Workspace**
   - [Rust Workspace Overview](rust/index.md) — `#![forbid(unsafe_code)]` workspace architecture, dependency DAG, and Cargo build commands
   - [Crate-by-Crate Reference](rust/crates.md) — responsibilities, public entry points, and dependencies for all 6 workspace crates

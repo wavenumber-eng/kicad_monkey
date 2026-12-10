@@ -1,6 +1,7 @@
-//! Source-native board rule areas, separate from electrical copper zones.
+//! Source-native board and footprint rule areas, separate from electrical copper zones.
 
-use super::{AuthoredZoneHatch, AuthoredZonePolygon};
+use super::{AuthoredPlacementLink, AuthoredZoneHatch, AuthoredZonePolygon};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthoredRestriction {
@@ -49,10 +50,16 @@ impl AuthoredPlacementSource {
 pub struct AuthoredPlacementConstraint {
     pub enabled: bool,
     pub source: AuthoredPlacementSource,
+    /// Optional KiCad 11 ([`super::KICAD_SOURCE_VERSION_2026_10_31`]; upstream
+    /// format `20261018`) linked placement rule-area settings.
+    pub link: Option<AuthoredPlacementLink>,
 }
 
-/// One board-frame source zone used for restrictions and/or placement.
-/// No net, fill cache, or thermal/pour policy can be attached to this type.
+/// One board- or footprint-owned rule-area zone used for restrictions and/or placement.
+/// On footprints (`AuthoredFootprint::rule_areas`), outlines are authored in the
+/// footprint's local frame (transformed to board coordinates on targets `< 20261031`
+/// and emitted library-local on `20261031`). No net, fill cache, or thermal/pour
+/// policy can be attached to this type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AuthoredRuleArea {
     pub layers: Vec<String>,
@@ -65,4 +72,5 @@ pub struct AuthoredRuleArea {
     pub placement: Option<AuthoredPlacementConstraint>,
     /// Source order is retained: first exterior, subsequent interior outlines.
     pub outlines: Vec<AuthoredZonePolygon>,
+    pub custom_properties: BTreeMap<String, String>,
 }

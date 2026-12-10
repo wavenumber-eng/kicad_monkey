@@ -1,0 +1,2 @@
+# Standard-library-only KiCad IPC plugin launcher.
+# KiCad's Python plugin runtime manager requires requirements.txt to mark the plugin ready.

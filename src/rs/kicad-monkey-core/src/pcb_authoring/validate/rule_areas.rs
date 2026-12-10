@@ -26,6 +26,9 @@ impl Validation {
         positive(value.hatch_pitch_mm, "rule area hatch pitch")?;
         if let Some(placement) = &value.placement {
             self.text(placement.source.source_pair().1)?;
+            if let Some(link) = &placement.link {
+                self.placement_link(link)?;
+            }
         }
         if value.outlines.is_empty() {
             return Err(invalid("rule areas require an authored outline"));
@@ -33,6 +36,6 @@ impl Validation {
         for polygon in &value.outlines {
             self.outline(polygon, "rule area outline")?;
         }
-        Ok(())
+        self.custom_properties(&value.custom_properties)
     }
 }

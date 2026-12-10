@@ -93,6 +93,7 @@ fn footprint() -> AuthoredFootprint {
             effects: ttf_effects(),
             render_cache: Some(cache("R1", 15.0)),
             uuid: uuid(101),
+            custom_properties: Default::default(),
         },
         AuthoredFootprintProperty {
             name: "Value".to_owned(),
@@ -106,6 +107,7 @@ fn footprint() -> AuthoredFootprint {
             effects: newstroke_effects(),
             render_cache: None,
             uuid: uuid(102),
+            custom_properties: Default::default(),
         },
     ];
     footprint.texts.push(AuthoredFootprintText {
@@ -119,6 +121,7 @@ fn footprint() -> AuthoredFootprint {
         effects: newstroke_effects(),
         render_cache: None,
         uuid: uuid(103),
+        custom_properties: Default::default(),
     });
     footprint.text_boxes.push(AuthoredTextBox {
         text: "BOX".to_owned(),
@@ -141,38 +144,51 @@ fn footprint() -> AuthoredFootprint {
         effects: newstroke_effects(),
         render_cache: None,
         uuid: uuid(104),
+        custom_properties: Default::default(),
     });
-    footprint.graphics.push(AuthoredGraphic {
-        geometry: AuthoredGraphicGeometry::Line {
-            start: point(-4.0, 0.0),
-            end: point(4.0, 0.0),
-        },
-        layer: "B.SilkS".to_owned(),
-        net: None,
-        locked: false,
-        stroke_width_mm: 0.15,
-        stroke_kind: "solid".to_owned(),
-        fill: None,
-        uuid: uuid(105),
-    });
-    footprint.graphics.push(AuthoredGraphic {
-        geometry: AuthoredGraphicGeometry::Rect {
-            start: point(-1.0, -1.0),
-            end: point(1.0, 1.0),
-        },
-        layer: "B.SilkS".to_owned(),
-        net: None,
-        locked: false,
-        stroke_width_mm: 0.0,
-        stroke_kind: "solid".to_owned(),
-        fill: Some("solid".to_owned()),
-        uuid: uuid(106),
-    });
+    footprint.graphics.extend(footprint_graphics());
+    footprint
+}
+
+fn footprint_graphics() -> Vec<AuthoredGraphic> {
     let mut curve = curve_graphic();
     curve.layer = "B.SilkS".to_owned();
     curve.uuid = uuid(107);
-    footprint.graphics.push(curve);
-    footprint
+    vec![
+        AuthoredGraphic {
+            geometry: AuthoredGraphicGeometry::Line {
+                start: point(-4.0, 0.0),
+                end: point(4.0, 0.0),
+            },
+            layer: "B.SilkS".to_owned(),
+            net: None,
+            locked: false,
+            stroke_width_mm: 0.15,
+            stroke_kind: "solid".to_owned(),
+            fill: None,
+            start_ending: None,
+            end_ending: None,
+            uuid: uuid(105),
+            custom_properties: Default::default(),
+        },
+        AuthoredGraphic {
+            geometry: AuthoredGraphicGeometry::Rect {
+                start: point(-1.0, -1.0),
+                end: point(1.0, 1.0),
+            },
+            layer: "B.SilkS".to_owned(),
+            net: None,
+            locked: false,
+            stroke_width_mm: 0.0,
+            stroke_kind: "solid".to_owned(),
+            fill: Some("solid".to_owned()),
+            start_ending: None,
+            end_ending: None,
+            uuid: uuid(106),
+            custom_properties: Default::default(),
+        },
+        curve,
+    ]
 }
 
 fn layers() -> Vec<AuthoredLayer> {
@@ -211,7 +227,10 @@ fn curve_graphic() -> AuthoredGraphic {
         stroke_width_mm: 0.1,
         stroke_kind: "default".to_owned(),
         fill: None,
+        start_ending: None,
+        end_ending: None,
         uuid: uuid(205),
+        custom_properties: Default::default(),
     }
 }
 
@@ -259,6 +278,7 @@ fn dimensions() -> Vec<AuthoredDimension> {
             }),
             style: dimension_style(true),
             text: Some(dimension_text("L=11.18 (mm)", point(14.0, 9.0), 0.0)),
+            custom_properties: Default::default(),
         },
         AuthoredDimension {
             kind: AuthoredDimensionKind::Orthogonal {
@@ -289,6 +309,7 @@ fn dimensions() -> Vec<AuthoredDimension> {
                 render_cache: Some(cache("REF", 90.0)),
                 ..dimension_text("REF", point(34.0, -2.5), 90.0)
             }),
+            custom_properties: Default::default(),
         },
         AuthoredDimension {
             kind: AuthoredDimensionKind::Leader {
@@ -302,6 +323,7 @@ fn dimensions() -> Vec<AuthoredDimension> {
             format: Some(AuthoredDimensionFormat::default()),
             style: dimension_style(true),
             text: Some(dimension_text("NOTE", point(12.0, 2.0), 0.0)),
+            custom_properties: Default::default(),
         },
         AuthoredDimension {
             kind: AuthoredDimensionKind::Center,
@@ -313,28 +335,53 @@ fn dimensions() -> Vec<AuthoredDimension> {
             format: None,
             style: dimension_style(true),
             text: None,
+            custom_properties: Default::default(),
         },
-        AuthoredDimension {
-            kind: AuthoredDimensionKind::Radial {
-                leader_length_mm: 3.0,
-            },
-            layer: "F.Fab".to_owned(),
-            locked: true,
-            uuid: uuid(505),
-            start: point(40.0, 40.0),
-            end: point(43.0, 44.0),
-            format: Some(AuthoredDimensionFormat {
-                prefix: "R".to_owned(),
-                units: AuthoredDimensionUnits::Automatic,
-                ..AuthoredDimensionFormat::default()
-            }),
-            style: AuthoredDimensionStyle {
-                text_position: AuthoredDimensionTextPosition::Inline,
-                ..dimension_style(true)
-            },
-            text: Some(dimension_text("R5.0000 mm", point(46.0, 44.0), 0.0)),
-        },
+        radial_dimension(),
     ]
+}
+
+fn radial_dimension() -> AuthoredDimension {
+    AuthoredDimension {
+        kind: AuthoredDimensionKind::Radial {
+            leader_length_mm: 3.0,
+        },
+        layer: "F.Fab".to_owned(),
+        locked: true,
+        uuid: uuid(505),
+        start: point(40.0, 40.0),
+        end: point(43.0, 44.0),
+        format: Some(AuthoredDimensionFormat {
+            prefix: "R".to_owned(),
+            units: AuthoredDimensionUnits::Automatic,
+            ..AuthoredDimensionFormat::default()
+        }),
+        style: AuthoredDimensionStyle {
+            text_position: AuthoredDimensionTextPosition::Inline,
+            ..dimension_style(true)
+        },
+        text: Some(dimension_text("R5.0000 mm", point(46.0, 44.0), 0.0)),
+        custom_properties: Default::default(),
+    }
+}
+
+fn board_circle_graphic() -> AuthoredGraphic {
+    AuthoredGraphic {
+        geometry: AuthoredGraphicGeometry::Circle {
+            center: point(10.0, 10.0),
+            end: point(12.0, 10.0),
+        },
+        layer: "B.SilkS".to_owned(),
+        net: None,
+        locked: true,
+        stroke_width_mm: 0.0,
+        stroke_kind: "solid".to_owned(),
+        fill: Some("solid".to_owned()),
+        start_ending: None,
+        end_ending: None,
+        uuid: uuid(201),
+        custom_properties: Default::default(),
+    }
 }
 
 fn board() -> AuthoredPcb {
@@ -347,22 +394,7 @@ fn board() -> AuthoredPcb {
     boxed_footprint.text_boxes[0].uuid = uuid(304);
     AuthoredPcb {
         layers: layers(),
-        graphics: vec![
-            AuthoredGraphic {
-                geometry: AuthoredGraphicGeometry::Circle {
-                    center: point(10.0, 10.0),
-                    end: point(12.0, 10.0),
-                },
-                layer: "B.SilkS".to_owned(),
-                net: None,
-                locked: true,
-                stroke_width_mm: 0.0,
-                stroke_kind: "solid".to_owned(),
-                fill: Some("solid".to_owned()),
-                uuid: uuid(201),
-            },
-            curve_graphic(),
-        ],
+        graphics: vec![board_circle_graphic(), curve_graphic()],
         texts: vec![
             AuthoredBoardText {
                 text: "BOARD-TTF".to_owned(),
@@ -374,6 +406,7 @@ fn board() -> AuthoredPcb {
                 effects: ttf_effects(),
                 render_cache: Some(cache("BOARD-TTF", 90.0)),
                 uuid: uuid(202),
+                custom_properties: Default::default(),
             },
             AuthoredBoardText {
                 text: "BOARD-NATIVE".to_owned(),
@@ -385,6 +418,7 @@ fn board() -> AuthoredPcb {
                 effects: newstroke_effects(),
                 render_cache: None,
                 uuid: uuid(203),
+                custom_properties: Default::default(),
             },
         ],
         text_boxes: vec![AuthoredTextBox {
@@ -404,6 +438,7 @@ fn board() -> AuthoredPcb {
             effects: newstroke_effects(),
             render_cache: None,
             uuid: uuid(204),
+            custom_properties: Default::default(),
         }],
         footprints: vec![
             AuthoredFootprintOccurrence {
@@ -411,6 +446,7 @@ fn board() -> AuthoredPcb {
                 layer: "B.Cu".to_owned(),
                 at: point(30.0, 20.0),
                 angle_degrees: 135.0,
+                scale: None,
                 uuid: uuid(200),
                 locked: false,
                 placement_path: None,
@@ -422,6 +458,7 @@ fn board() -> AuthoredPcb {
                 layer: "F.Cu".to_owned(),
                 at: point(50.0, 20.0),
                 angle_degrees: 0.0,
+                scale: None,
                 uuid: uuid(300),
                 locked: false,
                 placement_path: None,
@@ -545,7 +582,10 @@ fn copper_graphic_net_roundtrips_by_name_and_requires_the_board_binding() {
         stroke_width_mm: 0.0,
         stroke_kind: "solid".to_owned(),
         fill: Some("solid".to_owned()),
+        start_ending: None,
+        end_ending: None,
         uuid: copper_uuid.clone(),
+        custom_properties: Default::default(),
     });
     let source = value
         .canonical_text(PcbAuthoringLimits::default())

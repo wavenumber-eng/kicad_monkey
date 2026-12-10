@@ -317,6 +317,71 @@ pub(super) fn render_text_box(
     variables: &BTreeMap<String, String>,
     metrics: Option<&PlotterTextCacheSession<'_>>,
 ) -> Result<RenderedTextBox, Error> {
+    render_text_box_with_options(form, variables, metrics, false)
+}
+
+fn emit_text_box_background(
+    outline: PlotterRect,
+    fill: PlotterFill,
+    fill_color: Option<String>,
+    stroke_color: &str,
+    suppress_outline: bool,
+    operations: &mut Vec<SchematicPlotOperation>,
+) {
+    if super::hatch::is_hatch_fill(fill) {
+        let ring =
+            super::hatch::rect_boundary_nm(outline.x1, outline.y1, outline.x2, outline.y2, 0);
+        let hatch_color = fill_color.unwrap_or_else(|| NOTES_COLOR.to_owned());
+        for strip in super::hatch::generate_hatch_polygons_nm(&ring, fill, outline.width_nm) {
+            operations.push(
+                PlotterOperation::PlotPoly(PlotterPoly {
+                    points: strip,
+                    fill: PlotterFill::FilledShape,
+                    width_nm: 0,
+                    layer: None,
+                    stroke_color: Some(hatch_color.clone()),
+                    fill_color: Some(hatch_color.clone()),
+                    line_style: Some(PlotterLineStyle::Solid),
+                })
+                .into(),
+            );
+        }
+        let mut outline_pass = outline;
+        outline_pass.fill = PlotterFill::NoFill;
+        outline_pass.fill_color = None;
+        if suppress_outline {
+            outline_pass.width_nm = 0;
+        }
+        operations.push(PlotterOperation::Rect(outline_pass).into());
+    } else if !matches!(fill, PlotterFill::NoFill | PlotterFill::FilledShape) {
+        let color = fill_color.unwrap_or_else(|| stroke_color.to_owned());
+        let mut fill_pass = outline.clone();
+        fill_pass.width_nm = 0;
+        fill_pass.stroke_color = Some(color.clone());
+        fill_pass.fill_color = Some(color);
+        operations.push(PlotterOperation::Rect(fill_pass).into());
+        let mut outline_pass = outline;
+        outline_pass.fill = PlotterFill::NoFill;
+        outline_pass.fill_color = None;
+        if suppress_outline {
+            outline_pass.width_nm = 0;
+        }
+        operations.push(PlotterOperation::Rect(outline_pass).into());
+    } else {
+        let mut outline_pass = outline;
+        if suppress_outline {
+            outline_pass.width_nm = 0;
+        }
+        operations.push(PlotterOperation::Rect(outline_pass).into());
+    }
+}
+
+pub(super) fn render_text_box_with_options(
+    form: &Sexp,
+    variables: &BTreeMap<String, String>,
+    metrics: Option<&PlotterTextCacheSession<'_>>,
+    suppress_outline: bool,
+) -> Result<RenderedTextBox, Error> {
     let raw_text = value_at(form, 1).unwrap_or_default();
     let expanded = expand_once(&raw_text, variables)?;
     let at = parse_at(form)?;
@@ -350,20 +415,14 @@ pub(super) fn render_text_box(
         line_style: Some(stroke.style),
     };
     let mut operations = Vec::new();
-    if !matches!(fill, PlotterFill::NoFill | PlotterFill::FilledShape) {
-        let color = fill_color.unwrap_or_else(|| stroke.color.clone());
-        let mut fill_pass = outline.clone();
-        fill_pass.width_nm = 0;
-        fill_pass.stroke_color = Some(color.clone());
-        fill_pass.fill_color = Some(color);
-        operations.push(PlotterOperation::Rect(fill_pass).into());
-        let mut outline_pass = outline;
-        outline_pass.fill = PlotterFill::NoFill;
-        outline_pass.fill_color = None;
-        operations.push(PlotterOperation::Rect(outline_pass).into());
-    } else {
-        operations.push(PlotterOperation::Rect(outline).into());
-    }
+    emit_text_box_background(
+        outline,
+        fill,
+        fill_color,
+        &stroke.color,
+        suppress_outline,
+        &mut operations,
+    );
     let margins = text_box_margins(form, style.size_y_nm)?;
     let mut lines = wrap_text_box(
         &expanded,

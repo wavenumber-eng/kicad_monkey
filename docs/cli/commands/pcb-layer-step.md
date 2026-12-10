@@ -217,5 +217,7 @@ kcr pcb-layer-step board.kicad_pcb --layer B.Cu --thickness-mm 0.035 -o output/s
 ## Related
 
 - [kcr fab](fab.md)
+- [kcr step](step.md)
+- [kcr glb](glb.md)
 - [FabView & Writers](../../fab.md)
 - [Native Rust CLI (k3) Parity](../k3.md)

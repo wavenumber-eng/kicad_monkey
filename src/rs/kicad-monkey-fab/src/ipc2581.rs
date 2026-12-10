@@ -195,9 +195,21 @@ fn write_layer_features(out: &mut String, key: &str, items: &FabLayerItems) {
     out.push_str("          <Set>\n");
     for area in &items.areas {
         match &area.shape {
-            AreaShape::Region { outer, .. } => {
+            AreaShape::Region { outer, holes } => {
+                if outer.flatten_polygon(24).len() < 3 {
+                    continue;
+                }
                 out.push_str("            <Features>\n");
-                write_polygon_xml(out, "              ", outer, area.placement);
+                if holes.is_empty() {
+                    write_polygon_xml(out, "              ", outer, area.placement);
+                } else {
+                    out.push_str("              <Contour>\n");
+                    write_ring_xml(out, "                ", "Polygon", outer, area.placement);
+                    for hole in holes {
+                        write_ring_xml(out, "                ", "Cutout", hole, area.placement);
+                    }
+                    out.push_str("              </Contour>\n");
+                }
                 out.push_str("            </Features>\n");
             }
             AreaShape::Disk { radius } if *radius > 0 => {
@@ -291,12 +303,17 @@ fn write_drill_features(out: &mut String, view: &FabViewData) {
 }
 
 fn write_polygon_xml(out: &mut String, indent: &str, ring: &Ring2D, pl: Placement2D) {
+    write_ring_xml(out, indent, "Polygon", ring, pl);
+}
+
+fn write_ring_xml(out: &mut String, indent: &str, tag: &str, ring: &Ring2D, pl: Placement2D) {
     let pts = ring.flatten_polygon(24);
-    let Some(first) = pts.first().copied() else {
+    if pts.len() < 3 {
         return;
-    };
+    }
+    let first = pts[0];
     let f = pl.transform(first.x as f64, first.y as f64);
-    let _ = writeln!(out, "{indent}<Polygon>");
+    let _ = writeln!(out, "{indent}<{tag}>");
     let _ = writeln!(
         out,
         "{indent}  <PolyBegin x=\"{:.4}\" y=\"{:.4}\"/>",
@@ -318,7 +335,7 @@ fn write_polygon_xml(out: &mut String, indent: &str, ring: &Ring2D, pl: Placemen
         f.x as f64 / 1e6,
         f.y as f64 / 1e6
     );
-    let _ = writeln!(out, "{indent}</Polygon>");
+    let _ = writeln!(out, "{indent}</{tag}>");
 }
 
 fn ipc_pad_primitive(shape: &AreaShape) -> String {

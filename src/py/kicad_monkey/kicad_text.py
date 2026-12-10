@@ -691,6 +691,11 @@ class KiCadTextRenderer:
         self._hb_font_cache: Dict[HBFontCacheKey, Any] = {}
         # Embedded fonts: font_name -> (font_data_bytes, virtual_path)
         self._embedded_fonts: Dict[str, Tuple[bytes, str]] = {}
+        # Style-aware embedded fonts: (alias, bold, italic) -> (font_data_bytes, virtual_path)
+        self._embedded_fonts_by_style: Dict[Tuple[str, bool, bool], Tuple[bytes, str]] = {}
+        # Tracks whether the stored non-bold entry for (alias, italic) is a true Regular weight
+        # so Medium/SemiBold/DemiBold faces cannot overwrite Regular.
+        self._embedded_regular_weight: set[Tuple[str, bool]] = set()
         # Contiguous per-glyph (and per-overbar) contour counts recorded by
         # the most recent _render_contours() call, in draw order.
         self._contour_group_sizes: List[int] = []
@@ -710,15 +715,57 @@ class KiCadTextRenderer:
 
         aliases = set(_font_lookup_keys(font_name))
         aliases.update(_font_lookup_keys(Path(font_name).stem))
+        face_bold = _font_name_forces_bold(font_name)
+        face_italic = any(
+            tok in font_name.casefold() for tok in ("italic", "oblique", "slant")
+        )
+        face_style_name = ""
         try:
             face = freetype.Face.from_bytes(font_data)
             aliases.update(_font_lookup_keys(_decode_font_name(face.family_name)))
+            face_style_name = _decode_font_name(getattr(face, "style_name", b""))
+            face_bold = self._face_has_bold(face, requested_bold=False)
+            face_italic = self._face_has_italic(face)
         except Exception:
             pass
 
-        # Store the font data under filename and FreeType family aliases.
+        style_lower = face_style_name.casefold()
+        is_non_regular_weight = not face_bold and any(
+            tok in style_lower
+            for tok in (
+                "medium",
+                "semibold",
+                "semi bold",
+                "demibold",
+                "demi bold",
+                "demi",
+                "thin",
+                "light",
+                "hairline",
+            )
+        )
+
+        # Store the font data under filename and FreeType family aliases keyed
+        # by style so an embedded Bold face (e.g. arialbd.ttf) never hijacks a
+        # regular-style request for the same family, and a Medium/SemiBold face
+        # never clobbers a true Regular face.
         for alias in aliases:
-            self._embedded_fonts[alias] = (font_data, virtual_path)
+            style_slot = (alias, face_bold, face_italic)
+            regular_slot = (alias, face_italic)
+            if not face_bold and is_non_regular_weight and regular_slot in self._embedded_regular_weight:
+                pass
+            else:
+                self._embedded_fonts_by_style[style_slot] = (
+                    font_data,
+                    virtual_path,
+                )
+                if not face_bold and not is_non_regular_weight:
+                    self._embedded_regular_weight.add(regular_slot)
+            if (
+                (not face_bold and not face_italic and not is_non_regular_weight)
+                or alias not in self._embedded_fonts
+            ):
+                self._embedded_fonts[alias] = (font_data, virtual_path)
 
         # Pre-cache the font data so HarfBuzz can use it
         self._font_data_cache[virtual_path] = font_data
@@ -743,35 +790,49 @@ class KiCadTextRenderer:
         # KiCad forces the bold flag before any matching when the requested
         # name carries a weight token (bold/heavy/black/thick/dark).
         bold = bold or _font_name_forces_bold(font_name)
-        # Check embedded fonts first
+        # Check style-matched embedded fonts first.
+        embedded_keys: List[str] = list(_font_lookup_keys(font_name))
         base_name: str = font_name.lower()
-        if base_name in self._embedded_fonts:
-            return self._embedded_fonts[base_name][1]  # Return virtual path
-
-        # Also check with -regular suffix stripped (e.g., "brand-regular" -> "brand")
+        if base_name not in embedded_keys:
+            embedded_keys.insert(0, base_name)
         if '-' in base_name:
             stripped = base_name.split('-')[0]
-            if stripped in self._embedded_fonts:
-                return self._embedded_fonts[stripped][1]
+            if stripped and stripped not in embedded_keys:
+                embedded_keys.append(stripped)
+
+        # 1. Exact style match in embedded fonts takes precedence over system fonts.
+        for emb_key in embedded_keys:
+            entry = self._embedded_fonts_by_style.get(
+                (emb_key, bool(bold), bool(italic))
+            )
+            if entry is not None:
+                return entry[1]
 
         base_key: str = font_name.lower()
-        style_keys: List[str] = []
+        # 2. Exact style match in system fonts before falling back to a
+        # style-mismatched embedded face.
+        exact_font_file_keys: List[str] = []
         if bold and italic:
             # KiCad asks fontconfig for separate "Bold" and "Italic" style
-            # values.  On Windows/Arial this resolves to the bold face and
+            # values. On Windows/Arial this resolves to the bold face and
             # KiCad fakes the missing italic slant, rather than selecting
             # arialbi.ttf.
-            style_keys.extend([
-                base_key + " bold",
-                base_key + " italic",
-                base_key + " bold italic",
-            ])
+            if not any(emb_key in self._embedded_fonts for emb_key in embedded_keys):
+                exact_font_file_keys.extend([
+                    base_key + " bold",
+                    base_key + " italic",
+                    base_key + " bold italic",
+                ])
+            else:
+                exact_font_file_keys.append(base_key + " bold italic")
         elif bold:
-            style_keys.append(base_key + " bold")
+            exact_font_file_keys.append(base_key + " bold")
         elif italic:
-            style_keys.append(base_key + " italic")
+            exact_font_file_keys.append(base_key + " italic")
+        else:
+            exact_font_file_keys.append(base_key)
 
-        for key in style_keys:
+        for key in exact_font_file_keys:
             if key in FONT_FILES:
                 for path in WINDOWS_FONT_PATHS:
                     full_path: str = path + "/" + FONT_FILES[key]
@@ -781,17 +842,50 @@ class KiCadTextRenderer:
                     except FileNotFoundError:
                         continue
 
-        # Try base font without style
-        if base_key in FONT_FILES:
-            for path in WINDOWS_FONT_PATHS:
-                full_path = path + "/" + FONT_FILES[base_key]
-                try:
-                    with open(full_path, 'rb'):
-                        return full_path
-                except FileNotFoundError:
-                    continue
-
         system_fonts = _system_font_paths()
+        for key in _font_lookup_keys(font_name):
+            for candidate in system_fonts.get((key, bool(bold), bool(italic)), ()):
+                if Path(candidate).exists():
+                    return candidate
+
+        # 3. Style-degraded embedded font fallback BEFORE degraded system /
+        # fontconfig / Arial substitution, so a custom embedded family whose
+        # only face has a different style still beats a degraded or unrelated
+        # system font.
+        embedded_fallback_styles: List[Tuple[bool, bool]] = []
+        if bold and italic:
+            embedded_fallback_styles.extend([(True, False), (False, True)])
+        if bold or italic:
+            embedded_fallback_styles.append((False, False))
+        for emb_bold, emb_italic in embedded_fallback_styles:
+            for emb_key in embedded_keys:
+                entry = self._embedded_fonts_by_style.get(
+                    (emb_key, emb_bold, emb_italic)
+                )
+                if entry is not None:
+                    return entry[1]
+        for emb_key in embedded_keys:
+            entry = self._embedded_fonts.get(emb_key)
+            if entry is not None:
+                return entry[1]
+
+        # 4. Degraded system font fallback (preserving Windows Bold+Italic ->
+        # Bold preference matching KiCad's separate Bold/Italic fontconfig query).
+        degraded_font_file_keys: List[str] = []
+        if bold and italic:
+            degraded_font_file_keys.extend([base_key + " bold", base_key + " italic"])
+        if bold or italic:
+            degraded_font_file_keys.append(base_key)
+        for key in degraded_font_file_keys:
+            if key in FONT_FILES:
+                for path in WINDOWS_FONT_PATHS:
+                    full_path = path + "/" + FONT_FILES[key]
+                    try:
+                        with open(full_path, 'rb'):
+                            return full_path
+                    except FileNotFoundError:
+                        continue
+
         for key in _font_lookup_keys(font_name):
             for style_key in _font_style_lookup_order(key, bold=bold, italic=italic):
                 for candidate in system_fonts.get(style_key, ()):
@@ -1260,11 +1354,29 @@ class KiCadTextRenderer:
         return "".join(output)
 
     @staticmethod
-    def _face_has_bold(face: Any) -> bool:
+    def _face_has_bold(face: Any, *, requested_bold: bool = True) -> bool:
+        """Mirror KiCad ``FONTCONFIG::FindFont``'s style-string bold check
+        (``common/font/fontconfig.cpp:296-321``) with FreeType flag fallback."""
+        style = _decode_font_name(getattr(face, "style_name", b"")).casefold()
+        if style:
+            if any(tok in style for tok in ("thin", "light", "regular", "roman", "book")):
+                return False
+            if any(
+                tok in style
+                for tok in ("medium", "semibold", "semi bold", "demibold", "demi bold")
+            ):
+                return bool(requested_bold)
+            if any(tok in style for tok in ("bold", "heavy", "black", "thick", "dark")):
+                return True
         return bool(face.style_flags & getattr(freetype, "FT_STYLE_FLAG_BOLD"))
 
     @staticmethod
     def _face_has_italic(face: Any) -> bool:
+        """Mirror KiCad ``FONTCONFIG::FindFont``'s style-string italic check
+        (``common/font/fontconfig.cpp:323-328``) with FreeType flag fallback."""
+        style = _decode_font_name(getattr(face, "style_name", b"")).casefold()
+        if style and any(tok in style for tok in ("italic", "oblique", "slant")):
+            return True
         return bool(face.style_flags & getattr(freetype, "FT_STYLE_FLAG_ITALIC"))
 
     @staticmethod
@@ -2246,7 +2358,9 @@ class KiCadTextRenderer:
         # KiCad's FindFont forces the bold request when the font NAME carries
         # a weight token, so the fake-bold decision sees the forced flag too.
         effective_bold: bool = params.bold or _font_name_forces_bold(params.font_name)
-        fake_bold: bool = effective_bold and not self._face_has_bold(face)
+        fake_bold: bool = effective_bold and not self._face_has_bold(
+            face, requested_bold=effective_bold
+        )
         fake_italic: bool = params.italic and not self._face_has_italic(face)
 
         rad: float = math.radians(params.angle)

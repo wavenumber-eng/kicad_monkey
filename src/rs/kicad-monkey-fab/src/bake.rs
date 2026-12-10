@@ -13,13 +13,19 @@ use std::fmt::Write as _;
 /// Prefix used on KiCad `(group "Virtual_<KEY>" ...)` containers owned by `vdoc`.
 pub const VIRTUAL_GROUP_PREFIX: &str = "Virtual_";
 
-/// Default 9 virtual layers baked by `kcr vdoc` when no explicit list is configured.
-pub const DEFAULT_VDOC_PCB_LAYERS: [&str; 9] = [
+/// Default 15 virtual layers baked by `kcr vdoc` when no explicit list is configured.
+pub const DEFAULT_VDOC_PCB_LAYERS: [&str; 15] = [
     "CUTOUTS",
     "PIN1_TOP",
     "PIN1_BOTTOM",
     "DIODES_TOP",
     "DIODES_BOTTOM",
+    "CAPACITORS_TOP",
+    "CAPACITORS_BOTTOM",
+    "INDUCTORS_TOP",
+    "INDUCTORS_BOTTOM",
+    "RESISTORS_TOP",
+    "RESISTORS_BOTTOM",
     "ASSEMBLY_OUTLINES_TOP",
     "ASSEMBLY_OUTLINES_BOTTOM",
     "ASSEMBLY_DESIGNATORS_TOP",
@@ -30,24 +36,26 @@ pub const DEFAULT_VDOC_PCB_LAYERS: [&str; 9] = [
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VdocLayerPreset {
-    /// Default: `F.Fab` / `B.Fab` carry BOTH assembly outlines and designators;
+    /// `F.Fab` / `B.Fab` carry BOTH assembly outlines and designators;
     /// other virtual layers go on `User.1`..`User.5` / `Eco1.User` / `Eco2.User`.
-    #[default]
     Fab,
     /// `F.Fab` / `B.Fab` carry assembly outlines only; designators move to `User.6` / `User.7`.
     FabOutlines,
-    /// All virtual layers stay on `User.1`..`User.9` / `Eco1.User` / `Eco2.User`.
+    /// Default: all virtual layers get dedicated `User.1`..`User.9` / `Eco1.User` / `Eco2.User` layers.
+    #[default]
     UserOnly,
 }
 
 impl VdocLayerPreset {
-    /// Parse a preset token (`fab`, `fab_outlines`/`fab-outlines`, `user_only`/`user-only`).
+    /// Parse a preset token (`user_only`/`user-only`, `fab`, `fab_outlines`/`fab-outlines`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-            "" | "default" | "fab" | "fab_combined" => Some(Self::Fab),
+            "" | "default" | "user_only" | "user" | "users" | "all_user" | "all_users" => {
+                Some(Self::UserOnly)
+            }
+            "fab" | "fab_combined" => Some(Self::Fab),
             "fab_outlines" | "fab_outline" | "outlines_on_fab" => Some(Self::FabOutlines),
-            "user_only" | "user" | "users" | "all_user" | "all_users" => Some(Self::UserOnly),
             _ => None,
         }
     }
@@ -91,10 +99,10 @@ pub fn default_kicad_layer_for_virtual_preset(
     }
 }
 
-/// Default KiCad layer target for any of the 17 canonical virtual layers (`VdocLayerPreset::Fab`).
+/// Default KiCad layer target for any of the 17 canonical virtual layers (`VdocLayerPreset::UserOnly`).
 #[must_use]
 pub fn default_kicad_layer_for_virtual(canonical_key: &str) -> Option<&'static str> {
-    default_kicad_layer_for_virtual_preset(canonical_key, VdocLayerPreset::Fab)
+    default_kicad_layer_for_virtual_preset(canonical_key, VdocLayerPreset::UserOnly)
 }
 
 /// Default documentation layer cleanup options shared by `vdoc` and `pcb clean`.

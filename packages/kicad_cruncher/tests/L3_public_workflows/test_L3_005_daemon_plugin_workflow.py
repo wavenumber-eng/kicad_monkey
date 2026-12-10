@@ -5,21 +5,31 @@ from __future__ import annotations
 import importlib.util
 import json
 import shutil
+import sys
+from contextlib import contextmanager
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Protocol, cast
 
+from kicad_cruncher import kicad_cruncher_daemon as daemon_mod
 from kicad_cruncher.kicad_cruncher_cmd_daemon import run_daemon
 from kicad_cruncher.kicad_cruncher_daemon import (
+    _JOB_MANAGER,
     _tool_center_html,
     create_app,
     daemon_command_inventory_payload,
+    daemon_kicad_session_payload,
     daemon_pcb_layer_cleanup,
+    register_kicad_session,
+    start_pcb_clean_job,
 )
+from kicad_cruncher.kicad_cruncher_daemon_jobs import DaemonJobManager
 from kicad_cruncher.kicad_cruncher_daemon_state import DAEMON_STATE_SCHEMA, write_daemon_state
+from kicad_cruncher.kicad_cruncher_live_ipc import LiveBoardSnapshot, sha256_text
 from kicad_cruncher.kicad_cruncher_plugin_installer import (
     DEFAULT_PLUGIN_NAME,
     _copy_filter,
+    find_default_python_interpreter,
     install_plugin,
     plugin_identifier,
     plugin_package_root,
@@ -121,16 +131,18 @@ def test_daemon_command_inventory_exposes_pcb_clean() -> None:
 
 
 def test_daemon_tool_center_exposes_pcb_clean_controls() -> None:
-    """Verify the daemon web UI can drive the PCB clean endpoint."""
+    """Verify the daemon web UI exposes PCB Clean, KiCad Stroke font, and ANSI terminal."""
     html = _tool_center_html()
 
-    assert 'id="board-path"' in html
-    assert 'id="config-path"' in html
-    assert 'id="plan-button"' in html
-    assert 'id="apply-button"' in html
-    assert 'id="raw-json"' in html
-    assert "/api/v1/pcb/layer-cleanup" in html
+    assert 'id="quick-clean-apply"' in html
+    assert 'id="quick-clean-plan"' not in html
+    assert "Ctrl+Z Undo" not in html
+    assert 'id="terminal"' in html
+    assert "/api/v1/jobs/pcb-clean" in html
     assert "kicad_cruncher.daemon.pcb.layer_cleanup.request.a0" in html
+    assert "/fonts/kicad-stroke.woff2" in html
+    assert "Berkeley Mono" not in html
+    assert "Advanced" not in html
 
 
 def test_daemon_startup_writes_state_and_invokes_runner(tmp_path: Path, monkeypatch) -> None:
@@ -217,11 +229,171 @@ def test_plugin_main_starts_daemon_and_opens_tool_center(monkeypatch) -> None:
     monkeypatch.setattr(module, "_resolve_daemon_url", lambda: "http://127.0.0.1:9999")
     monkeypatch.setattr(module, "_daemon_is_healthy", fake_daemon_is_healthy)
     monkeypatch.setattr(module, "_start_daemon_for_url", fake_start_daemon_for_url)
+    monkeypatch.setattr(module, "_register_kicad_session", lambda _url: False)
+    monkeypatch.setattr(module, "_launch_app_window", lambda _url: False)
+    monkeypatch.setattr(module, "_launch_firefox_window", lambda _url: False)
     monkeypatch.setattr(plugin_main.webbrowser, "open", fake_open)
 
     assert plugin_main.main() == 0
     assert started_urls == ["http://127.0.0.1:9999"]
     assert opened_urls == ["http://127.0.0.1:9999"]
+
+
+def test_plugin_main_registers_session_and_opens_floating_app_window(monkeypatch) -> None:
+    """Verify plugin entrypoint registers KiCad IPC session and prefers chromeless app window."""
+    module = _load_plugin_main_module()
+    plugin_main = cast(_PluginRuntimeModule, module)
+    registered_urls: list[str] = []
+    app_window_urls: list[str] = []
+    tab_urls: list[str] = []
+
+    monkeypatch.setattr(module, "_resolve_daemon_url", lambda: "http://127.0.0.1:8765")
+    monkeypatch.setattr(module, "_daemon_is_healthy", lambda _url, timeout=2.0: True)
+    monkeypatch.setattr(
+        module,
+        "_register_kicad_session",
+        lambda url: registered_urls.append(url) or True,
+    )
+    monkeypatch.setattr(
+        module,
+        "_launch_app_window",
+        lambda url: app_window_urls.append(url) or True,
+    )
+    monkeypatch.setattr(plugin_main.webbrowser, "open", lambda url: tab_urls.append(url) or True)
+
+    assert plugin_main.main() == 0
+    assert registered_urls == ["http://127.0.0.1:8765"]
+    assert app_window_urls == ["http://127.0.0.1:8765"]
+    assert tab_urls == []
+
+
+def test_plugin_launch_app_window_starts_visible_not_hidden(monkeypatch) -> None:
+    """Verify chromeless browser --app launch passes hidden=False so Windows shows the window."""
+    module = _load_plugin_main_module()
+    calls: list[tuple[list[str], bool]] = []
+
+    monkeypatch.setattr(module, "_find_chromium_browser", lambda: Path("msedge.exe"))
+    monkeypatch.setattr(
+        module,
+        "_start_detached_process",
+        lambda cmd, *, hidden=True: calls.append((list(cmd), hidden)),
+    )
+
+    assert module._launch_app_window("http://127.0.0.1:8765") is True
+    assert len(calls) == 1
+    cmd, hidden = calls[0]
+    assert hidden is False
+    assert "--app=http://127.0.0.1:8765" in cmd
+
+
+def test_plugin_falls_back_to_firefox_standalone_window_when_no_chromium(monkeypatch) -> None:
+    """Verify Firefox --new-window fallback is used when Chromium browsers are absent."""
+    module = _load_plugin_main_module()
+    calls: list[tuple[list[str], bool]] = []
+
+    monkeypatch.setattr(module, "_find_chromium_browser", lambda: None)
+    monkeypatch.setattr(module, "_find_firefox_browser", lambda: Path("/usr/bin/firefox"))
+    monkeypatch.setattr(
+        module,
+        "_start_detached_process",
+        lambda cmd, *, hidden=True: calls.append((list(cmd), hidden)),
+    )
+
+    assert module._open_panel_window("http://127.0.0.1:8765") is True
+    assert len(calls) == 1
+    cmd, hidden = calls[0]
+    assert hidden is False
+    assert cmd == [str(Path("/usr/bin/firefox")), "--new-window", "http://127.0.0.1:8765"]
+
+
+def test_daemon_kicad_session_catches_lazy_kipy_connection_error(monkeypatch) -> None:
+    """Verify lazy kipy.errors.ConnectionError inside connect_live_kicad never escapes as 500."""
+
+    class _LazyFailError(Exception):
+        pass
+
+    class _LazyKiCad:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def get_board(self) -> object:
+            raise _LazyFailError("Connection refused")
+
+    monkeypatch.setattr(
+        "kicad_cruncher.kicad_cruncher_live_ipc.require_kipy",
+        lambda: (_LazyKiCad, (_LazyFailError,)),
+    )
+
+    payload = daemon_kicad_session_payload(probe_live=True)
+    assert payload["connected"] is False
+    assert "Connection refused" in str(payload.get("reason", ""))
+
+
+def test_plugin_install_copies_phosphor_monkey_icons_and_manifest(tmp_path: Path) -> None:
+    """Verify plugin.json wires monkey icons, requirements.txt, and install copies them."""
+    plugins_dir = tmp_path / "plugins"
+
+    results = install_plugin(plugins_dir=plugins_dir)
+    target_dir = results[0].target_dir
+    manifest = json.loads((target_dir / "plugin.json").read_text(encoding="utf-8"))
+    action = manifest["actions"][0]
+    expected_light_icons = [
+        "resources/monkey-light-16.png",
+        "resources/monkey-light-24.png",
+        "resources/monkey-light-32.png",
+        "resources/monkey-light-48.png",
+        "resources/monkey-light-64.png",
+    ]
+    expected_dark_icons = [
+        "resources/monkey-16.png",
+        "resources/monkey-24.png",
+        "resources/monkey-32.png",
+        "resources/monkey-48.png",
+        "resources/monkey-64.png",
+    ]
+
+    assert (target_dir / "requirements.txt").is_file()
+    assert action["show-button"] is True
+    assert action["icons-light"] == expected_light_icons
+    assert action["icons-dark"] == expected_dark_icons
+    for rel in (*action["icons-light"], *action["icons-dark"]):
+        icon_file = target_dir / rel
+        assert icon_file.is_file()
+        assert icon_file.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_daemon_detects_kicad_light_dark_and_auto_themes(tmp_path: Path, monkeypatch) -> None:
+    """Verify daemon maps KiCad appearance.app_theme (0=light, 1=dark, 2=auto) accurately."""
+    cfg_dir = tmp_path / "10.0"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "kicad_common.json"
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path))
+
+    for raw, expected in ((0, "light"), (1, "dark"), (2, "auto")):
+        cfg_file.write_text(json.dumps({"appearance": {"app_theme": raw}}), encoding="utf-8")
+        assert daemon_mod._detect_kicad_theme("10.0.8") == expected
+
+
+def test_kicad11_installer_falls_back_to_host_python_when_bundled_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """KiCad 10.99/11 removed bundled bin/python.exe; installer must fall back to host Python."""
+    fake_kicad11 = tmp_path / "KiCad" / "10.99"
+    (fake_kicad11 / "bin").mkdir(parents=True)
+    fake_host_py = tmp_path / "host_python.exe"
+    fake_host_py.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        "kicad_cruncher.kicad_cruncher_plugin_installer.discover_kicad_installs",
+        lambda versions=None: [fake_kicad11],
+    )
+    monkeypatch.setattr(
+        "kicad_cruncher.kicad_cruncher_plugin_installer._find_host_python_interpreter",
+        lambda: fake_host_py,
+    )
+
+    resolved = find_default_python_interpreter("10.99")
+    assert resolved == fake_host_py
 
 
 def test_plugin_install_copies_apply_adapter(tmp_path: Path) -> None:
@@ -368,3 +540,123 @@ def test_daemon_pcb_clean_file_mode_apply_mutates_copy(tmp_path: Path) -> None:
     assert removed["total"] == 310
     assert after_value is not None
     assert after_value.hide is True
+
+
+class _FakeLiveBoard:
+    def __init__(self, source_text: str) -> None:
+        self._source_text = source_text
+
+    def get_as_string(self) -> str:
+        return self._source_text
+
+
+def test_daemon_live_session_and_streaming_pcb_clean_job(tmp_path: Path, monkeypatch) -> None:
+    """Verify daemon session registration and live SSE-streaming PCB Clean job."""
+    board_copy = tmp_path / "hlr_test.kicad_pcb"
+    shutil.copy2(_HLR_TEST_PCB, board_copy)
+    source_text = board_copy.read_text(encoding="utf-8")
+    pcb = KiCadPcb.from_string(source_text)
+
+    fake_board = _FakeLiveBoard(source_text)
+    fake_snapshot = LiveBoardSnapshot(
+        board=fake_board,
+        board_path=board_copy,
+        project_path=None,
+        source_text=source_text,
+        snapshot_sha256=sha256_text(source_text),
+        disk_bytes=source_text.encode("utf-8"),
+        is_dirty=False,
+        kicad_version="10.0.8",
+        enabled_layers=tuple(layer.canonical_name for layer in pcb.layers),
+        layer_display_names={},
+        socket_path=r"ipc://\\.\pipe\kicad\api.sock",
+    )
+
+    seen_tokens: list[str | None] = []
+
+    @contextmanager
+    def fake_connect(*, socket_path=None, kicad_token=None, timeout_ms=None, client_name="test"):
+        seen_tokens.append(kicad_token)
+        yield SimpleNamespace(socket_path=socket_path, client_name=client_name)
+
+    monkeypatch.setattr(daemon_mod, "connect_live_kicad", fake_connect)
+    monkeypatch.setattr(daemon_mod, "open_live_board", lambda _s, **_kw: fake_snapshot)
+    monkeypatch.setattr(
+        daemon_mod,
+        "clean_live_pcb",
+        lambda _board, _src, ops, *, apply=False: {
+            "status": "applied" if apply else "planned",
+            "removed_items": len(ops),
+            "hidden_fields": 1,
+            "skipped_operations": {},
+        },
+    )
+
+    try:
+        reg = register_kicad_session(
+            {
+                "socket_path": r"ipc://\\.\pipe\kicad\api.sock",
+                "kicad_token": "tok-123",
+                "source": "test-plugin",
+            }
+        )
+        assert reg["connected"] is True
+        assert reg["kicad_version"] == "10.0.8"
+        assert reg["board_name"] == "hlr_test.kicad_pcb"
+        assert seen_tokens[-1] == "tok-123"
+
+        job_info = start_pcb_clean_job({"mode": "live", "apply": True})
+        assert job_info["ok"] is True
+        job_id = str(job_info["job_id"])
+        frames = list(_JOB_MANAGER.iter_sse(job_id))
+        joined = "".join(frames)
+        assert "event: start" in joined
+        assert "event: ansi" in joined
+        assert "event: stage" in joined
+        assert "event: result" in joined
+        assert "event: done" in joined
+        assert "Ctrl+Z" in joined
+        assert '"exit_code": 0' in joined
+    finally:
+        disconnected = register_kicad_session({"disconnect": True})
+        assert disconnected["connected"] is False
+        assert daemon_kicad_session_payload(probe_live=False)["connected"] is False
+
+
+def test_daemon_job_manager_streams_subprocess_ansi_output() -> None:
+    """Verify DaemonJobManager streams live ANSI output from Python subprocesses."""
+    manager = DaemonJobManager()
+    code = (
+        "import os, sys; "
+        "print(f'\\x1b[92mFORCE_COLOR={os.environ.get(\"FORCE_COLOR\")}\\x1b[0m', flush=True)"
+    )
+    job = manager.start_subprocess_job(
+        title="ANSI Echo",
+        argv=[sys.executable, "-c", code],
+    )
+    frames = list(manager.iter_sse(job.job_id))
+    joined = "".join(frames)
+    assert "FORCE_COLOR=1" in joined
+    assert "\\u001b[92m" in joined
+    assert '"exit_code": 0' in joined
+
+
+def test_daemon_panel_ui_has_docs_square_styling_quick_action_and_ansi_terminal() -> None:
+    """Verify the control panel has tab group, PCB Clean, Vdoc Refresh, and terminal."""
+    html = _tool_center_html()
+    assert "border-radius: 0 !important" in html
+    assert "font-family: 'KiCad Stroke'" in html
+    assert "Berkeley Mono" not in html
+    assert 'role="tablist"' in html
+    assert 'data-tab="quick"' in html
+    assert 'id="quick-clean-apply"' in html
+    assert 'id="quick-vdoc-refresh"' in html
+    assert 'id="quick-clean-plan"' not in html
+    assert 'id="terminal"' in html
+    assert "/api/v1/jobs/pcb-clean" in html
+    assert "/api/v1/jobs/vdoc-refresh" in html
+    assert "new EventSource" in html
+    assert 'id="tab-params"' not in html
+    assert 'id="tab-vdoc"' not in html
+    assert 'id="theme-toggle"' not in html
+    assert "details class=\"advanced\"" not in html

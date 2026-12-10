@@ -3389,3 +3389,196 @@ def test_local_label_record_has_no_decoration():
     rec = next(r for r in doc.records if r.kind == "label")
     assert len(rec.operations) == 1
     assert rec.operations[0].kind == KiCadPlotterOpKind.TEXT
+
+
+def test_schematic_table_borders_spans_and_roundtrip():
+    """#654: table cells plot with width_nm=0, zero-span cells skip, borders match SCH_TABLE::DrawBorders."""
+    import json
+    from kicad_monkey.contracts.generated import decode_schematic_plot_document_a0
+    from kicad_monkey.kicad_schematic import KiCadSchematic
+
+    source = """(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "9.0")
+  (uuid "11111111-1111-1111-1111-111111111111")
+  (paper "A4")
+  (lib_symbols)
+  (table
+    (column_count 2)
+    (border (external yes) (header yes) (stroke (width 0.4) (type solid) (color 200 0 0 1)))
+    (separators (rows yes) (cols yes) (stroke (width 0.2) (type dash) (color 0 150 0 1)))
+    (column_widths 20 20)
+    (row_heights 10 10 10)
+    (cells
+      (table_cell "H1" (at 20 50 0) (size 20 10) (margins 1 1 1 1) (span 1 1) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c1"))
+      (table_cell "H2" (at 40 50 0) (size 20 10) (margins 1 1 1 1) (span 1 1) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c2"))
+      (table_cell "A" (at 20 60 0) (size 20 10) (margins 1 1 1 1) (span 1 1) (stroke (width 0) (type default)) (fill (type color) (color 240 240 200 1)) (effects (font (size 1.27 1.27))) (uuid "t-c3"))
+      (table_cell "B" (at 40 60 0) (size 20 10) (margins 1 1 1 1) (span 1 1) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c4"))
+      (table_cell "MERGED" (at 20 70 0) (size 40 10) (margins 1 1 1 1) (span 2 1) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c5"))
+      (table_cell "" (at 40 70 0) (size 20 10) (margins 1 1 1 1) (span 0 0) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c6"))
+    )
+    (uuid "t-uuid")
+  )
+)"""
+    sch = KiCadSchematic.from_text(source)
+    assert len(sch.tables) == 1
+    tbl = sch.tables[0]
+    assert tbl.column_count == 2
+    assert tbl.border_external is True
+    assert tbl.border_header is True
+    assert tbl.border_stroke.width == 0.4
+    assert tbl.separators_rows is True
+    assert tbl.separators_cols is True
+    assert tbl.separators_stroke.width == 0.2
+    assert tbl.column_widths == [20.0, 20.0]
+    assert tbl.row_heights == [10.0, 10.0, 10.0]
+
+    # Lossless round-trip preserves border and separators
+    reparsed = KiCadSchematic.from_sexp(sch.to_sexp())
+    assert reparsed.tables[0].border_stroke.width == 0.4
+    assert reparsed.tables[0].separators_stroke.width == 0.2
+    assert reparsed.tables[0].column_count == 2
+
+    doc = schematic_to_ir(sch)
+    decode_schematic_plot_document_a0(json.dumps(doc.to_dict()).encode("utf-8"))
+
+    rec = next(r for r in doc.records if r.kind == "table")
+    # 6 raw cells, 1 has span (0, 0) -> 5 rendered cells
+    assert rec.extras["cell_count"] == 5
+
+    # Every cell Rect has width_nm == 0 (cell outline suppressed)
+    rect_ops = [op for op in rec.operations if op.kind == KiCadPlotterOpKind.RECT]
+    assert len(rect_ops) == 6  # 5 outlines + 1 fill pass on cell "A"
+    assert all(op.payload["width_nm"] == 0 for op in rect_ops)
+
+    # Border segments: 2 col seps (row0 header + row1 body; row2 merged skipped)
+    #                + 4 row seps (2 header row0 + 2 body row1)
+    #                + 4 external edges = 10 segments
+    border_ops = [op for op in rec.operations if op.kind == KiCadPlotterOpKind.PLOT_POLY]
+    assert len(border_ops) == 10
+    # Header col sep uses border stroke (0.4 mm, solid, #C80000FF)
+    assert border_ops[0].payload["points"] == [[40_000_000, 50_000_000], [40_000_000, 60_000_000]]
+    assert border_ops[0].payload["width_nm"] == 400_000
+    assert border_ops[0].payload["line_style"] == "SOLID"
+    assert border_ops[0].payload["stroke_color"] == "#C80000FF"
+    # Row 1 col sep uses separators stroke (0.2 mm, dash, #009600FF)
+    assert border_ops[1].payload["points"] == [[40_000_000, 60_000_000], [40_000_000, 70_000_000]]
+    assert border_ops[1].payload["width_nm"] == 200_000
+    assert border_ops[1].payload["line_style"] == "DASH"
+    assert border_ops[1].payload["stroke_color"] == "#009600FF"
+    # Row 1 body row separators (index 4 and 5) use dashed separators stroke
+    assert border_ops[4].payload["line_style"] == "DASH"
+    assert border_ops[5].payload["line_style"] == "DASH"
+    # External 4 edges use border stroke
+    for edge in border_ops[6:]:
+        assert edge.payload["width_nm"] == 400_000
+        assert edge.payload["line_style"] == "SOLID"
+        assert edge.payload["stroke_color"] == "#C80000FF"
+    assert [edge.payload["points"] for edge in border_ops[6:]] == [
+        [[20_000_000, 50_000_000], [60_000_000, 50_000_000]],
+        [[60_000_000, 50_000_000], [60_000_000, 80_000_000]],
+        [[60_000_000, 80_000_000], [20_000_000, 80_000_000]],
+        [[20_000_000, 80_000_000], [20_000_000, 50_000_000]],
+    ]
+
+
+def test_schematic_hatch_fill_line_width_spacing_and_clamp():
+    """#656: hatch/reverse_hatch/cross_hatch emit filled PlotPoly strips matching EDA_SHAPE::UpdateHatching."""
+    import json
+    import math
+    from kicad_monkey.contracts.generated import decode_schematic_plot_document_a0
+    from kicad_monkey.kicad_schematic import KiCadSchematic
+
+    source = """(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "9.0")
+  (uuid "11111111-1111-1111-1111-111111111111")
+  (paper "A4")
+  (lib_symbols)
+  (rectangle (start 20 20) (end 40 30)
+    (stroke (width 0.5) (type default))
+    (fill (type hatch) (color 255 0 0 1))
+    (uuid "r-hatch")
+  )
+  (rectangle (start 50 20) (end 70 30)
+    (stroke (width 0.5) (type default))
+    (fill (type reverse_hatch) (color 0 128 0 1))
+    (uuid "r-rev")
+  )
+  (rectangle (start 80 20) (end 100 30)
+    (stroke (width 0.5) (type default))
+    (fill (type cross_hatch) (color 0 0 255 1))
+    (uuid "r-cross")
+  )
+  (rectangle (start 0 0) (end 2000 1000)
+    (stroke (width 0) (type default))
+    (fill (type hatch))
+    (uuid "r-huge")
+  )
+  (circle (center 30 60) (radius 10)
+    (stroke (width 0.4) (type solid))
+    (fill (type hatch))
+    (uuid "c-hatch")
+  )
+  (text_box "HTB" (at 50 50 0) (size 20 10)
+    (stroke (width 0.5) (type solid))
+    (fill (type hatch) (color 128 0 128 1))
+    (effects (font (size 1.27 1.27)))
+    (uuid "tb-hatch")
+  )
+)"""
+    sch = KiCadSchematic.from_text(source)
+    doc = schematic_to_ir(sch)
+    decode_schematic_plot_document_a0(json.dumps(doc.to_dict()).encode("utf-8"))
+
+    by_uuid = {r.uuid: r for r in doc.records}
+
+    # 20x10 mm rect with 0.5 mm stroke -> line_width = 0.25 mm, spacing = 10 mm -> 2 strips + 1 outline
+    r_hatch = by_uuid["r-hatch"]
+    assert len(r_hatch.operations) == 3
+    for strip_op in r_hatch.operations[:2]:
+        assert strip_op.kind == KiCadPlotterOpKind.PLOT_POLY
+        assert strip_op.payload["fill"] == "FILLED_SHAPE"
+        assert strip_op.payload["width_nm"] == 0
+        assert strip_op.payload["fill_color"] == "#FF0000FF"
+        assert strip_op.payload["stroke_color"] == "#FF0000FF"
+        # Check perpendicular strip thickness ~= 250_000 nm (0.5 mm / 2)
+        pts = strip_op.payload["points"]
+        # Projection onto normal (1/sqrt(2), 1/sqrt(2)) for slope -1 strip
+        projs = [(x + y) / math.sqrt(2.0) for x, y in pts]
+        thickness = max(projs) - min(projs)
+        assert abs(thickness - 250_000) <= 5
+    outline = r_hatch.operations[2]
+    assert outline.kind == KiCadPlotterOpKind.RECT
+    assert outline.payload["fill"] == "NO_FILL"
+    assert outline.payload["width_nm"] == 500_000
+
+    # reverse_hatch: 2 strips + 1 outline
+    r_rev = by_uuid["r-rev"]
+    assert len(r_rev.operations) == 3
+    assert r_rev.operations[0].payload["fill_color"] == "#008000FF"
+
+    # cross_hatch: 2 + 2 = 4 strips + 1 outline
+    r_cross = by_uuid["r-cross"]
+    assert len(r_cross.operations) == 5
+    assert r_cross.operations[-1].kind == KiCadPlotterOpKind.RECT
+
+    # 100-line clamp on 2000x1000 mm rectangle (without clamp would be ~980 strips)
+    r_huge = by_uuid["r-huge"]
+    strip_count = len(r_huge.operations) - 1
+    assert 50 <= strip_count <= 160
+
+    # Circle and text_box also emit hatch strips before their outline
+    c_hatch = by_uuid["c-hatch"]
+    assert len(c_hatch.operations) >= 2
+    assert c_hatch.operations[0].kind == KiCadPlotterOpKind.PLOT_POLY
+    assert c_hatch.operations[-1].kind == KiCadPlotterOpKind.CIRCLE
+    assert c_hatch.operations[-1].payload["fill"] == "NO_FILL"
+
+    tb_hatch = by_uuid["tb-hatch"]
+    assert tb_hatch.operations[0].kind == KiCadPlotterOpKind.PLOT_POLY
+    assert tb_hatch.operations[0].payload["fill_color"] == "#800080FF"
+    assert any(op.kind == KiCadPlotterOpKind.RECT and op.payload["fill"] == "NO_FILL" for op in tb_hatch.operations)
+    assert any(op.kind == KiCadPlotterOpKind.TEXT for op in tb_hatch.operations)

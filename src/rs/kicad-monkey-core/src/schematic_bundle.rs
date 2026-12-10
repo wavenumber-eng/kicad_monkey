@@ -69,6 +69,8 @@ pub struct SchematicSheet {
 pub struct SchematicPageInstance {
     pub path: String,
     pub page_number: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -920,12 +922,20 @@ fn page_instances(
             _ if expecting_page_value => {
                 let value = decoded(token);
                 expecting_page_value = false;
-                let Some(page_number) = value.parse().ok() else {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
                     continue;
-                };
+                }
+                let page_number = trimmed.parse().unwrap_or(0);
                 let path = current_path.clone().unwrap_or_default();
+                let page_label = trimmed.to_owned();
                 budget.charge(&path, source_path)?;
-                instances.push(SchematicPageInstance { path, page_number });
+                budget.charge(&page_label, source_path)?;
+                instances.push(SchematicPageInstance {
+                    path,
+                    page_number,
+                    page_label,
+                });
             }
             _ => {}
         }

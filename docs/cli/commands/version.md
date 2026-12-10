@@ -4,7 +4,7 @@ Print installed `kicad-cruncher` and `kicad-monkey` versions.
 
 | Command | Aliases | Category | Runtime | Config | Guide |
 | --- | --- | --- | --- | --- | --- |
-| `kcr version` | — | KiCad Environment & Utilities | Python `kcr` + Native Rust `k3` | None (CLI flags only) | — |
+| `kcr version` | — | KiCad Environment, Plugin & Utilities | Python `kcr` + Native Rust `k3` | None (CLI flags only) | — |
 
 ## Usage
 

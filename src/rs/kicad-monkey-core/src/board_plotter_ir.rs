@@ -44,12 +44,14 @@ use limits::board_pcb_limits;
 pub use outline_page::board_outline_page_bounds;
 pub use stroke_text_bounds::BoardBoundsLimits;
 pub(crate) use text::authored_knockout_margin_nm;
+pub use text::knockout_margin_nm_with_face;
 pub use text::{
     BoardTextBoxOperation, BoardTextBoxRecord, BoardTextHAlign, BoardTextOperation,
     BoardTextRecord, BoardTextRenderCache, BoardTextRenderCacheCoordinateSpace,
     BoardTextRenderCacheSource, BoardTextVAlign,
 };
-pub(crate) use text_cache::{KnockoutFrame, knockout_hull, knockout_polygons};
+pub(crate) use text_cache::knockout_polygons;
+pub use text_cache::{KnockoutFrame, knockout_hull};
 pub use text_variables::BoardTextVariables;
 
 /// One operation within a table record. Grid/border segments precede cached

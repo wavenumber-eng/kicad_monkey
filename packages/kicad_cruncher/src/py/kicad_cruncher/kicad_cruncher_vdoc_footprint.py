@@ -214,7 +214,9 @@ def _resolve_footprint_layer_map(
     config_layers: Mapping[str, str],
     has_config_file: bool,
 ) -> dict[str, str]:
-    effective_preset = normalize_vdoc_preset(cli_preset if cli_preset is not None else config_preset)
+    effective_preset = normalize_vdoc_preset(
+        cli_preset if cli_preset is not None else (config_preset if has_config_file else "fab")
+    )
     preset_full_map = resolve_vdoc_preset_layer_map(effective_preset)
 
     base_layers: dict[str, str] = {}

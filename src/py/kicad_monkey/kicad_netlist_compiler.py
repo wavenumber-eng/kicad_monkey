@@ -468,23 +468,12 @@ def name_net(sg: Subgraph, sheet_path: str = "/") -> Tuple[str, bool]:
     # break alphabetically on the full pin-name segment, then on
     # insertion order.
     if sg.pin_drivers:
-        is_isolated = len(sg.pin_drivers) == 1
-        single_pin = sg.pin_drivers[0] if is_isolated else None
-        single_pin_type = single_pin.pin_type if single_pin is not None else ""
-        isolated_one_pin_symbol = (
-            single_pin is not None
-            and int(getattr(single_pin, "parent_pin_count", 0) or 0) == 1
-        )
-        weak_isolated = is_isolated and (
-            single_pin_type in ("passive", "unspecified")
-            or "no_connect" in single_pin_type
-            or isolated_one_pin_symbol
-        )
-        # ``sg.no_connect`` flags subgraph-level NC markers. Explicit
-        # NC pins, weak isolated pins, and isolated one-pin symbols flip
-        # the prefix to ``unconnected-``; visible named pins on multi-pin
-        # symbols can keep KiCad's normal ``Net-(ref-pinname)`` form.
-        sg_unconnected = sg.no_connect or weak_isolated
+        # Match KiCad's CONNECTION_GRAPH::Recalculate
+        # (eeschema/connection_graph.cpp:2922-2930): any auto-named
+        # subgraph (no strong driver) with a single pin driver gets the
+        # ``unconnected-(...)`` prefix, regardless of pin electrical type
+        # or parent symbol pin count.
+        sg_unconnected = sg.no_connect or (len(sg.pin_drivers) == 1)
 
         def _pin_suffix(pd: "_PinDriver", forced_unconn: bool) -> Tuple[str, bool]:
             """Return (suffix, is_unconnected) per KiCad rules.

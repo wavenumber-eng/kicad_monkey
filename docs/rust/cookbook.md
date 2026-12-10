@@ -1,6 +1,6 @@
 # Practical Rust Cookbook
 
-Four focused, API-verified recipes for embedding `kicad-monkey-core`, `kicad-monkey-fab`, and `kicad-monkey-svg` in Rust applications. Every type, method, and field below matches the current workspace crates directly.
+Five focused, API-verified recipes for embedding `kicad-monkey-core`, `kicad-monkey-fab`, and `kicad-monkey-svg` in Rust applications. Every type, method, and field below matches the current workspace crates directly.
 
 ---
 
@@ -235,6 +235,126 @@ pub fn schematic_to_svg(sch_source: &str) -> Result<String, Box<dyn std::error::
 ```
 
 Inspect `rendered.metrics`, `rendered.visible_bounds`, and `rendered.warnings` on every returned `SvgArtifact` to audit work budgets and viewport bounds in CI.
+
+---
+
+## 5. Author a Fresh KiCad 10 or KiCad 11 `.kicad_pcb` / `.kicad_mod` with `pcb_authoring`
+
+Build validated KiCad 9 (`20241229`, default), KiCad 10 (`20260206`), or KiCad 11 (`20261031`) board and footprint files from scratch using typed structs — with fail-closed version gating before any S-expression is written:
+
+```rust
+use kicad_monkey_core::{
+    AuthoredFootprint, AuthoredFootprintOccurrence, AuthoredGraphic, AuthoredGraphicGeometry,
+    AuthoredLayer, AuthoredNet, AuthoredPad, AuthoredPadKind, AuthoredPadShape, AuthoredPcb,
+    AuthoredPoint, AuthoredStandaloneFootprint, KICAD_SOURCE_VERSION_2026_02_06,
+    KICAD_SOURCE_VERSION_2026_10_31, PcbAuthoringLimits,
+};
+use std::collections::BTreeMap;
+
+pub fn build_v11_board_and_v10_footprint() -> Result<(String, String), Box<dyn std::error::Error>> {
+    // 1. KiCad 11 (20261031) board with rounded-rect outline, ellipse silkscreen, and scaled fiducial
+    let mut board = AuthoredPcb::with_version(KICAD_SOURCE_VERSION_2026_10_31);
+    board.layers = vec![
+        AuthoredLayer { ordinal: 0, name: "F.Cu".into(), kind: "signal".into(), user_name: None },
+        AuthoredLayer { ordinal: 2, name: "B.Cu".into(), kind: "signal".into(), user_name: None },
+        AuthoredLayer { ordinal: 5, name: "F.SilkS".into(), kind: "user".into(), user_name: None },
+        AuthoredLayer { ordinal: 25, name: "Edge.Cuts".into(), kind: "user".into(), user_name: None },
+    ];
+    board.nets = vec![
+        AuthoredNet { code: 0, name: String::new() },
+        AuthoredNet { code: 1, name: "GND".into() },
+    ];
+    board.profile.push(AuthoredGraphic {
+        geometry: AuthoredGraphicGeometry::RoundedRect {
+            start: AuthoredPoint { x_mm: 0.0, y_mm: 0.0 },
+            end: AuthoredPoint { x_mm: 40.0, y_mm: 25.0 },
+            radius_mm: 2.0,
+        },
+        layer: "Edge.Cuts".into(),
+        net: None,
+        locked: false,
+        stroke_width_mm: 0.15,
+        stroke_kind: "solid".into(),
+        fill: None,
+        start_ending: None,
+        end_ending: None,
+        uuid: "00000000-0000-4000-8000-000000000001".into(),
+        custom_properties: BTreeMap::new(),
+    });
+    board.graphics.push(AuthoredGraphic {
+        geometry: AuthoredGraphicGeometry::Ellipse {
+            center: AuthoredPoint { x_mm: 20.0, y_mm: 12.5 },
+            major_radius_mm: 4.0,
+            minor_radius_mm: 2.0,
+            rotation_angle_degrees: 15.0,
+        },
+        layer: "F.SilkS".into(),
+        net: None,
+        locked: false,
+        stroke_width_mm: 0.15,
+        stroke_kind: "solid".into(),
+        fill: Some("solid".into()),
+        start_ending: None,
+        end_ending: None,
+        uuid: "00000000-0000-4000-8000-000000000002".into(),
+        custom_properties: BTreeMap::from([("Note".into(), "Logo".into())]),
+    });
+
+    let mut fiducial = AuthoredFootprint::new("Demo:Fiducial");
+    fiducial.height_mm = Some(0.05);
+    fiducial.pads.push(AuthoredPad {
+        padstack: None,
+        number: String::new(),
+        pin_function: None,
+        pin_type: None,
+        die_length_mm: None,
+        kind: AuthoredPadKind::NonComponent,
+        shape: AuthoredPadShape::Circle,
+        at: AuthoredPoint { x_mm: 0.0, y_mm: 0.0 },
+        angle_degrees: 0.0,
+        size_x_mm: 1.0,
+        size_y_mm: 1.0,
+        drill: None,
+        layers: vec!["F.Cu".into()],
+        net: None,
+        uuid: "00000000-0000-4000-8000-000000000003".into(),
+        solder_mask_margin_mm: None,
+        solder_paste_margin_mm: None,
+        solder_paste_margin_ratio: None,
+        clearance_mm: None,
+        thermal_bridge_width_mm: None,
+        thermal_bridge_angle_degrees: None,
+        thermal_gap_mm: None,
+        zone_connect: None,
+        zone_layer_connections: Vec::new(),
+        remove_unused_layers: None,
+        keep_end_layers: None,
+        custom_properties: BTreeMap::new(),
+    });
+    board.footprints.push(AuthoredFootprintOccurrence {
+        footprint: fiducial,
+        layer: "F.Cu".into(),
+        at: AuthoredPoint { x_mm: 5.0, y_mm: 5.0 },
+        angle_degrees: 0.0,
+        scale: Some([1.25, 1.25]),
+        uuid: "00000000-0000-4000-8000-000000000004".into(),
+        locked: false,
+        placement_path: None,
+        placement_sheet_name: None,
+        placement_sheet_file: None,
+    });
+    let pcb_text = board.canonical_text(PcbAuthoringLimits::default())?;
+
+    // 2. KiCad 10 (20260206) standalone footprint
+    let standalone =
+        AuthoredStandaloneFootprint::with_version("Demo_Marker", "F.Cu", KICAD_SOURCE_VERSION_2026_02_06);
+    let mod_text = standalone.canonical_text(PcbAuthoringLimits::default())?;
+
+    Ok((pcb_text, mod_text))
+}
+```
+
+Use `AuthoredPcb::canonical_text_with_warnings` or `to_document` when you also want writer warnings (such as repeated UUIDs) or an immediately reparsed `PcbDocument`.
 
 ---
 

@@ -182,13 +182,10 @@ impl NetBuilder<'_> {
     }
 
     fn auto_name(&self, subgraph: &SchematicWireSubgraph) -> Result<String, SourceBundleError> {
-        let isolated = (subgraph.pin_drivers.len() == 1).then(|| &subgraph.pin_drivers[0]);
-        let weak_isolated = isolated.is_some_and(|pin| {
-            matches!(pin.electrical_type.as_str(), "passive" | "unspecified")
-                || pin.electrical_type.contains("no_connect")
-                || pin.parent_pin_count == 1
-        });
-        let forced_unconnected = subgraph.no_connect || weak_isolated;
+        // Match KiCad's CONNECTION_GRAPH::Recalculate
+        // (eeschema/connection_graph.cpp:2922-2930): any auto-named subgraph
+        // (no strong driver) with a single pin driver gets `unconnected-(...)`.
+        let forced_unconnected = subgraph.no_connect || subgraph.pin_drivers.len() == 1;
         let has_component_pin = subgraph
             .pin_drivers
             .iter()

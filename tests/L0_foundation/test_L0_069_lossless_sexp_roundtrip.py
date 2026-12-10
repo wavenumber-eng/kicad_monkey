@@ -417,6 +417,46 @@ def test_synthetic_kicad11_torture_schematic_and_symbol_lib() -> None:
 
     assert (_collect_edges(orig_sch) - _collect_edges(rt_sch_sexp)) == Counter()
     assert sch.symbols[0].body_style == 2
+    assert sch.symbols[0].convert == 2
+    assert "(convert " not in rt_sch_text
+
+    # KiCad 10 (body_style 0) and authored-order convert/body_style aliases (#782)
+    for snippet, expected_convert, expected_body_style, expect_token in (
+        ('(body_style 0)', 0, 0, '(body_style 0)'),
+        ('(convert 2) (body_style 3)', 3, 3, '(body_style 3)'),
+        ('(body_style 2) (convert 3)', 3, 2, '(convert 3)'),
+        ('(body_style 0) (convert 1)', 1, 0, '(convert 1)'),
+        ('(convert 1) (body_style 0)', 0, 0, '(body_style 0)'),
+        ('(convert 0)', 0, None, '(convert 0)'),
+    ):
+        s_src = (
+            f'(kicad_sch (version 20260101) (generator "eeschema") '
+            f'(symbol (lib_id "Device:R") (at 0 0 0) (unit 1) {snippet} (uuid "u1")))'
+        )
+        parsed_s = KiCadSchematic.from_text(s_src)
+        sym0 = parsed_s.symbols[0]
+        assert sym0.convert == expected_convert, snippet
+        assert sym0.body_style == expected_body_style, snippet
+        rt = parsed_s.to_text()
+        assert expect_token in rt, snippet
+        reparsed_sym0 = KiCadSchematic.from_text(rt).symbols[0]
+        assert reparsed_sym0.convert == expected_convert, snippet
+        assert reparsed_sym0.body_style == expected_body_style, snippet
+        if snippet == '(body_style 0)':
+            assert "(convert " not in rt
+
+    # Post-parse mutation and programmatic SchSymbol(body_style=0) sync (#782)
+    from kicad_monkey.kicad_sch_symbol import SchSymbol
+    prog_sym = SchSymbol(lib_id="Device:R", body_style=0)
+    assert prog_sym.convert == 0
+    mut_sch = KiCadSchematic.from_text(
+        '(kicad_sch (version 20260101) (generator "eeschema") '
+        '(symbol (lib_id "Device:R") (at 0 0 0) (unit 1) (body_style 0) (uuid "u1")))'
+    )
+    mut_sch.symbols[0].convert = 2
+    mut_reparsed = KiCadSchematic.from_text(mut_sch.to_text()).symbols[0]
+    assert mut_reparsed.convert == 2
+    assert mut_reparsed.body_style == 2
     for needle in (
         "kicad11_sch_top",
         "kicad11_pn_ext",

@@ -2543,7 +2543,34 @@ def _validate_schematic_text_box_record(record: SchematicTextBoxPlotRecord, path
     _validate_schematic_text_box_lines(record.operations, text_start, path)
 
 
+def _is_valid_schematic_hatch_strip(operation: PlotterOperation) -> bool:
+    if not isinstance(operation, PlotPolyOperation):
+        return False
+    layer = None if operation.layer is UNSET else operation.layer
+    return (
+        layer is None
+        and operation.fill == 'FILLED_SHAPE'
+        and operation.width_nm == 0
+        and len(operation.points) >= 3
+        and operation.stroke_color is not UNSET
+        and _valid_schematic_color(operation.stroke_color)
+        and operation.fill_color == operation.stroke_color
+        and operation.line_style is not UNSET
+    )
+
+
 def _validate_schematic_text_box_prefix(operations: list[PlotterOperation], path: str) -> int:
+    if operations and _is_valid_schematic_hatch_strip(operations[0]):
+        hatch_count = 0
+        while hatch_count < len(operations) and _is_valid_schematic_hatch_strip(operations[hatch_count]):
+            hatch_count += 1
+        if hatch_count >= len(operations) or not isinstance(operations[hatch_count], RectOperation):
+            raise msgspec.ValidationError(f"invalid_text_box_fill_pass at {path}.operations[{hatch_count}]")
+        outline = operations[hatch_count]
+        outline_layer = None if outline.layer is UNSET else outline.layer
+        if outline_layer is not None or outline.corner_radius_nm != 0 or outline.fill != 'NO_FILL' or outline.width_nm < 0 or not _valid_schematic_color(outline.stroke_color) or outline.fill_color is not UNSET or outline.line_style is UNSET:
+            raise msgspec.ValidationError(f"invalid_text_box_outline at {path}.operations[{hatch_count}]")
+        return hatch_count + 1
     if not operations or not isinstance(operations[0], RectOperation):
         raise msgspec.ValidationError(f"invalid_text_box at {path}.operations")
     first = operations[0]
@@ -2609,6 +2636,21 @@ def _validate_schematic_graphic_operation(operation: PlotterOperation, path: str
 
 
 def _validate_schematic_graphic_operations(operations: list[PlotterOperation], expected_type: type, path: str, *, closed: bool = False) -> None:
+    if len(operations) >= 2 and expected_type is not ArcThreePointOperation and _is_valid_schematic_hatch_strip(operations[0]):
+        last_index = len(operations) - 1
+        for index, op in enumerate(operations[:last_index]):
+            if not _is_valid_schematic_hatch_strip(op):
+                raise msgspec.ValidationError(f"invalid_graphic_fill_pair at {path}.operations[{index}]")
+        outline = operations[last_index]
+        if not isinstance(outline, expected_type):
+            raise msgspec.ValidationError(f"invalid_graphic_record at {path}.operations[{last_index}]")
+        _validate_schematic_graphic_operation(outline, f'{path}.operations[{last_index}]')
+        if closed and (not isinstance(outline, PlotPolyOperation) or outline.points[0] != outline.points[-1]):
+            raise msgspec.ValidationError(f"open_rule_area at {path}.operations[{last_index}].points")
+        narrowed_outline = cast(_SchematicGraphicOperation, outline)
+        if narrowed_outline.fill != 'NO_FILL' or narrowed_outline.fill_color is not UNSET:
+            raise msgspec.ValidationError(f"invalid_graphic_fill_pair at {path}.operations[{last_index}]")
+        return
     if len(operations) not in (1, 2) or not all(isinstance(operation, expected_type) for operation in operations):
         raise msgspec.ValidationError(f"invalid_graphic_record at {path}.operations")
     narrowed = cast(list[_SchematicGraphicOperation], operations)
@@ -2794,7 +2836,9 @@ def _validate_schematic_image_record(record: SchematicImagePlotRecord, path: str
 def _validate_schematic_table_record(record: SchematicTablePlotRecord, path: str) -> None:
     operation_index = 0
     cells = 0
-    while operation_index < len(record.operations):
+    while cells < record.cell_count:
+        if operation_index >= len(record.operations):
+            raise msgspec.ValidationError(f"table_cell_count_mismatch at {path}.cell_count")
         cell_path = f'{path}.operations[{operation_index}]'
         prefix = _validate_schematic_text_box_prefix(record.operations[operation_index:], cell_path)
         operation_index += prefix
@@ -2805,8 +2849,16 @@ def _validate_schematic_table_record(record: SchematicTablePlotRecord, path: str
             _validate_schematic_annotation_text(operation, f'{path}.operations[{operation_index}]')
             operation_index += 1
         cells += 1
-    if cells != record.cell_count:
-        raise msgspec.ValidationError(f"table_cell_count_mismatch at {path}.cell_count")
+    while operation_index < len(record.operations):
+        op = record.operations[operation_index]
+        if isinstance(op, RectOperation) or _is_valid_schematic_hatch_strip(op):
+            raise msgspec.ValidationError(f"table_cell_count_mismatch at {path}.cell_count")
+        if not isinstance(op, PlotPolyOperation):
+            raise msgspec.ValidationError(f"invalid_table_border at {path}.operations[{operation_index}]")
+        seg_layer = None if op.layer is UNSET else op.layer
+        if seg_layer is not None or op.fill != 'NO_FILL' or op.fill_color is not UNSET or op.width_nm < 0 or op.stroke_color is UNSET or not _valid_schematic_color(op.stroke_color) or op.line_style is UNSET or len(op.points) != 2:
+            raise msgspec.ValidationError(f"invalid_table_border at {path}.operations[{operation_index}]")
+        operation_index += 1
 
 
 def _validate_schematic_symbol_text(operation: TextOperation, path: str, in_pin: bool) -> None:

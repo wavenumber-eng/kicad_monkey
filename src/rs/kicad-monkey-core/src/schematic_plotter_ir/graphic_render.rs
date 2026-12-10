@@ -138,17 +138,22 @@ fn ellipse_shapes(
         return Ok(Vec::new());
     }
     let (start_shape, end_shape) = crate::line_ending::parse_line_endings_from_form(form);
+    let (fill, fill_color) = if is_arc && super::hatch::is_hatch_fill(style.fill) {
+        (PlotterFill::NoFill, None)
+    } else {
+        (style.fill, style.fill_color.clone())
+    };
     crate::ellipse_math::ellipse_points_to_plotter_ops(
         &pts_mm,
         is_arc,
         start_shape.as_ref(),
         end_shape.as_ref(),
         &crate::ellipse_math::EllipsePolyStyle {
-            fill: style.fill,
+            fill,
             width_nm: style.stroke.width_nm,
             layer: None,
             stroke_color: Some(style.stroke.color.clone()),
-            fill_color: style.fill_color.clone(),
+            fill_color,
             line_style: Some(style.stroke.style),
         },
     )
@@ -687,6 +692,77 @@ fn graphic_style(form: &Sexp) -> Result<GraphicStyle, Error> {
     })
 }
 
+fn split_hatch_outline(operation: PlotterOperation, fill: PlotterFill) -> Vec<PlotterOperation> {
+    let (ring, effective_width_nm, hatch_color, outline_op) = match operation {
+        PlotterOperation::Rect(mut value) => {
+            let ring = super::hatch::rect_boundary_nm(
+                value.x1,
+                value.y1,
+                value.x2,
+                value.y2,
+                value.corner_radius_nm,
+            );
+            let width = value.width_nm;
+            let color = value
+                .fill_color
+                .take()
+                .unwrap_or_else(|| NOTES_COLOR.to_owned());
+            value.fill = PlotterFill::NoFill;
+            (ring, width, color, PlotterOperation::Rect(value))
+        }
+        PlotterOperation::Circle(mut value) => {
+            let ring = super::hatch::circle_boundary_nm(value.cx, value.cy, value.diameter_nm);
+            let width = value.width_nm;
+            let color = value
+                .fill_color
+                .take()
+                .unwrap_or_else(|| NOTES_COLOR.to_owned());
+            value.fill = PlotterFill::NoFill;
+            (ring, width, color, PlotterOperation::Circle(value))
+        }
+        PlotterOperation::PlotPoly(mut value) => {
+            let ring = super::hatch::polyline_boundary_nm(&value.points);
+            let width = value.width_nm;
+            let color = value
+                .fill_color
+                .take()
+                .unwrap_or_else(|| NOTES_COLOR.to_owned());
+            value.fill = PlotterFill::NoFill;
+            (ring, width, color, PlotterOperation::PlotPoly(value))
+        }
+        PlotterOperation::ArcThreePoint(mut value) => {
+            let width = value.width_nm;
+            let color = value
+                .fill_color
+                .take()
+                .unwrap_or_else(|| NOTES_COLOR.to_owned());
+            value.fill = PlotterFill::NoFill;
+            (
+                Vec::new(),
+                width,
+                color,
+                PlotterOperation::ArcThreePoint(value),
+            )
+        }
+        _ => unreachable!(),
+    };
+    let strips = super::hatch::generate_hatch_polygons_nm(&ring, fill, effective_width_nm);
+    let mut ops = Vec::with_capacity(strips.len() + 1);
+    for strip in strips {
+        ops.push(PlotterOperation::PlotPoly(PlotterPoly {
+            points: strip,
+            fill: PlotterFill::FilledShape,
+            width_nm: 0,
+            layer: None,
+            stroke_color: Some(hatch_color.clone()),
+            fill_color: Some(hatch_color.clone()),
+            line_style: Some(PlotterLineStyle::Solid),
+        }));
+    }
+    ops.push(outline_op);
+    ops
+}
+
 fn split_fill_outline(operation: PlotterOperation) -> Vec<PlotterOperation> {
     let fill = match &operation {
         PlotterOperation::ArcThreePoint(value) => value.fill,
@@ -697,6 +773,9 @@ fn split_fill_outline(operation: PlotterOperation) -> Vec<PlotterOperation> {
     };
     if matches!(fill, PlotterFill::NoFill | PlotterFill::FilledShape) {
         return vec![operation];
+    }
+    if super::hatch::is_hatch_fill(fill) {
+        return split_hatch_outline(operation, fill);
     }
     macro_rules! split {
         ($value:ident, $variant:ident) => {{

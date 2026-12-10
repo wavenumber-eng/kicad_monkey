@@ -96,6 +96,19 @@ class LiveVdocPlan:
     added_layers: frozenset[str] = field(default_factory=frozenset)
 
 
+@dataclass(frozen=True)
+class LiveVdocIpcResult:
+    """Outcome of a pure live-IPC virtual layer refresh (single Ctrl+Z commit, no reload)."""
+
+    graphics_written: int
+    removed_groups: int = 0
+    removed_graphics: int = 0
+    enabled_layers: tuple[str, ...] = ()
+    stamped_footprints: int = 0
+    stamped_properties: int = 0
+    params_note: str | None = None
+
+
 def _digest(source: str) -> str:
     return sha256(source.encode("utf-8")).hexdigest()
 
@@ -506,76 +519,300 @@ def _ipc_shape(graphic: VdocGraphic, layer: BoardLayer.ValueType) -> BoardShape:
     return shape
 
 
-def apply_live_vdoc(board: Board, plan: LiveVdocPlan) -> int:
-    """Replace a plan's generated groups in one KiCad transaction."""
-    from kipy.board_types import BoardShape, Group
-    from kipy.util.board_layer import canonical_name
-
-    if any(group.name != "Virtual_CUTOUTS" for group in plan.groups):
-        raise ValueError(
-            "This KiCad IPC build does not persist new footprint children. "
-            "Use --live --reload or --live --output for footprint-owned graphics."
+def _collect_existing_vdoc_ids(
+    source: str,
+    group_names: set[str],
+) -> tuple[set[str], set[str]]:
+    """Collect UUIDs of existing ``Virtual_*`` groups and their graphic members."""
+    root = parse_sexp(source)
+    group_ids: set[str] = set()
+    graphic_ids: set[str] = set()
+    for container in (root, *find_all_elements(root, "footprint")):
+        target_names = (
+            group_names
+            if container is root
+            else virtual_group_names_for_footprint_side(
+                group_names, str(get_value(container, "layer") or "F.Cu")
+            )
         )
+        container_graphics = {
+            str(uid)
+            for node in container
+            if isinstance(node, list)
+            and node
+            and isinstance(node[0], str)
+            and node[0].startswith(("fp_", "gr_"))
+            and node[0].partition("_")[2] in _GRAPHIC_TYPES
+            and (uid := get_value(node, "uuid"))
+        }
+        for group in find_all_elements(container, "group"):
+            if str(group[1]) not in target_names:
+                continue
+            gid = get_value(group, "uuid")
+            if gid:
+                group_ids.add(str(gid))
+            for members in find_all_elements(group, "members"):
+                for uid in members[1:]:
+                    uid_str = str(uid)
+                    if uid_str in container_graphics:
+                        graphic_ids.add(uid_str)
+    return group_ids, graphic_ids
+
+
+def _delete_ipc_items_by_uuid(board: Board, ids: set[str]) -> None:
+    """Delete board or footprint items by UUID over KiCad IPC."""
+    from kipy.proto.common.commands import editor_commands_pb2 as commands
+    from kipy.proto.common.types import KIID
+
+    if not ids:
+        return
+    if hasattr(board, "remove_items_by_id"):
+        board.remove_items_by_id([KIID(value=uid) for uid in sorted(ids)])
+        return
+    command = commands.DeleteItems()
+    command.header.document.CopyFrom(board.document)
+    command.item_ids.extend(KIID(value=uid) for uid in sorted(ids))
+    board._kicad.send(command, commands.DeleteItemsResponse)
+
+
+def _stamp_missing_fields_live_ipc(
+    board: Board,
+    detected_by_ref: Mapping[str, Mapping[str, str]],
+) -> tuple[int, int, str | None]:
+    """Add missing hidden virtual-layer ``Field`` properties to live footprints via IPC.
+
+    Uses ``fp.definition.add_item(field)`` + ``board.update_items(modified_fps)``
+    inside the active commit so stamped properties persist live in KiCad 10+ with
+    ``Ctrl+Z`` undo, zero disk writes, and zero board reload.
+    """
+    if not detected_by_ref:
+        return 0, 0, None
+
+    lookup = {ref.strip().upper(): params for ref, params in detected_by_ref.items() if ref.strip()}
+    if not lookup:
+        return 0, 0, None
+
+    try:
+        from kipy.board_types import Field
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+    except Exception as exc:
+        return 0, 0, f"IPC Field API unavailable ({exc})"
+
+    modified_fps = []
+    properties_added = 0
+    for fp in board.get_footprints():
+        ref = str(getattr(getattr(fp, "reference_field", None), "text", None).value or "").strip()
+        wanted = lookup.get(ref.upper())
+        if not wanted:
+            continue
+        existing_keys = {
+            str(item.name).strip().casefold()
+            for item in fp.texts_and_fields
+            if isinstance(item, Field)
+        }
+        is_bottom = fp.layer == BoardLayer.BL_B_Cu
+        added_here = 0
+        for key, val in wanted.items():
+            if not val or key.strip().casefold() in existing_keys:
+                continue
+            fld = Field()
+            fld.name = key
+            fld.layer = BoardLayer.BL_B_Fab if is_bottom else BoardLayer.BL_F_Fab
+            fld.visible = False
+            fld.text.value = val
+            fld.text.position = fp.position
+            fld.text.attributes.size = Vector2.from_xy_mm(1.0, 1.0)
+            fld.text.attributes.stroke_width = 150_000
+            fld.text.attributes.visible = False
+            if is_bottom:
+                fld.text.attributes.mirrored = True
+            fp.definition.add_item(fld)
+            existing_keys.add(key.strip().casefold())
+            added_here += 1
+        if added_here:
+            modified_fps.append(fp)
+            properties_added += added_here
+
+    if not modified_fps:
+        return 0, 0, None
+
+    try:
+        updated = board.update_items(modified_fps)
+    except Exception as exc:
+        return (
+            0,
+            0,
+            f"KiCad IPC could not update footprint fields live ({exc}); "
+            "save and run `kcr vdoc --live --reload --stamp-params` to stamp properties",
+        )
+    if not updated:
+        return (
+            0,
+            0,
+            "KiCad IPC did not persist footprint field updates live; "
+            "save and run `kcr vdoc --live --reload --stamp-params` to stamp properties",
+        )
+    return len(modified_fps), properties_added, None
+
+
+def apply_live_vdoc_detailed(
+    board: Board,
+    plan: LiveVdocPlan,
+    *,
+    source: str | None = None,
+    detected_params: Mapping[str, Mapping[str, str]] | None = None,
+) -> LiveVdocIpcResult:
+    """Replace a plan's generated virtual-layer groups live over KiCad IPC.
+
+    Automatically enables any missing target ``User.*`` layers in KiCad's Layers
+    panel via ``set_enabled_layers`` and makes active target layers visible.
+    Never saves to disk and never calls ``board.revert()`` — works safely on
+    unsaved boards and reverts cleanly with ``Ctrl+Z`` in KiCad.
+    """
+    from kipy.board_types import Group
+    from kipy.util.board_layer import (
+        canonical_name,
+        is_copper_layer,
+        layer_from_canonical_name,
+    )
+
     if live_board_path(board) != plan.board_path:
         raise ValueError("The open PCB does not match the vdoc target")
-    old_groups = tuple(board.get_groups())
-    enabled_layers = set(board.get_enabled_layers())
+
+    live_source = source if source is not None else str(board.get_as_string())
+    if _digest(live_source) != plan.snapshot_sha256:
+        raise ValueError("The open PCB changed during the bake. Run vdoc again.")
+    if str(board.get_as_string()) != live_source:
+        raise ValueError("The open PCB changed during the bake. Run vdoc again.")
+
+    enabled_layers = list(board.get_enabled_layers())
     enabled_by_canonical = {canonical_name(layer): layer for layer in enabled_layers}
-    for layer_name, display_name in plan.layer_names.items():
-        layer_id = enabled_by_canonical.get(layer_name)
-        if layer_id is None:
-            raise ValueError(f"Enable {layer_name} on the open PCB before applying vdoc")
-        if board.get_layer_name(layer_id) != display_name:
-            raise ValueError(
-                "Use --live --reload to rename layers, or --no-rename-layers "
-                "to apply cutouts in place."
-            )
-    pending = []
+
+    # Enable any target User.* layers not yet enabled on the open board so they
+    # appear in KiCad's Layers panel immediately without requiring a disk reload.
+    needed_canonical = {group.layer for group in plan.groups if group.graphics} | set(
+        plan.added_layers
+    )
+    missing_canonical = sorted(
+        name for name in needed_canonical if name not in enabled_by_canonical
+    )
+    newly_enabled: list[str] = []
+    if (
+        missing_canonical
+        and hasattr(board, "set_enabled_layers")
+        and hasattr(board, "get_copper_layer_count")
+    ):
+        non_copper = [layer for layer in enabled_layers if not is_copper_layer(layer)]
+        non_copper_set = set(non_copper)
+        for name in missing_canonical:
+            try:
+                layer_id = layer_from_canonical_name(name)
+            except Exception:
+                continue
+            if not is_copper_layer(layer_id) and layer_id not in non_copper_set:
+                non_copper.append(layer_id)
+                non_copper_set.add(layer_id)
+                newly_enabled.append(name)
+        if newly_enabled:
+            copper_count = int(board.get_copper_layer_count())
+            enabled_layers = list(board.set_enabled_layers(copper_count, non_copper))
+            enabled_by_canonical = {canonical_name(layer): layer for layer in enabled_layers}
+
+    pending_groups: list[tuple[LiveVdocGroup, list[BoardShape]]] = []
+    active_layer_ids: set[BoardLayer.ValueType] = set()
     for group in plan.groups:
-        matches = [existing for existing in old_groups if existing.name == group.name]
-        if not matches and not group.graphics:
+        if not group.graphics:
             continue
         layer = enabled_by_canonical.get(group.layer)
         if layer is None:
             raise ValueError(f"Enable {group.layer} on the open PCB before applying vdoc")
-        if len(matches) > 1:
-            raise ValueError(f"Multiple existing vdoc groups named {group.name}")
-        previous = matches[0] if matches else None
-        members = tuple(previous.items) if previous is not None else ()
-        if previous is not None and (
-            len(members) != len(previous.item_ids)
-            or any(
-                not isinstance(member, BoardShape) or member.layer != layer for member in members
-            )
-        ):
-            raise ValueError(f"Existing group {group.name} contains unexpected items")
-        if any(graphic.layer != group.layer for graphic in group.graphics):
-            raise ValueError(f"Unexpected generated layer in {group.name}")
+        active_layer_ids.add(layer)
         generated = [_ipc_shape(graphic, layer) for graphic in group.graphics]
-        if previous is not None or generated:
-            pending.append((group, previous, members, generated))
-    if _digest(board.get_as_string()) != plan.snapshot_sha256:
-        raise ValueError("The open PCB changed during the bake. Run vdoc again.")
-    if not pending:
-        return 0
+        pending_groups.append((group, generated))
+
+    stale_group_ids, stale_graphic_ids = _collect_existing_vdoc_ids(
+        live_source, {group.name for group in plan.groups}
+    )
+
+    if not pending_groups and not stale_group_ids and not stale_graphic_ids and not detected_params:
+        return LiveVdocIpcResult(
+            graphics_written=0,
+            enabled_layers=tuple(newly_enabled),
+        )
+
+    created_by_group: list[tuple[str, list[object]]] = []
+    stamped_fps = 0
+    stamped_props = 0
+    params_note: str | None = None
 
     commit = board.begin_commit()
     try:
-        for group, previous, members, generated in pending:
-            if previous is not None:
-                board.remove_items(previous)
-                if members:
-                    board.remove_items(members)
-            if generated:
-                created = board.create_items(generated)
-                if len(created) != len(generated):
-                    raise RuntimeError(f"KiCad created an incomplete group {group.name}")
-                new_group = Group()
-                new_group.proto.name = group.name
-                new_group.item_ids = [shape.id for shape in created]
-                board.create_items(new_group)
+        if stale_group_ids:
+            _delete_ipc_items_by_uuid(board, stale_group_ids)
+        if stale_graphic_ids:
+            _delete_ipc_items_by_uuid(board, stale_graphic_ids)
+        for group, generated in pending_groups:
+            created = board.create_items(generated)
+            if len(created) != len(generated):
+                raise RuntimeError(f"KiCad created an incomplete group {group.name}")
+            created_by_group.append((group.name, list(created)))
+        if detected_params:
+            stamped_fps, stamped_props, params_note = _stamp_missing_fields_live_ipc(
+                board, detected_params
+            )
     except Exception:
         board.drop_commit(commit)
         raise
-    board.push_commit(commit, "Refresh vdoc cutouts")
-    return sum(len(generated) for _, _, _, generated in pending)
+    board.push_commit(commit, "KiCad Cruncher Refresh Virtual Layers")
+
+    # KiCad 10 validates a new PCB_GROUP's member layers against items already
+    # committed to the board, so create the Virtual_* groups right after the
+    # graphics commit pushes.
+    if created_by_group:
+        grp_commit = board.begin_commit()
+        try:
+            groups_to_create = []
+            for group_name, created_items in created_by_group:
+                new_group = Group()
+                new_group.proto.name = group_name
+                new_group.items = created_items  # type: ignore[assignment]
+                groups_to_create.append(new_group)
+            created_groups = board.create_items(groups_to_create)
+            if len(created_groups) != len(groups_to_create):
+                raise RuntimeError(
+                    f"KiCad created only {len(created_groups)}/{len(groups_to_create)} Virtual_* groups"
+                )
+        except Exception:
+            board.drop_commit(grp_commit)
+            raise
+        board.push_commit(grp_commit, "KiCad Cruncher Group Virtual Layers")
+
+    if (
+        active_layer_ids
+        and hasattr(board, "get_visible_layers")
+        and hasattr(board, "set_visible_layers")
+    ):
+        try:
+            visible = list(board.get_visible_layers())
+            visible_set = set(visible)
+            added_vis = [lyr for lyr in active_layer_ids if lyr not in visible_set]
+            if added_vis:
+                board.set_visible_layers([*visible, *added_vis])
+        except Exception:
+            pass
+
+    return LiveVdocIpcResult(
+        graphics_written=sum(len(generated) for _, generated in pending_groups),
+        removed_groups=len(stale_group_ids),
+        removed_graphics=len(stale_graphic_ids),
+        enabled_layers=tuple(newly_enabled),
+        stamped_footprints=stamped_fps,
+        stamped_properties=stamped_props,
+        params_note=params_note,
+    )
+
+
+def apply_live_vdoc(board: Board, plan: LiveVdocPlan) -> int:
+    """Replace a plan's generated groups in one KiCad transaction."""
+    return apply_live_vdoc_detailed(board, plan).graphics_written

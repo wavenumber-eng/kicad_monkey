@@ -92,6 +92,30 @@
       ]
     },
     {
+      "name": "glb",
+      "path": [
+        "glb"
+      ],
+      "status": "public",
+      "summary": "Export a populated KiCad PCB to binary glTF 2.0 (plain or Draco) with face textures or 3D surface geometry and component extras via Geometer.",
+      "design_doc": "docs/design/cli/glb.html",
+      "config_contracts": [
+        {
+          "path": "docs/contracts/board_3d_config.a0.schema.json",
+          "mode": "input",
+          "rationale": "glb reads the shared whole-board 3D export configuration contract."
+        }
+      ],
+      "verification_refs": [
+        {
+          "kind": "local_pytest",
+          "target": "tests/L3_public_workflows/test_L3_017_board_3d.py",
+          "coverage_mode": "behavior",
+          "rationale": "Verifies kcr glb and k3 glb plain/Draco, texture/geometry, metadata extras, and scaled 3D models."
+        }
+      ]
+    },
+    {
       "name": "health",
       "path": [
         "health"
@@ -376,6 +400,30 @@
           "target": "tests/L99_signoff/test_L99_002_design_docs.py::test_cli_command_inventory_matches_parser_manifest_and_design_docs",
           "coverage_mode": "inventory",
           "rationale": "L99 verifies parser, manifest, CLI index, and per-command design-doc inventory alignment."
+        }
+      ]
+    },
+    {
+      "name": "step",
+      "path": [
+        "step"
+      ],
+      "status": "public",
+      "summary": "Export a populated KiCad PCB to an AP242 or AP214 STEP assembly via Geometer Micro-STEP and step-assembly.",
+      "design_doc": "docs/design/cli/step.html",
+      "config_contracts": [
+        {
+          "path": "docs/contracts/board_3d_config.a0.schema.json",
+          "mode": "input",
+          "rationale": "step reads the shared whole-board 3D export configuration contract."
+        }
+      ],
+      "verification_refs": [
+        {
+          "kind": "local_pytest",
+          "target": "tests/L3_public_workflows/test_L3_017_board_3d.py",
+          "coverage_mode": "behavior",
+          "rationale": "Verifies kcr step and k3 step AP242/AP214, granular copper/via/drill/silkscreen filters, and scaled 3D models."
         }
       ]
     },

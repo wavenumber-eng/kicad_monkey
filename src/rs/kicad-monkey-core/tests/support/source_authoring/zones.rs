@@ -59,6 +59,7 @@ fn zone() -> AuthoredZone {
                 &[(2.0, 2.0), (28.0, 2.0), (28.0, 28.0), (2.0, 28.0)],
             ),
         ],
+        custom_properties: Default::default(),
     }
 }
 
@@ -97,7 +98,10 @@ pub(super) fn board() -> AuthoredPcb {
         stroke_width_mm: 0.05,
         stroke_kind: "default".to_owned(),
         fill: None,
+        start_ending: None,
+        end_ending: None,
         uuid: uuid(10 + index as u64),
+        custom_properties: Default::default(),
     })
     .collect();
     let zone = zone();
@@ -117,6 +121,7 @@ pub(super) fn board() -> AuthoredPcb {
             solder_mask_margin_mm: None,
             net_code: 0,
             uuid: uuid(200),
+            custom_properties: Default::default(),
         }],
         arcs: [
             ((6.0, 4.0), (5.414_213_562, 5.414_213_562), (4.0, 6.0)),
@@ -136,6 +141,7 @@ pub(super) fn board() -> AuthoredPcb {
             solder_mask_margin_mm: None,
             net_code: 0,
             uuid: uuid(201 + index as u64),
+            custom_properties: Default::default(),
         })
         .collect(),
         zones: vec![zone],

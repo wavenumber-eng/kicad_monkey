@@ -27,7 +27,8 @@ impl Validation {
             footprint_cache_angle(value.angle_degrees, value.unlocked),
             &value.effects,
         )?;
-        self.identity(&value.uuid, "footprint property")
+        self.identity(&value.uuid, "footprint property")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     pub(super) fn footprint_text(
@@ -57,7 +58,8 @@ impl Validation {
             footprint_cache_angle(value.angle_degrees, value.unlocked),
             &value.effects,
         )?;
-        self.identity(&value.uuid, "footprint text")
+        self.identity(&value.uuid, "footprint text")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     pub(super) fn effects(&mut self, value: &AuthoredTextEffects) -> Result<(), Error> {
@@ -75,12 +77,12 @@ impl Validation {
         optional_nonnegative(value.line_spacing, "text line spacing")?;
         if value.color.is_some() {
             return Err(invalid(
-                "authored text color is unsupported by the 20241229 PCB/footprint grammar",
+                "authored text color is unsupported by the authored PCB/footprint grammar",
             ));
         }
         if value.href.is_some() {
             return Err(invalid(
-                "authored text hyperlinks are unsupported by the 20241229 PCB/footprint grammar",
+                "authored text hyperlinks are unsupported by the authored PCB/footprint grammar",
             ));
         }
         Ok(())
@@ -115,7 +117,8 @@ impl Validation {
             value.angle_degrees,
             &value.effects,
         )?;
-        self.identity(&value.uuid, "board text")
+        self.identity(&value.uuid, "board text")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     /// A board dimension. Only what KiCad cannot write is refused: a center
@@ -192,7 +195,8 @@ impl Validation {
                 &text.effects,
             )?;
         }
-        self.identity(&value.uuid, "dimension")
+        self.identity(&value.uuid, "dimension")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     pub(super) fn barcode(
@@ -224,7 +228,8 @@ impl Validation {
                 "barcode error correction applies to QR and Micro QR only",
             ));
         }
-        self.identity(&value.uuid, "barcode")
+        self.identity(&value.uuid, "barcode")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     pub(super) fn text_box(
@@ -298,7 +303,8 @@ impl Validation {
             value.angle_degrees,
             &value.effects,
         )?;
-        self.identity(&value.uuid, "text box")
+        self.identity(&value.uuid, "text box")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     pub(super) fn resolved_cache_text(
@@ -410,12 +416,31 @@ impl Validation {
             ],
         )?;
         self.graphic_fill(graphic)?;
+        self.graphic_line_endings(graphic)?;
         self.identity(&graphic.uuid, "graphic")?;
-        match &graphic.geometry {
+        self.custom_properties(&graphic.custom_properties)?;
+        self.graphic_geometry(&graphic.geometry)
+    }
+
+    fn graphic_geometry(&mut self, geometry: &AuthoredGraphicGeometry) -> Result<(), Error> {
+        match geometry {
             AuthoredGraphicGeometry::Line { start, end }
             | AuthoredGraphicGeometry::Rect { start, end } => {
                 self.point(*start)?;
                 self.point(*end)?;
+            }
+            AuthoredGraphicGeometry::RoundedRect {
+                start,
+                end,
+                radius_mm,
+            } => {
+                self.require_min_version(
+                    KICAD_SOURCE_VERSION_2026_02_06,
+                    "rounded rectangle graphics",
+                )?;
+                self.point(*start)?;
+                self.point(*end)?;
+                positive(*radius_mm, "rounded rectangle radius")?;
             }
             AuthoredGraphicGeometry::Arc { start, mid, end } => {
                 self.point(*start)?;
@@ -431,19 +456,52 @@ impl Validation {
                 self.point(*center)?;
                 self.point(*end)?;
             }
-            AuthoredGraphicGeometry::Polygon { points } => {
-                if points.len() < 3 {
-                    return Err(invalid("graphic polygons require at least three points"));
-                }
-                for point in points {
-                    match point {
-                        AuthoredPolygonPoint::Xy(point) => self.point(*point)?,
-                        AuthoredPolygonPoint::Arc { start, mid, end } => {
-                            self.point(*start)?;
-                            self.point(*mid)?;
-                            self.point(*end)?;
-                        }
-                    }
+            AuthoredGraphicGeometry::Ellipse {
+                center,
+                major_radius_mm,
+                minor_radius_mm,
+                rotation_angle_degrees,
+            } => {
+                self.ellipse_geometry(
+                    *center,
+                    *major_radius_mm,
+                    *minor_radius_mm,
+                    *rotation_angle_degrees,
+                    None,
+                )?;
+            }
+            AuthoredGraphicGeometry::EllipseArc {
+                center,
+                major_radius_mm,
+                minor_radius_mm,
+                rotation_angle_degrees,
+                start_angle_degrees,
+                end_angle_degrees,
+            } => {
+                self.ellipse_geometry(
+                    *center,
+                    *major_radius_mm,
+                    *minor_radius_mm,
+                    *rotation_angle_degrees,
+                    Some((*start_angle_degrees, *end_angle_degrees)),
+                )?;
+            }
+            AuthoredGraphicGeometry::Polygon { points } => self.graphic_polygon_points(points)?,
+        }
+        Ok(())
+    }
+
+    fn graphic_polygon_points(&mut self, points: &[AuthoredPolygonPoint]) -> Result<(), Error> {
+        if points.len() < 3 {
+            return Err(invalid("graphic polygons require at least three points"));
+        }
+        for point in points {
+            match point {
+                AuthoredPolygonPoint::Xy(point) => self.point(*point)?,
+                AuthoredPolygonPoint::Arc { start, mid, end } => {
+                    self.point(*start)?;
+                    self.point(*mid)?;
+                    self.point(*end)?;
                 }
             }
         }
@@ -484,6 +542,11 @@ impl Validation {
         ) {
             return Err(invalid(
                 "line, arc and curve graphics cannot author fill because KiCad discards it",
+            ));
+        }
+        if matches!(graphic.geometry, AuthoredGraphicGeometry::EllipseArc { .. }) {
+            return Err(invalid(
+                "ellipse-arc graphics cannot author fill because KiCad discards it",
             ));
         }
         Ok(())

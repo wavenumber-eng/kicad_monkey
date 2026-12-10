@@ -400,6 +400,7 @@ def _build_sidebar(
     getting_started = [NavLink("Overview", "guides/index.html")]
     for fname, label in (
         ("install.md", "Installation"),
+        ("plugin.md", "KiCad Plugin & Panel"),
         ("fonts.md", "KiCad Stroke & Fonts"),
         ("known_limitations.md", "Known Limitations"),
     ):
@@ -620,6 +621,7 @@ def _render_home_page(
         '<a class="mk-card" href="guides/pcb.html"><h3>PCB Domain</h3><p><code>KiCadPcb</code> board model, footprints, pads, tracks, zones, layer stackups, and non-destructive editing.</p></a>'
         '<a class="mk-card" href="guides/fab.html"><h3>Fabrication &amp; FabView</h3><p>One normalized whole-nanometre board view for Gerber X2/X1, Excellon NC drill, IPC-2581B, SVG, Micro-STEP, and PnP/BOM.</p></a>'
         '<a class="mk-card" href="guides/virtual_layers.html"><h3>17 Virtual Fab Layers</h3><p><code>CUTOUTS</code>, <code>PIN1_*</code>, diode/capacitor/inductor/resistor indicators, assembly outlines, designators, pad labels, and <code>vdoc</code> baking.</p></a>'
+        '<a class="mk-card" href="guides/plugin.html"><h3>KiCad Plugin &amp; Control Panel</h3><p>One-click KiCad 9+ IPC toolbar button with local Control Panel for PCB Clean, Refresh Virtual Layers, and live terminal logs.</p></a>'
         '<a class="mk-card" href="guides/schematic.html"><h3>Schematic Domain</h3><p>Hierarchical sheets, bus/alias expansion, symbol libraries, netlists, and compiled connectivity graphs.</p></a>'
         '<a class="mk-card" href="guides/plotter_ir.html"><h3>Plotter IR</h3><p>Deterministic schematic, symbol, and footprint plotting calibrated against <code>kicad-cli</code>.</p></a>'
         '<a class="mk-card" href="guides/project.html"><h3>Projects &amp; Variants</h3><p><code>.kicad_pro</code> settings, net classes, text variables, assembly variants, and DNP rules.</p></a>'

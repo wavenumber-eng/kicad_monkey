@@ -7,6 +7,8 @@ Current contracts:
 
 - `command_manifest.a0.json` lists public CLI commands using the
   `wn_dev_std.command_manifest.a0` governance contract.
+- `board_3d_config.a0.schema.json` defines the shared whole-board STEP and GLB
+  configuration contract used by `step` and `glb` (`kcr` and `k3`).
 - `bom_pnp_config.a0.schema.json` defines the shared BOM/PnP/JLC config
   contract used by `bom`, `pnp`, and `jlc`.
 - `interface_design_manifest.a0.json` lists major interfaces that require

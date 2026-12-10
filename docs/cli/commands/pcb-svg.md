@@ -22,7 +22,7 @@ kcr pcb-svg [-h] [-o OUTPUT] [--config CONFIG]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr pcb-svg` and Rust `k3 pcb-svg` use Geometer `2026.12.4` C0 chained paths with circular arcs by default (configurable via `styles.assembly_hlr` and `styles.illustration` `line_mode` / `arc_tolerance_mm`), share `.kcr/cache/<product>/c0/`, and resolve embedded `kicad-embed://` STEP models first before external STEP libraries unless `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1` is set.
+Implemented natively in `k3` on top of `kicad-monkey-fab` (`FabViewData`). Both Python `kcr pcb-svg` and Rust `k3 pcb-svg` use Geometer `2026.12.9` C0 chained paths with circular arcs by default (configurable via `styles.assembly_hlr` and `styles.illustration` `line_mode` / `arc_tolerance_mm`), share `.kcr/cache/<product>/c0/`, and resolve embedded `kicad-embed://` STEP models first before external STEP libraries unless `--embedded-only` or `KCR_EMBEDDED_MODELS_ONLY=1` is set.
 
 ```sh
 k3 pcb-svg [-o OUTPUT] [--config PATH] [--doc BOARD] [--views NAMES] [--layers LAYERS] [--scale SCALE] [--size-unit UNIT] [--clean-output] [--embedded-only] [--workers N] [--cache-dir PATH | --no-cache] [file]
@@ -57,7 +57,7 @@ k3 pcb-svg [-o OUTPUT] [--config PATH] [--doc BOARD] [--views NAMES] [--layers L
 
 ## How It Works
 
-`kcr pcb-svg` is a config-driven PCB SVG renderer that draws physical KiCad layers, board domain layers, Geometer `2026.12.4` C0 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also draws all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
+`kcr pcb-svg` is a config-driven PCB SVG renderer that draws physical KiCad layers, board domain layers, Geometer `2026.12.9` C0 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also draws all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
 
 Outputs are staged into a temporary sibling directory and published atomically into `-o <dir>` (default `./output/pcb-svg`), with a persistent disk cache (`.kcr/cache/<product>/c0/` beside the input) shared across Python `kcr`, Rust `k3`, runs, and variants.
 

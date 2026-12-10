@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import inspect
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -218,33 +219,51 @@ def resolve_matching_kicad_cli(
     if not candidates:
         return None
 
+    from kicad_cruncher.kicad_cruncher_plugin_installer import kicad_path_flavor
+
     target_mm = _major_minor(gui_version)
+    want_kicad_x = bool(gui_version and "kicad-x" in gui_version.casefold())
     if target_mm is not None:
-        # First try matching directory name (fast, avoids subprocess spawn)
+        # Match path or probed version within flavor-matching candidates first,
+        # then fall back to other flavors only if no flavor match succeeds.
         target_tag = f"{target_mm[0]}.{target_mm[1]}"
-        for cand in candidates:
-            if any(part == target_tag for part in cand.parts):
-                return str(cand)
-        # Fall back to probing `kicad-cli version`
-        for cand in candidates:
-            probed = _probe_kicad_cli_version(cand)
-            if _major_minor(probed) == target_mm:
-                return str(cand)
+        preferred = [
+            cand for cand in candidates if (kicad_path_flavor(cand) == "kicad-x") == want_kicad_x
+        ]
+        fallback = [
+            cand for cand in candidates if (kicad_path_flavor(cand) == "kicad-x") != want_kicad_x
+        ]
+        for bucket in (preferred, fallback):
+            # First try matching directory name (fast, avoids subprocess spawn)
+            for cand in bucket:
+                if any(part == target_tag for part in cand.parts):
+                    return str(cand)
+            # Fall back to probing `kicad-cli version`
+            for cand in bucket:
+                probed = _probe_kicad_cli_version(cand)
+                if _major_minor(probed) == target_mm:
+                    return str(cand)
 
     return str(candidates[0])
 
 
-def require_kipy() -> tuple[Any, type[Exception]]:
-    """Lazily import ``kipy.KiCad`` and ``kipy.errors.KiCadError``."""
+def require_kipy() -> tuple[Any, type[Exception] | tuple[type[Exception], ...]]:
+    """Lazily import ``kipy.KiCad`` and all known ``kipy.errors`` exception classes."""
     try:
         from kipy import KiCad
-        from kipy.errors import KiCadError
+        from kipy import errors as kipy_errors
     except ImportError as exc:
         raise LiveIpcError(
             "Live IPC mode requires the optional `kicad-python` client "
             "(install with `pip install kicad-cruncher[live]` or `uv pip install kicad-python`)."
         ) from exc
-    return KiCad, KiCadError
+    err_types = tuple(
+        cls
+        for name in ("KiCadError", "ConnectionError", "ApiError", "FutureVersionError")
+        if isinstance((cls := getattr(kipy_errors, name, None)), type)
+        and issubclass(cls, Exception)
+    )
+    return KiCad, (err_types if err_types else RuntimeError)
 
 
 def live_board_path(board: Board) -> Path:
@@ -282,6 +301,7 @@ def _session_kicad_version(session: Any) -> str | None:
 def connect_live_kicad(
     *,
     socket_path: str | None = None,
+    kicad_token: str | None = None,
     timeout_ms: int | None = None,
     client_name: str = "kcr-live",
 ) -> Iterator[KiCad]:
@@ -289,12 +309,16 @@ def connect_live_kicad(
     KiCadCls, KiCadError = require_kipy()
     effective_timeout = resolve_ipc_timeout_ms(timeout_ms)
     effective_socket = socket_path or os.environ.get("KICAD_API_SOCKET") or None
+    effective_token = kicad_token or os.environ.get("KICAD_API_TOKEN") or None
     try:
-        ctx = KiCadCls(
-            socket_path=effective_socket,
-            client_name=client_name,
-            timeout_ms=effective_timeout,
-        )
+        kwargs: dict[str, Any] = {
+            "socket_path": effective_socket,
+            "client_name": client_name,
+            "timeout_ms": effective_timeout,
+        }
+        if effective_token is not None:
+            kwargs["kicad_token"] = effective_token
+        ctx = KiCadCls(**kwargs)
     except (TypeError, AttributeError) as exc:
         raise LiveIpcError(
             f"Incompatible kicad-python client ({exc}). Live IPC requires kicad-python >= 0.10.0.dev0."
@@ -316,7 +340,10 @@ def connect_live_kicad(
         except KiCadError as exc:
             raise LiveIpcError(str(exc)) from exc
     else:
-        yield ctx
+        try:
+            yield ctx
+        except KiCadError as exc:
+            raise LiveIpcError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -516,6 +543,26 @@ class ReloadResult:
     kicad_cli_used: str | None
 
 
+def _retry_while_kicad_busy(
+    fn: Callable[[], Any],
+    *,
+    max_wait_s: float = 15.0,
+    initial_delay_s: float = 0.1,
+) -> Any:
+    """Retry a KiCad IPC call while KiCad transiently reports it is busy reloading/saving."""
+    deadline = time.monotonic() + max_wait_s
+    delay = initial_delay_s
+    while True:
+        try:
+            return fn()
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "busy" not in msg or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(0.5, delay * 1.4)
+
+
 class SafeReloadTransaction:
     """Verify a modified ``.kicad_pcb`` in headless KiCad, back up, replace, and ``RevertDocument``."""
 
@@ -551,21 +598,27 @@ class SafeReloadTransaction:
             scratch = scratch_dir / path.name
             scratch.write_text(revised_text, encoding="utf-8", newline="\n")
             _copy_sibling_project_context(path, scratch_dir)
-            with KiCadCls(
-                headless=True,
-                kicad_cli_path=self.kicad_cli,
-                file_path=str(scratch),
-                timeout_ms=self.timeout_ms,
-            ) as headless_session:
-                copy = headless_session.get_board()
-                native = str(copy.get_as_string())
+            if _supports_headless_kipy(KiCadCls):
+                with KiCadCls(
+                    headless=True,
+                    kicad_cli_path=self.kicad_cli,
+                    file_path=str(scratch),
+                    timeout_ms=self.timeout_ms,
+                ) as headless_session:
+                    copy = headless_session.get_board()
+                    native = str(copy.get_as_string())
+                    if verify_loaded is not None:
+                        verify_loaded(native)
+                    copy.save()
+                payload = scratch.read_bytes()
+                payload_text = payload.decode("utf-8")
                 if verify_loaded is not None:
-                    verify_loaded(native)
-                copy.save()
-            payload = scratch.read_bytes()
-            payload_text = payload.decode("utf-8")
-            if verify_loaded is not None:
-                verify_loaded(payload_text)
+                    verify_loaded(payload_text)
+            else:
+                if verify_loaded is not None:
+                    verify_loaded(revised_text)
+                _verify_scratch_with_kicad_cli(self.kicad_cli, scratch, scratch_dir)
+                payload = scratch.read_bytes()
 
         self.snapshot.assert_unchanged()
 
@@ -575,22 +628,25 @@ class SafeReloadTransaction:
         if saved_disk:
             pre_save_backup.write_bytes(saved_disk)
 
-        board.save()
-        if str(board.get_as_string()) != self.snapshot.source_text:
+        _retry_while_kicad_busy(board.save)
+        if str(_retry_while_kicad_busy(board.get_as_string)) != self.snapshot.source_text:
             raise LiveIpcError(
                 f"The board changed while saving. Pre-save backup preserved at: {pre_save_backup}"
             )
         baseline = path.read_bytes()
         pre_reload_backup.write_bytes(baseline)
-        if path.read_bytes() != baseline or str(board.get_as_string()) != self.snapshot.source_text:
+        if (
+            path.read_bytes() != baseline
+            or str(_retry_while_kicad_busy(board.get_as_string)) != self.snapshot.source_text
+        ):
             raise LiveIpcError(
                 f"The board changed before reload. Backups preserved in: {backup_dir}"
             )
 
         atomic_replace(path, payload)
         try:
-            board.revert()
-            loaded = str(board.get_as_string())
+            _retry_while_kicad_busy(board.revert)
+            loaded = str(_retry_while_kicad_busy(board.get_as_string))
             if verify_loaded is not None:
                 verify_loaded(loaded)
         except Exception as exc:
@@ -598,7 +654,7 @@ class SafeReloadTransaction:
             try:
                 if path.read_bytes() == payload:
                     atomic_replace(path, baseline)
-                    board.revert()
+                    _retry_while_kicad_busy(board.revert)
             except Exception as rollback_exc:
                 rollback_note = f" (rollback also failed: {rollback_exc})"
             raise LiveIpcError(
@@ -611,6 +667,38 @@ class SafeReloadTransaction:
             pre_save_backup_path=pre_save_backup,
             reloaded_text=loaded,
             kicad_cli_used=self.kicad_cli,
+        )
+
+
+def _supports_headless_kipy(kicad_cls: Any) -> bool:
+    """Return True if ``kicad_cls`` accepts ``headless=True`` (kicad-python >= 0.10)."""
+    try:
+        params = inspect.signature(kicad_cls).parameters
+    except (TypeError, ValueError):
+        return False
+    return "headless" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
+def _verify_scratch_with_kicad_cli(
+    kicad_cli: str | None, scratch_pcb: Path, scratch_dir: Path
+) -> None:
+    """Verify KiCad's native C++ loader parses ``scratch_pcb`` cleanly via ``kicad-cli``."""
+    if not kicad_cli:
+        return
+    probe_out = scratch_dir / "verify.pos"
+    completed = subprocess.run(
+        [kicad_cli, "pcb", "export", "pos", "--output", str(probe_out), str(scratch_pcb)],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        raise LiveIpcError(
+            f"Scratch board failed kicad-cli verification (exit {completed.returncode}): {detail}"
         )
 
 

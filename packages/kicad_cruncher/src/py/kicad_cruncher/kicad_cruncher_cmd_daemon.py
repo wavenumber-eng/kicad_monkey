@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
-import sys
 from typing import Protocol
 
 from kicad_cruncher.kicad_cruncher_daemon import (
@@ -108,10 +107,32 @@ def register_parser(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> argparse.ArgumentParser:
     """Register the daemon command parser."""
-    parser = subparsers.add_parser("daemon", help="Run the local plugin daemon")
-    parser.add_argument("--host", default=DEFAULT_DAEMON_HOST)
-    parser.add_argument("--port", type=int, default=DEFAULT_DAEMON_PORT)
-    parser.add_argument("--reload", action="store_true")
+    parser = subparsers.add_parser(
+        "daemon",
+        help="Run the local plugin daemon",
+        description=(
+            "Run the local loopback HTTP/SSE Control Panel daemon for the KiCad IPC plugin."
+        ),
+    )
+    parser.add_argument(
+        "--host",
+        default=DEFAULT_DAEMON_HOST,
+        help=(
+            f"Host address to bind (default: {DEFAULT_DAEMON_HOST}; "
+            "loopback required unless --allow-remote-host)"
+        ),
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_DAEMON_PORT,
+        help=f"TCP port to listen on (default: {DEFAULT_DAEMON_PORT})",
+    )
+    parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Enable Uvicorn auto-reload for local plugin UI/API development",
+    )
     parser.add_argument(
         "--allow-remote-host",
         action="store_true",

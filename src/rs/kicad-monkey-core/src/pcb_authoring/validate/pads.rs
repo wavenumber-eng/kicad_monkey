@@ -8,6 +8,9 @@ impl Validation {
         board_layers: Option<&BTreeMap<String, String>>,
     ) -> Result<(), Error> {
         self.object()?;
+        if pad.kind == AuthoredPadKind::NonComponent {
+            self.require_min_version(KICAD_SOURCE_VERSION_2026_10_31, "non_component pads")?;
+        }
         self.text(&pad.number)?;
         self.pad_metadata(pad, board_nets.is_some())?;
         for layer in &pad.layers {
@@ -49,7 +52,8 @@ impl Validation {
         if let Some(stack) = &pad.padstack {
             self.padstack(stack, board_layers)?;
         }
-        self.pad_shape(&pad.shape)
+        self.pad_shape(&pad.shape)?;
+        self.custom_properties(&pad.custom_properties)
     }
 
     pub(super) fn pad_metadata(
@@ -187,7 +191,9 @@ impl Validation {
 
     pub(super) fn pad_drill(&mut self, pad: &AuthoredPad) -> Result<(), Error> {
         match (pad.kind, &pad.drill) {
-            (AuthoredPadKind::Smd, Some(_)) => return Err(invalid("SMD pads cannot have drills")),
+            (AuthoredPadKind::Smd | AuthoredPadKind::NonComponent, Some(_)) => {
+                return Err(invalid("SMD and non_component pads cannot have drills"));
+            }
             (AuthoredPadKind::ThroughHole | AuthoredPadKind::NonPlatedThroughHole, None) => {
                 return Err(invalid("through-hole pads require a drill"));
             }

@@ -1488,3 +1488,120 @@ def test_resolver_generates_footprint_text_box_cache_from_text_params():
     assert request.text_params is not None
     assert request.text_params.position_x == pytest.approx(20.525)
     assert request.text_params.position_y == pytest.approx(10.525)
+
+
+def test_face_has_bold_respects_style_name_black_and_medium():
+    """Mirror KiCad FONTCONFIG::FindFont style-string bold classification (#784)."""
+    from types import SimpleNamespace
+    from kicad_monkey.kicad_text import KiCadTextRenderer
+
+    black_face = SimpleNamespace(style_name=b"Black", style_flags=0)
+    regular_face = SimpleNamespace(style_name=b"Regular", style_flags=0)
+    medium_face = SimpleNamespace(style_name=b"Medium", style_flags=0)
+    oblique_face = SimpleNamespace(style_name=b"Oblique", style_flags=0)
+
+    assert KiCadTextRenderer._face_has_bold(black_face, requested_bold=True) is True
+    assert KiCadTextRenderer._face_has_bold(black_face, requested_bold=False) is True
+    assert KiCadTextRenderer._face_has_bold(regular_face, requested_bold=True) is False
+    assert KiCadTextRenderer._face_has_bold(medium_face, requested_bold=True) is True
+    assert KiCadTextRenderer._face_has_bold(medium_face, requested_bold=False) is False
+    semi_bold_spaced = SimpleNamespace(style_name=b"Semi Bold", style_flags=0)
+    assert KiCadTextRenderer._face_has_bold(semi_bold_spaced, requested_bold=True) is True
+    assert KiCadTextRenderer._face_has_bold(semi_bold_spaced, requested_bold=False) is False
+    assert KiCadTextRenderer._face_has_italic(oblique_face) is True
+    assert KiCadTextRenderer._face_has_italic(regular_face) is False
+
+
+def test_embedded_font_style_isolation_and_fallback_order(monkeypatch):
+    """Exact embedded > exact system > degraded embedded > degraded system > fontconfig (#784)."""
+    from kicad_monkey.kicad_text import KiCadTextRenderer
+
+    renderer = KiCadTextRenderer()
+    # Register a Bold-only embedded face for a custom family not installed on the host.
+    v_custom_bold = renderer.register_embedded_font("CustomBrand-Bold.ttf", b"not-a-real-ttf")
+    # Even when fontconfig would substitute an unrelated generic font, the custom embedded face wins.
+    monkeypatch.setattr(
+        "kicad_monkey.kicad_text._fontconfig_match_path",
+        lambda *_a, **_kw: "/usr/share/fonts/DejaVuSans.ttf",
+    )
+    assert renderer._find_font_file("CustomBrand", bold=True, italic=False) == v_custom_bold
+    assert renderer._find_font_file("CustomBrand", bold=False, italic=False) == v_custom_bold
+
+    # Register a Regular-only embedded face for a family that exists in system fonts with Bold.
+    v_sys_reg = renderer.register_embedded_font("MockFamily.ttf", b"regular-bytes")
+    # Register a Bold-only embedded face for a family that only has Regular installed on the host.
+    v_deg_bold = renderer.register_embedded_font("PartialFamily-Bold.ttf", b"bold-bytes")
+    monkeypatch.setattr(
+        "kicad_monkey.kicad_text._system_font_paths",
+        lambda: {
+            ("mockfamily", True, False): ("/fake/MockFamily-Bold.ttf",),
+            ("mockfamily", False, False): ("/fake/MockFamily-Regular.ttf",),
+            ("partialfamily", False, False): ("/fake/PartialFamily-Regular.ttf",),
+        },
+    )
+    monkeypatch.setattr(
+        "pathlib.Path.exists",
+        lambda self: str(self).replace("\\", "/").startswith("/fake/"),
+    )
+    # Regular uses exact-style embedded face; Bold prefers exact system Bold over embedded Regular.
+    assert renderer._find_font_file("MockFamily", bold=False, italic=False) == v_sys_reg
+    assert renderer._find_font_file("MockFamily", bold=True, italic=False) == "/fake/MockFamily-Bold.ttf"
+    # Bold+Italic has no exact system match, so degraded embedded Bold beats degraded system Regular!
+    assert renderer._find_font_file("PartialFamily", bold=True, italic=True) == v_deg_bold
+
+
+def test_board_embedded_fonts_reach_footprint_requests_and_pcb_to_ir(monkeypatch):
+    """Board-level embedded fonts propagate into footprint texts, properties, dimensions, and pcb_to_ir (#784)."""
+    import base64
+    from types import SimpleNamespace
+    from kicad_monkey.kicad_fp_text import FpText
+    from kicad_monkey.kicad_pcb import KiCadPcb
+    from kicad_monkey.kicad_pcb_footprint import Footprint
+    from kicad_monkey.kicad_pcb_to_ir import pcb_footprint_to_record
+    from kicad_monkey.kicad_primitives import Effects, Font
+    from kicad_monkey.kicad_render_cache import (
+        render_cache_request_for_dimension_text,
+        render_cache_request_for_footprint_text,
+    )
+
+    board_font = SimpleNamespace(
+        name="BoardBrand.ttf",
+        file_type="font",
+        data=base64.b64encode(b"board-font").decode("ascii"),
+    )
+    fp_font = SimpleNamespace(
+        name="FpBrand.ttf",
+        file_type="font",
+        data=base64.b64encode(b"fp-font").decode("ascii"),
+    )
+    board = KiCadPcb()
+    board.embedded_files = [board_font]
+    fp = Footprint(library_link="Test:FP", embedded_files=[fp_font])
+    txt = FpText(
+        text_type="user",
+        text="HELLO",
+        at_x=0.0,
+        at_y=0.0,
+        layer="F.SilkS",
+        effects=Effects(font=Font(face="BoardBrand", size_x=1.0, size_y=1.0)),
+    )
+    fp.fp_texts.append(txt)
+    req = render_cache_request_for_footprint_text(txt, fp, board=board, include_text_params=True)
+    assert dict(req.embedded_fonts) == {"BoardBrand.ttf": b"board-font", "FpBrand.ttf": b"fp-font"}
+
+    dim = SimpleNamespace(gr_text=txt)
+    dim_req = render_cache_request_for_dimension_text(dim, board=board, footprint=fp)
+    assert dict(dim_req.embedded_fonts) == {"BoardBrand.ttf": b"board-font", "FpBrand.ttf": b"fp-font"}
+
+    seen_requests = []
+    from kicad_monkey import kicad_pcb_to_ir
+
+    orig_helper = kicad_pcb_to_ir._op_with_render_cache_payload
+
+    def capture(op, request, *, footprint=None):
+        seen_requests.append(request)
+        return orig_helper(op, request, footprint=footprint)
+
+    monkeypatch.setattr(kicad_pcb_to_ir, "_op_with_render_cache_payload", capture)
+    pcb_footprint_to_record(fp, board=board)
+    assert any(dict(r.embedded_fonts).get("BoardBrand.ttf") == b"board-font" for r in seen_requests)

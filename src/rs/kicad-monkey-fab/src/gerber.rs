@@ -332,10 +332,28 @@ fn write_area(
                 area.placement.ty + shift.y
             );
         }
-        AreaShape::Region { outer, .. } => {
-            let poly = outer.flatten_polygon(24);
-            if poly.len() >= 3 {
-                write_polygon_region(body, &poly, shift);
+        AreaShape::Region { outer, holes } => {
+            let transform_ring = |ring: &Ring2D| -> Vec<CoordNm> {
+                ring.flatten_polygon(24)
+                    .into_iter()
+                    .map(|p| area.placement.transform(p.x as f64, p.y as f64))
+                    .collect()
+            };
+            let ext = transform_ring(outer);
+            if ext.len() >= 3 {
+                let hole_polys: Vec<Vec<CoordNm>> = holes
+                    .iter()
+                    .map(transform_ring)
+                    .filter(|h| h.len() >= 3)
+                    .collect();
+                let joined = if hole_polys.is_empty() {
+                    ext
+                } else {
+                    join_region_holes(ext, hole_polys)
+                };
+                if joined.len() >= 3 {
+                    write_polygon_region(body, &joined, shift);
+                }
             }
         }
         other => {
@@ -450,6 +468,255 @@ fn write_ring_outline_stroke(out: &mut String, ring: &Ring2D, shift: CoordNm) {
     }
 }
 
+fn signed_area_2x_nm(pts: &[CoordNm]) -> i128 {
+    let n = pts.len();
+    if n < 3 {
+        return 0;
+    }
+    let origin = pts[0];
+    let mut sum: i128 = 0;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        let ax = i128::from(a.x - origin.x);
+        let ay = i128::from(a.y - origin.y);
+        let bx = i128::from(b.x - origin.x);
+        let by = i128::from(b.y - origin.y);
+        sum += ax * by - bx * ay;
+    }
+    sum
+}
+
+fn orient_ring_nm(mut pts: Vec<CoordNm>, ccw: bool) -> Vec<CoordNm> {
+    if pts.len() > 1 && pts.last() == pts.first() {
+        pts.pop();
+    }
+    if pts.len() >= 3 && (signed_area_2x_nm(&pts) > 0) != ccw {
+        pts.reverse();
+    }
+    pts
+}
+
+struct CutNode {
+    pt: CoordNm,
+    next: usize,
+}
+
+struct OrigSeg {
+    start_node: usize,
+    end_pt: CoordNm,
+    rank: usize,
+    splits: Vec<(f64, usize)>,
+}
+
+impl OrigSeg {
+    fn start_for(&self, t: f64) -> usize {
+        let idx = self.splits.partition_point(|(st, _)| *st <= t);
+        if idx == 0 {
+            self.start_node
+        } else {
+            self.splits[idx - 1].1
+        }
+    }
+
+    fn add_split(&mut self, t: f64, rest_node: usize) {
+        let idx = self.splits.partition_point(|(st, _)| *st <= t);
+        self.splits.insert(idx, (t, rest_node));
+    }
+}
+
+/// Find the leftmost `+X` hit from `hp` onto original ring segments with `rank < cur_rank`.
+///
+/// Because outer rings are CCW and hole rings are CW, the polygon interior is always
+/// to the left of every directed segment. Therefore a ray travelling `+X` through the
+/// interior hits front-facing upward edges (`end.y > start.y`) first; horizontal edges
+/// are considered only if strictly closer than any upward hit. Bridge edges inserted by
+/// prior holes are never indexed in `segs`, eliminating self-crossing splices at shared
+/// bridge vertices.
+fn find_orig_seg_hit(
+    nodes: &[CutNode],
+    segs: &[OrigSeg],
+    hp: CoordNm,
+    cur_rank: usize,
+) -> Option<(usize, f64, CoordNm)> {
+    let mut best: Option<(f64, bool, usize, f64, CoordNm)> = None;
+    for (seg_idx, seg) in segs.iter().enumerate() {
+        if seg.rank >= cur_rank {
+            continue;
+        }
+        let a = nodes[seg.start_node].pt;
+        let b = seg.end_pt;
+        let (x, t, is_upward) = if b.y > a.y {
+            if hp.y < a.y || hp.y > b.y {
+                continue;
+            }
+            let t = (hp.y - a.y) as f64 / (b.y - a.y) as f64;
+            let ix = a.x as f64 + t * (b.x - a.x) as f64;
+            if ix < hp.x as f64 - 0.5 {
+                continue;
+            }
+            (ix.max(hp.x as f64), t.clamp(0.0, 1.0), true)
+        } else if a.y == hp.y && b.y == hp.y {
+            let lo_x = a.x.min(b.x);
+            let hi_x = a.x.max(b.x);
+            if hi_x < hp.x {
+                continue;
+            }
+            let hit_x = hp.x.max(lo_x);
+            let t = if b.x == a.x {
+                0.0
+            } else {
+                ((hit_x - a.x) as f64 / (b.x - a.x) as f64).clamp(0.0, 1.0)
+            };
+            (hit_x as f64, t, false)
+        } else {
+            continue;
+        };
+        let hit = CoordNm::new((x.round() as i64).max(hp.x), hp.y);
+        let better = match best {
+            None => true,
+            Some((bx, bup, _, _, _)) => {
+                x < bx - 0.5 || ((x - bx).abs() <= 0.5 && is_upward && !bup)
+            }
+        };
+        if better {
+            best = Some((x, is_upward, seg_idx, t, hit));
+        }
+    }
+    best.map(|(_, _, seg_idx, t, hit)| (seg_idx, t, hit))
+}
+
+fn push_ring_nodes(
+    nodes: &mut Vec<CutNode>,
+    segs: &mut Vec<OrigSeg>,
+    pts: &[CoordNm],
+    rank: usize,
+) -> usize {
+    let base = nodes.len();
+    let m = pts.len();
+    for (i, &pt) in pts.iter().enumerate() {
+        nodes.push(CutNode {
+            pt,
+            next: base + (i + 1) % m,
+        });
+    }
+    for i in 0..m {
+        segs.push(OrigSeg {
+            start_node: base + i,
+            end_pt: pts[(i + 1) % m],
+            rank,
+            splits: Vec::new(),
+        });
+    }
+    base
+}
+
+/// Join interior holes into a single CCW outer contour via Ucamco 4.10.3
+/// horizontal `+X` cut-in bridges (matching Python `fab/gerber/_regions.py`).
+fn join_region_holes(outer: Vec<CoordNm>, holes: Vec<Vec<CoordNm>>) -> Vec<CoordNm> {
+    let ext = orient_ring_nm(outer, true);
+    if ext.len() < 3 || holes.is_empty() {
+        return ext;
+    }
+    let mut ordered: Vec<Vec<CoordNm>> = holes
+        .into_iter()
+        .map(|h| orient_ring_nm(h, false))
+        .filter(|h| h.len() >= 3)
+        .collect();
+    if ordered.is_empty() {
+        return ext;
+    }
+    ordered.sort_by(|a, b| {
+        let max_a = a.iter().map(|p| p.x).max().unwrap_or(i64::MIN);
+        let max_b = b.iter().map(|p| p.x).max().unwrap_or(i64::MIN);
+        max_b.cmp(&max_a)
+    });
+
+    let mut nodes: Vec<CutNode> = Vec::with_capacity(ext.len() * 2);
+    let mut segs: Vec<OrigSeg> = Vec::with_capacity(ext.len() * 2);
+    let ext_len = ext.len();
+    let head = push_ring_nodes(&mut nodes, &mut segs, &ext, 0);
+
+    for (hole_idx, hole) in ordered.into_iter().enumerate() {
+        let rank = hole_idx + 1;
+        let Some((at, &hp)) = hole
+            .iter()
+            .enumerate()
+            .max_by(|(ia, a), (ib, b)| a.x.cmp(&b.x).then_with(|| ia.cmp(ib)))
+        else {
+            continue;
+        };
+        let hole_len = hole.len();
+        let hole_base = push_ring_nodes(&mut nodes, &mut segs, &hole, rank);
+        let entry = hole_base + at;
+        let prev_in_hole = hole_base + (at + hole_len - 1) % hole_len;
+
+        if let Some((seg_idx, t, hit)) = find_orig_seg_hit(&nodes, &segs, hp, rank) {
+            let start = segs[seg_idx].start_for(t);
+            let old_next = nodes[start].next;
+            let out_node = nodes.len();
+            nodes.push(CutNode {
+                pt: hit,
+                next: entry,
+            });
+            let rest_node = nodes.len();
+            nodes.push(CutNode {
+                pt: hit,
+                next: old_next,
+            });
+            let back_node = nodes.len();
+            nodes.push(CutNode {
+                pt: hp,
+                next: rest_node,
+            });
+            nodes[start].next = out_node;
+            nodes[prev_in_hole].next = back_node;
+            segs[seg_idx].add_split(t, rest_node);
+        } else if let Some((near_idx, near_dist)) = (0..ext_len)
+            .map(|i| {
+                let p = nodes[head + i].pt;
+                let d = ((p.x - hp.x) as f64).hypot((p.y - hp.y) as f64);
+                (head + i, d)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            const TOUCH_NM: f64 = 100.0;
+            let near_pt = nodes[near_idx].pt;
+            let old_next = nodes[near_idx].next;
+            let rest_node = nodes.len();
+            nodes.push(CutNode {
+                pt: near_pt,
+                next: old_next,
+            });
+            let back_pt = if near_dist <= TOUCH_NM { near_pt } else { hp };
+            let back_node = nodes.len();
+            nodes.push(CutNode {
+                pt: back_pt,
+                next: rest_node,
+            });
+            nodes[near_idx].next = entry;
+            nodes[prev_in_hole].next = back_node;
+        }
+    }
+
+    let mut out: Vec<CoordNm> = Vec::with_capacity(nodes.len());
+    let mut cur = head;
+    for _ in 0..=nodes.len() {
+        let pt = nodes[cur].pt;
+        if out.last().copied() != Some(pt) {
+            out.push(pt);
+        }
+        cur = nodes[cur].next;
+        if cur == head {
+            break;
+        }
+    }
+    if out.len() > 1 && out.first() == out.last() {
+        out.pop();
+    }
+    out
+}
+
 /// Tessellate any local `AreaShape` into board-space polygon vertices (`+Y` up, whole nm).
 #[must_use]
 pub fn shape_to_board_polygon(shape: &AreaShape, placement: Placement2D) -> Vec<CoordNm> {
@@ -492,7 +759,13 @@ pub fn shape_to_board_polygon(shape: &AreaShape, placement: Placement2D) -> Vec<
             *delta_x as f64,
             *delta_y as f64,
         ),
-        AreaShape::Region { outer, .. } => return outer.flatten_polygon(24),
+        AreaShape::Region { outer, .. } => {
+            return outer
+                .flatten_polygon(24)
+                .into_iter()
+                .map(|p| placement.transform(p.x as f64, p.y as f64))
+                .collect();
+        }
     };
     local
         .into_iter()

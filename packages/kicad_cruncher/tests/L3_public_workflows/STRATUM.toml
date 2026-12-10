@@ -212,3 +212,21 @@ module = "kicad_cruncher.kicad_cruncher_cmd_toon"
 [subtests.objectives]
 physical = "Both ends open, effective closures, slots, nested profiles and mount/view pose"
 workflow = "Python-only composition, scoped footprint, explicit config and safe output publication"
+
+[[subtests]]
+id = "L3_017"
+file = "test_L3_017_board_3d.py"
+name = "Whole-board STEP and GLB export (kcr and k3)"
+description = "Verify KiCad FabView zone/color gaps, pure-Python kcr step/glb without k3, scaled 3D models, and native Rust k3 parity"
+concerns = ["cli", "contracts", "3d"]
+test_case_type = "integration"
+test_cases = "Inline footprint-zone board, corpus led_component board, and non-uniformly scaled 3D model"
+
+[subtests.code_under_test]
+module = "kicad_cruncher.kicad_cruncher_board_3d"
+
+[subtests.objectives]
+fabview = "Footprint zones preserve component ownership and stackup colors flow to appearance"
+pure_python = "kcr step and kcr glb run in pure Python + wn-geometer without k3 on PATH"
+scaled_models = "Non-uniform KiCad (scale (xyz sx sy sz)) lowers cleanly to STEP and Draco GLB"
+rust_parity = "k3 step and k3 glb produce matching STEP and Draco/geometry GLB outputs with component extras"

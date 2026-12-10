@@ -751,3 +751,208 @@ fn malformed_paper_and_bitmap_encodings_fail_closed() {
         );
     }
 }
+
+fn assert_hatched_graphics(document: &kicad_monkey_core::SchematicPlotDocument) {
+    let hatch_rect = document
+        .records
+        .iter()
+        .find_map(|r| match r {
+            SchematicPlotRecord::Graphic(g) if g.uuid == "r-hatch" => Some(g),
+            _ => None,
+        })
+        .expect("r-hatch");
+    assert_eq!(hatch_rect.operations.len(), 3);
+    let PlotterOperation::PlotPoly(strip0) = plotter(&hatch_rect.operations[0]) else {
+        panic!("expected hatch strip PlotPoly");
+    };
+    assert_eq!(strip0.fill, PlotterFill::FilledShape);
+    assert_eq!(strip0.width_nm, 0);
+    assert_eq!(strip0.fill_color.as_deref(), Some("#FF0000FF"));
+    assert_eq!(strip0.line_style, Some(PlotterLineStyle::Solid));
+    let PlotterOperation::Rect(outline) = plotter(&hatch_rect.operations[2]) else {
+        panic!("expected outline Rect");
+    };
+    assert_eq!(outline.fill, PlotterFill::NoFill);
+    assert_eq!(outline.width_nm, 500_000);
+
+    let cross_rect = document
+        .records
+        .iter()
+        .find_map(|r| match r {
+            SchematicPlotRecord::Graphic(g) if g.uuid == "r-cross" => Some(g),
+            _ => None,
+        })
+        .expect("r-cross");
+    assert_eq!(cross_rect.operations.len(), 5);
+
+    let huge_rect = document
+        .records
+        .iter()
+        .find_map(|r| match r {
+            SchematicPlotRecord::Graphic(g) if g.uuid == "r-huge" => Some(g),
+            _ => None,
+        })
+        .expect("r-huge");
+    let huge_strips = huge_rect.operations.len() - 1;
+    assert!(
+        (50..=160).contains(&huge_strips),
+        "huge_strips={huge_strips}"
+    );
+}
+
+fn assert_table_borders(document: &kicad_monkey_core::SchematicPlotDocument) {
+    let table = document
+        .records
+        .iter()
+        .find_map(|r| match r {
+            SchematicPlotRecord::Table(t) if t.uuid == "t-uuid" => Some(t),
+            _ => None,
+        })
+        .expect("t-uuid");
+    assert_eq!(table.cell_count, 3);
+    let border_polys: Vec<_> = table
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            SchematicPlotOperation::Plotter(PlotterOperation::PlotPoly(p)) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(border_polys.len(), 7);
+    assert_eq!(
+        border_polys[0].points,
+        vec![[40_000_000, 50_000_000], [40_000_000, 60_000_000]]
+    );
+    assert_eq!(border_polys[0].width_nm, 400_000);
+    assert_eq!(border_polys[0].line_style, Some(PlotterLineStyle::Solid));
+    assert_eq!(border_polys[0].stroke_color.as_deref(), Some("#C80000FF"));
+    for op in &table.operations {
+        if let SchematicPlotOperation::Plotter(PlotterOperation::Rect(rect)) = op {
+            assert_eq!(rect.width_nm, 0);
+        }
+    }
+}
+
+#[test]
+fn table_borders_and_hatched_graphics_match_kicad_rules() {
+    let source = r#"(kicad_sch
+  (version 20250114)
+  (generator "eeschema")
+  (generator_version "9.0")
+  (uuid "11111111-1111-1111-1111-111111111111")
+  (paper "A4")
+  (lib_symbols)
+  (rectangle (start 20 20) (end 40 30)
+    (stroke (width 0.5) (type default))
+    (fill (type hatch) (color 255 0 0 1))
+    (uuid "r-hatch")
+  )
+  (rectangle (start 80 20) (end 100 30)
+    (stroke (width 0.5) (type default))
+    (fill (type cross_hatch) (color 0 0 255 1))
+    (uuid "r-cross")
+  )
+  (rectangle (start 0 0) (end 2000 1000)
+    (stroke (width 0) (type default))
+    (fill (type hatch))
+    (uuid "r-huge")
+  )
+  (text_box "HTB" (at 50 50 0) (size 20 10)
+    (stroke (width 0.5) (type solid))
+    (fill (type hatch) (color 128 0 128 1))
+    (effects (font (size 1.27 1.27)))
+    (uuid "tb-hatch")
+  )
+  (table
+    (column_count 2)
+    (border (external yes) (header yes) (stroke (width 0.4) (type solid) (color 200 0 0 1)))
+    (separators (rows yes) (cols yes) (stroke (width 0.2) (type dash) (color 0 150 0 1)))
+    (column_widths 20 20)
+    (row_heights 10 10)
+    (cells
+      (table_cell "H1" (at 20 50 0) (size 20 10) (margins 1 1 1 1) (span 1 1) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c1"))
+      (table_cell "H2" (at 40 50 0) (size 20 10) (margins 1 1 1 1) (span 1 1) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c2"))
+      (table_cell "R1" (at 20 60 0) (size 40 10) (margins 1 1 1 1) (span 2 1) (stroke (width 0) (type default)) (fill (type color) (color 240 240 200 1)) (effects (font (size 1.27 1.27))) (uuid "t-c3"))
+      (table_cell "" (at 40 60 0) (size 20 10) (margins 1 1 1 1) (span 0 0) (stroke (width 0) (type default)) (fill (type none)) (effects (font (size 1.27 1.27))) (uuid "t-c4"))
+    )
+    (uuid "t-uuid")
+  )
+)"#;
+    let document = schematic_plot_document_with_graphics(
+        source,
+        &SchematicPlotContext {
+            worksheet_source: Some(b"(kicad_wks)".to_vec()),
+            ..SchematicPlotContext::default()
+        },
+        SchematicDrawingSettings::default(),
+        None,
+    )
+    .expect("hatched graphics and table document");
+
+    assert_hatched_graphics(&document);
+    assert_table_borders(&document);
+}
+
+#[test]
+fn large_diagonal_hatch_does_not_overflow_and_ellipse_arc_is_not_hatched() {
+    let source = r#"(kicad_sch
+  (version 20260306)
+  (generator "eeschema")
+  (generator_version "10.0")
+  (uuid "11111111-1111-1111-1111-111111111111")
+  (paper "A4")
+  (lib_symbols)
+  (polyline
+    (pts (xy 0 0) (xy 6000 0) (xy 6000 6000) (xy 0 6000) (xy 0 0))
+    (stroke (width 1.0) (type solid))
+    (fill (type hatch))
+    (uuid "p-giant")
+  )
+  (ellipse_arc
+    (center 50 50)
+    (major_radius 20)
+    (minor_radius 10)
+    (rotation_angle 0)
+    (start_angle 0)
+    (end_angle 180)
+    (stroke (width 0.5) (type solid))
+    (fill (type hatch))
+    (uuid "ea-hatch")
+  )
+)"#;
+    let document = schematic_plot_document_with_graphics(
+        source,
+        &SchematicPlotContext {
+            worksheet_source: Some(b"(kicad_wks)".to_vec()),
+            ..SchematicPlotContext::default()
+        },
+        SchematicDrawingSettings::default(),
+        None,
+    )
+    .expect("large hatch and ellipse_arc");
+
+    let giant = document
+        .records
+        .iter()
+        .find_map(|r| match r {
+            SchematicPlotRecord::Graphic(g) if g.uuid == "p-giant" => Some(g),
+            _ => None,
+        })
+        .expect("p-giant");
+    assert!(giant.operations.len() > 2);
+
+    let earc = document
+        .records
+        .iter()
+        .find_map(|r| match r {
+            SchematicPlotRecord::Graphic(g) if g.uuid == "ea-hatch" => Some(g),
+            _ => None,
+        })
+        .expect("ea-hatch");
+    // Open ellipse_arc must NOT be auto-closed and hatched (EDA_SHAPE::UpdateHatching returns early)
+    assert_eq!(earc.operations.len(), 1);
+    let PlotterOperation::PlotPoly(poly) = plotter(&earc.operations[0]) else {
+        panic!("expected ellipse_arc PlotPoly");
+    };
+    assert_eq!(poly.fill, PlotterFill::NoFill);
+}

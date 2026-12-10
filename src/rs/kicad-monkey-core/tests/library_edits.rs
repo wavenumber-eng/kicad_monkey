@@ -424,7 +424,10 @@ fn line(uuid: &str) -> AuthoredGraphic {
         stroke_width_mm: 0.12,
         stroke_kind: "default".into(),
         fill: None,
+        start_ending: None,
+        end_ending: None,
         uuid: uuid.into(),
+        custom_properties: Default::default(),
     }
 }
 
@@ -498,6 +501,7 @@ fn authored_text(uuid: &str, text: &str) -> AuthoredFootprintText {
         },
         render_cache: None,
         uuid: uuid.into(),
+        custom_properties: Default::default(),
     }
 }
 

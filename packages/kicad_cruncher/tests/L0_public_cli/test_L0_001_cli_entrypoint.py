@@ -335,6 +335,52 @@ def test_plugin_install_enable_api_sets_discovered_kicad_python(tmp_path: Path) 
     assert payload["api"]["interpreter_path"] == str(python_path)
 
 
+def test_plugin_install_enables_api_by_default_and_respects_skip(tmp_path: Path) -> None:
+    """Verify plugin install enables KiCad IPC API by default unless --skip-api-setup is passed."""
+    plugins_dir = tmp_path / "KiCad" / "10.0" / "plugins"
+    config_root = tmp_path / "config"
+    config_path = config_root / "10.0" / "kicad_common.json"
+    install_root = tmp_path / "KiCadInstall" / "10.0"
+    bin_dir = install_root / "bin"
+    python_path = bin_dir / ("python.exe" if os.name == "nt" else "python3")
+    kicad_cli_path = bin_dir / ("kicad-cli.exe" if os.name == "nt" else "kicad-cli")
+    config_path.parent.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    config_path.write_text('{"api": {}}\n', encoding="utf-8")
+    python_path.write_text("", encoding="utf-8")
+    kicad_cli_path.write_text("", encoding="utf-8")
+    env = os.environ.copy()
+    env["KICAD_CONFIG_HOME"] = str(config_root)
+    env["KICAD_INSTALL_ROOT"] = str(install_root)
+
+    skipped = _run_cli(
+        "plugin",
+        "install",
+        "--plugins-dir",
+        str(plugins_dir),
+        "--kicad-version",
+        "10.0",
+        "--skip-api-setup",
+        env=env,
+    )
+    assert skipped.returncode == 0, skipped.stderr
+    assert json.loads(config_path.read_text(encoding="utf-8")) == {"api": {}}
+
+    enabled = _run_cli(
+        "plugin",
+        "install",
+        "--plugins-dir",
+        str(plugins_dir),
+        "--kicad-version",
+        "10.0",
+        env=env,
+    )
+    assert enabled.returncode == 0, enabled.stderr
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    assert payload["api"]["enable_server"] is True
+    assert payload["api"]["interpreter_path"] == str(python_path)
+
+
 def test_plugin_management_commands_use_manifest_identifier(tmp_path: Path) -> None:
     """Verify plugin list/status/install/uninstall share the manifest identifier."""
     plugins_dir = tmp_path / "KiCad" / "10.0" / "plugins"
@@ -742,3 +788,214 @@ def test_health_heuristics_exempt_tp_fid_mh_and_flag_real_missing_models(tmp_pat
     assert summary["wrl_only_models"] == 1
     assert summary["fitted_footprints"] == 3  # Q1 (modeled) + U1 + TP2
     assert summary["modeled_footprints"] == 1
+
+
+def test_kicad_x_side_by_side_discovery_prefs_launch_and_ipc_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KiCad-X installs and prefs coexist cleanly alongside stock KiCad 10.99."""
+    from kicad_cruncher import kicad_cruncher_live_ipc as live_ipc
+    from kicad_cruncher import kicad_cruncher_plugin_installer as installer
+
+    stock_install = tmp_path / "Programs" / "KiCad" / "10.99"
+    kx_install = tmp_path / "Programs" / "Wavenumber" / "KiCad-X" / "10.99"
+    for root in (stock_install, kx_install):
+        (root / "bin").mkdir(parents=True)
+        (root / "bin" / "kicad.exe").write_text("", encoding="utf-8")
+        (root / "bin" / "kicad-cli.exe").write_text("", encoding="utf-8")
+
+    roaming = tmp_path / "roaming"
+    stock_cfg = roaming / "kicad" / "10.99" / "kicad_common.json"
+    kx_cfg = roaming / "kicad-x" / "10.99" / "kicad_common.json"
+    stock_cfg.parent.mkdir(parents=True)
+    kx_cfg.parent.mkdir(parents=True)
+    stock_cfg.write_text(
+        json.dumps({"api": {"enable_server": False}, "environment": {"vars": {"WHICH": "stock"}}}),
+        encoding="utf-8",
+    )
+    kx_cfg.write_text(
+        json.dumps({"api": {"enable_server": True}, "environment": {"vars": {"WHICH": "kicad-x"}}}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(installer, "discover_kicad_installs", lambda: [stock_install, kx_install])
+    monkeypatch.setattr(kicad_runtime, "discover_kicad_installs", lambda: [stock_install, kx_install])
+    monkeypatch.setattr(live_ipc, "discover_kicad_installs", lambda: [stock_install, kx_install])
+    monkeypatch.setattr(
+        installer,
+        "candidate_config_roots",
+        lambda *, flavor=None: [
+            p
+            for p in (roaming / "kicad", roaming / "kicad-x")
+            if flavor is None or installer.kicad_path_flavor(p) == flavor
+        ],
+    )
+    monkeypatch.setattr(
+        kicad_runtime,
+        "candidate_config_roots",
+        lambda *, flavor=None: installer.candidate_config_roots(flavor=flavor),
+    )
+    monkeypatch.setattr(kicad_runtime, "candidate_documents_roots", lambda: [tmp_path / "docs"])
+    monkeypatch.setattr(kicad_runtime, "_reported_version_for_install", lambda _root: None)
+
+    installs = kicad_runtime.install_records()
+    assert {(r["flavor"], r["version"]) for r in installs} == {
+        ("kicad", "10.99"),
+        ("kicad-x", "10.99"),
+    }
+    kx_only_installs = kicad_runtime.install_records(version="kicad-x:10.99")
+    assert len(kx_only_installs) == 1
+    assert kx_only_installs[0]["install_root"] == str(kx_install)
+
+    prefs = kicad_runtime.preference_records()
+    by_flavor = {str(r["flavor"]): r for r in prefs}
+    assert set(by_flavor) == {"kicad", "kicad-x"}
+    assert by_flavor["kicad"]["api_enabled"] is False
+    assert by_flavor["kicad"]["env_vars"] == {"WHICH": "stock"}
+    assert by_flavor["kicad-x"]["api_enabled"] is True
+    assert by_flavor["kicad-x"]["env_vars"] == {"WHICH": "kicad-x"}
+
+    # Launch disambiguates via kicad-x:10.99 / kicad:10.99, and refuses ambiguous no-version.
+    with pytest.raises(RuntimeError, match="kicad-x:10.99"):
+        kicad_runtime._resolve_launch_executable(app="kicad", version=None, explicit=None)
+    assert (
+        kicad_runtime._resolve_launch_executable(
+            app="kicad", version="10.99", explicit=None
+        )
+        == stock_install / "bin" / "kicad.exe"
+    )
+    assert (
+        kicad_runtime._resolve_launch_executable(
+            app="kicad", version="kicad-x:10.99", explicit=None
+        )
+        == kx_install / "bin" / "kicad.exe"
+    )
+    assert (
+        kicad_runtime._version_from_executable(str(kx_install / "bin" / "kicad.exe"))
+        == "10.99"
+    )
+
+    # Live IPC matches KiCad-X gui_version to KiCad-X kicad-cli and stock to stock,
+    # even when the KiCad-X install lives at a flat/unversioned path requiring version probing.
+    monkeypatch.delenv("KICAD_CLI", raising=False)
+    monkeypatch.setattr(live_ipc.shutil, "which", lambda _name: None)
+    assert Path(
+        live_ipc.resolve_matching_kicad_cli(
+            gui_version="10.99-wn.kicad-x.20261206.bb83c66da0"
+        )
+        or ""
+    ) == (kx_install / "bin" / "kicad-cli.exe").resolve()
+    assert Path(
+        live_ipc.resolve_matching_kicad_cli(gui_version="10.99.0-nightly") or ""
+    ) == (stock_install / "bin" / "kicad-cli.exe").resolve()
+
+    flat_kx = tmp_path / "custom" / "KiCad-X"
+    (flat_kx / "bin").mkdir(parents=True)
+    (flat_kx / "bin" / "kicad-cli.exe").write_text("", encoding="utf-8")
+    monkeypatch.setattr(live_ipc, "discover_kicad_installs", lambda: [stock_install, flat_kx])
+    monkeypatch.setattr(
+        live_ipc,
+        "_probe_kicad_cli_version",
+        lambda path: (
+            "10.99-wn.kicad-x.20261206.bb83c66da0"
+            if path == (flat_kx / "bin" / "kicad-cli.exe").resolve()
+            else "10.99.0-nightly"
+        ),
+    )
+    assert Path(
+        live_ipc.resolve_matching_kicad_cli(
+            gui_version="10.99-wn.kicad-x.20261206.bb83c66da0"
+        )
+        or ""
+    ) == (flat_kx / "bin" / "kicad-cli.exe").resolve()
+
+    # Running/stop process filtering supports <flavor>:<version> selectors.
+    procs = [
+        kicad_runtime.KiCadProcess(
+            pid=101,
+            name="kicad.exe",
+            executable=str(stock_install / "bin" / "kicad.exe"),
+            command_line=None,
+            version="10.99",
+        ),
+        kicad_runtime.KiCadProcess(
+            pid=202,
+            name="kicad.exe",
+            executable=str(kx_install / "bin" / "kicad.exe"),
+            command_line=None,
+            version="10.99",
+        ),
+    ]
+    assert [p.pid for p in kicad_runtime.filter_processes(procs, version="10.99")] == [101, 202]
+    assert [p.pid for p in kicad_runtime.filter_processes(procs, version="kicad:10.99")] == [101]
+    assert [p.pid for p in kicad_runtime.filter_processes(procs, version="kicad-x:10.99")] == [202]
+    assert procs[1].to_json()["flavor"] == "kicad-x"
+
+
+def test_plugin_installer_real_kicad_x_discovery_config_and_flavor_classification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise unmocked candidate_config_roots, kicad_common_path, configure_api, and Windows scanner."""
+    from kicad_cruncher import kicad_cruncher_plugin_installer as installer
+
+    # Nearest-component classification avoids false positives from ancestor dir named 'kicad-x'.
+    assert (
+        installer.kicad_path_flavor(
+            Path("work") / "kicad-x" / "roaming" / "kicad" / "10.99" / "kicad_common.json"
+        )
+        == "kicad"
+    )
+    assert (
+        installer.kicad_path_flavor(
+            Path("work") / "kicad" / "roaming" / "kicad-x" / "10.99" / "kicad_common.json"
+        )
+        == "kicad-x"
+    )
+    assert (
+        installer.kicad_path_flavor(Path("Program Files") / "Wavenumber" / "KiCad-X" / "10.99")
+        == "kicad-x"
+    )
+
+    roaming = tmp_path / "roaming"
+    config_root = (
+        tmp_path / "home" / "Library" / "Preferences"
+        if sys.platform == "darwin"
+        else roaming
+    )
+    kx_common = config_root / "kicad-x" / "10.99" / "kicad_common.json"
+    kx_common.parent.mkdir(parents=True)
+    kx_common.write_text('{"api": {"enable_server": false}}\n', encoding="utf-8")
+
+    monkeypatch.delenv("KICAD_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(roaming))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(roaming))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+
+    roots_all = installer.candidate_config_roots()
+    assert config_root / "kicad-x" in roots_all
+    assert installer.candidate_config_roots(flavor="kicad-x")[0] == config_root / "kicad-x"
+    assert installer.kicad_common_path("10.99", flavor="kicad-x") == kx_common
+    # Standalone KiCad-X: bare version lookup also finds kicad-x when stock is absent.
+    assert installer.kicad_common_path("10.99") == kx_common
+
+    changes = installer.configure_api(
+        "10.99",
+        enable_api=True,
+        python_interpreter=None,
+        dry_run=False,
+        flavor="kicad-x",
+    )
+    assert changes
+    assert json.loads(kx_common.read_text(encoding="utf-8"))["api"]["enable_server"] is True
+
+    # Real Windows install root scanner finds Programs/Wavenumber/KiCad-X/10.99.
+    local_app = tmp_path / "local"
+    kx_install = local_app / "Programs" / "Wavenumber" / "KiCad-X" / "10.99"
+    (kx_install / "bin").mkdir(parents=True)
+    (kx_install / "bin" / "kicad-cli.exe").write_text("", encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app))
+    monkeypatch.delenv("PROGRAMFILES", raising=False)
+    monkeypatch.delenv("PROGRAMFILES(X86)", raising=False)
+    candidates: list[Path] = []
+    installer._add_windows_kicad_install_candidates(candidates)
+    assert kx_install in candidates

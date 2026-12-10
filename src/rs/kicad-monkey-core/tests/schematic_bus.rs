@@ -150,15 +150,23 @@ fn expansion_matches_python_alias_group_and_vector_semantics() {
             vec!["X[0..1]".to_owned(), "Y".to_owned()],
         ),
         ("OUTER".to_owned(), vec!["INNER".to_owned(), "Z".to_owned()]),
+        (
+            "OUTER_GROUP".to_owned(),
+            vec!["{INNER}".to_owned(), "Z".to_owned()],
+        ),
     ]);
     for (text, expected) in [
         ("VCC", vec!["VCC"]),
         ("D[0..2]", vec!["D0", "D1", "D2"]),
         ("{D[0..1]+,CLK}", vec!["D0+", "D1+", "CLK"]),
         ("MIX{A,B}", vec!["MIX.A", "MIX.B"]),
-        ("OUTER", vec!["X0", "X1", "Y", "Z"]),
+        // Bare alias member `INNER` inside `OUTER` is a plain net (KiCad sch_connection.cpp:184-205).
+        ("OUTER", vec!["INNER", "Z"]),
+        ("TOP{OUTER,CLK}", vec!["TOP.INNER", "TOP.Z", "TOP.CLK"]),
+        // Group-wrapped `{INNER}` inside an alias still expands `INNER`.
+        ("OUTER_GROUP", vec!["X0", "X1", "Y", "Z"]),
         (
-            "TOP{OUTER,CLK}",
+            "TOP{OUTER_GROUP,CLK}",
             vec!["TOP.X0", "TOP.X1", "TOP.Y", "TOP.Z", "TOP.CLK"],
         ),
         (
@@ -175,11 +183,12 @@ fn expansion_matches_python_alias_group_and_vector_semantics() {
     assert_eq!(canonical_bus_member_name("ADC0{slash}GPIO0"), "ADC0/GPIO0");
 }
 
-/// Two aliases that refer to each other: the alias met again inside its own
-/// expansion is one scalar member, and the expansion goes on.
+/// Bare alias members naming another alias stay plain scalar nets (matching KiCad),
+/// while a group-wrapped cycle (`{CYCLE}` -> `{CTRL}`) keeps the repeated alias as
+/// one scalar member and continues expanding.
 #[test]
 fn an_alias_met_again_in_its_own_expansion_is_one_scalar_member() {
-    let aliases = HashMap::from([
+    let bare_aliases = HashMap::from([
         (
             "CTRL".to_owned(),
             vec!["CTRL_A".to_owned(), "CTRL_B".to_owned(), "CYCLE".to_owned()],
@@ -187,12 +196,35 @@ fn an_alias_met_again_in_its_own_expansion_is_one_scalar_member() {
         ("CYCLE".to_owned(), vec!["CTRL".to_owned()]),
     ]);
     for (text, expected) in [
+        ("{CTRL}", vec!["CTRL_A", "CTRL_B", "CYCLE"]),
+        ("BUS{CTRL}", vec!["BUS.CTRL_A", "BUS.CTRL_B", "BUS.CYCLE"]),
+        ("CYCLE", vec!["CTRL"]),
+    ] {
+        assert_eq!(
+            expand_schematic_bus_label(text, &bare_aliases).expect("bare alias member"),
+            expected,
+            "{text}"
+        );
+    }
+
+    let group_cycle = HashMap::from([
+        (
+            "CTRL".to_owned(),
+            vec![
+                "CTRL_A".to_owned(),
+                "CTRL_B".to_owned(),
+                "{CYCLE}".to_owned(),
+            ],
+        ),
+        ("CYCLE".to_owned(), vec!["{CTRL}".to_owned()]),
+    ]);
+    for (text, expected) in [
         ("{CTRL}", vec!["CTRL_A", "CTRL_B", "CTRL"]),
         ("BUS{CTRL}", vec!["BUS.CTRL_A", "BUS.CTRL_B", "BUS.CTRL"]),
         ("CYCLE", vec!["CTRL_A", "CTRL_B", "CYCLE"]),
     ] {
         assert_eq!(
-            expand_schematic_bus_label(text, &aliases).expect("a cycle expands"),
+            expand_schematic_bus_label(text, &group_cycle).expect("a cycle expands"),
             expected,
             "{text}"
         );

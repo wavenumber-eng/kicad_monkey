@@ -100,12 +100,13 @@ def test_docs_site_builds_prerelease_and_stable_channels(tmp_path: Path) -> None
         assert (pre_dir / "contracts" / fc_page).is_file()
     assert (pre_dir / "contracts" / "files" / "tsp" / "kicad_monkey" / "plotter-ir-a0.tsp").is_file()
 
-    # 17 core CLI commands (daemon & plugin excluded) + k3 parity guide
+    # All 21 public CLI commands (including plugin & daemon) + k3 parity guide + plugin guide
     assert (pre_dir / "cli" / "k3.html").is_file()
     assert (pre_dir / "cli" / "commands" / "fab.html").is_file()
     assert (pre_dir / "cli" / "commands" / "vdoc.html").is_file()
-    assert not (pre_dir / "cli" / "commands" / "daemon.html").exists()
-    assert not (pre_dir / "cli" / "commands" / "plugin.html").exists()
+    assert (pre_dir / "cli" / "commands" / "daemon.html").is_file()
+    assert (pre_dir / "cli" / "commands" / "plugin.html").is_file()
+    assert (pre_dir / "guides" / "plugin.html").is_file()
 
     # Full per-version release archive with breaking badges + pager
     rel_index = (pre_dir / "releases" / "index.html").read_text(encoding="utf-8")

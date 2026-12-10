@@ -334,13 +334,14 @@ def expand_bus_label(
     An alias met again inside its own expansion is one scalar member, and its
     name is appended to ``repeated_aliases`` when that list is given. KiCad
     looks a name up as an alias only where it is a bus group member and
-    configures each alias member as a label, so a bare member name is a plain
-    net there and aliases cannot loop (eeschema/sch_connection.cpp:184-205).
-    This expansion also expands bare alias members; a repeated one stays a
-    scalar member, as KiCad keeps a bare member, and the compilation reports
-    ``bus_alias_cycle``. Twin of the Rust ``SchematicBusExpansion``.
+    configures each alias member as a label (``eeschema/sch_connection.cpp:184-205``),
+    so a bare member name inside an alias definition is treated as a plain net
+    (not looked up as another alias). An alias member written as a bus group
+    (``{OTHER}``) can still re-enter alias expansion; a repeated one stays a
+    scalar member and reports ``bus_alias_cycle``. Twin of the Rust
+    ``SchematicBusExpansion``.
     """
-    return _expand_bus_label(text, bus_aliases or {}, set(), repeated_aliases)
+    return _expand_bus_label(text, bus_aliases or {}, set(), repeated_aliases, allow_alias=True)
 
 
 def _expand_bus_label(
@@ -348,11 +349,13 @@ def _expand_bus_label(
     aliases: Dict[str, List[str]],
     active_aliases: set[str],
     repeated: Optional[List[str]],
+    *,
+    allow_alias: bool = True,
 ) -> List[str]:
     """Recursive implementation with explicit alias-cycle detection."""
 
-    # 1. Direct alias reference.
-    if text in aliases:
+    # 1. Direct alias reference (only at top level or as a bus group member).
+    if allow_alias and text in aliases:
         return _expand_alias(text, aliases, active_aliases, repeated)
 
     # 2. Vector form.
@@ -360,7 +363,7 @@ def _expand_bus_label(
     if parsed is not None:
         return parsed[1]
 
-    # 3. Group form (members may recurse â€” alias inside group, vector
+    # 3. Group form (members may recurse — alias inside group, vector
     #    inside group, etc.).
     parsed = parse_bus_group(text)
     if parsed is not None:
@@ -384,7 +387,11 @@ def _expand_alias(
     out: List[str] = []
     try:
         for member in aliases[text]:
-            out.extend(_expand_bus_label(member, aliases, active_aliases, repeated))
+            # Match KiCad's SCH_CONNECTION::ConfigureFromLabel (sch_connection.cpp:184-205):
+            # alias members are configured as labels, not looked up as bare aliases.
+            out.extend(
+                _expand_bus_label(member, aliases, active_aliases, repeated, allow_alias=False)
+            )
         return out
     finally:
         active_aliases.remove(text)
@@ -401,7 +408,7 @@ def _expand_group(
     for member in members:
         nested = member in aliases or is_bus_label(member)
         expanded = (
-            _expand_bus_label(member, aliases, active_aliases, repeated)
+            _expand_bus_label(member, aliases, active_aliases, repeated, allow_alias=True)
             if nested
             else [member]
         )

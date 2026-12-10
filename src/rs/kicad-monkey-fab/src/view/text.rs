@@ -1,5 +1,9 @@
 //! Board text, footprint text, and graphical property lowering to strokes or cached outlines.
 
+use super::knockout::{
+    KnockoutEntry, build_knockout_hull_up_nm, capsule_polygon_nm, emit_knockout_regions,
+    normalize_polygon_nm,
+};
 use crate::geom::{
     AreaKind, AreaShape, CoordNm, FabArea, FabLayerItems, FabStroke, Placement2D, Ring2D,
     StrokeKind, StrokePath, mm_to_nm, pt_up,
@@ -9,12 +13,17 @@ use cad_text_realization::{
     StrokeTextProfile, StrokeTextRequest, TextHorizontalAlignment, TextVerticalAlignment,
     realize_stroke_text_multiline_profile_a0,
 };
+use geo::{Polygon, unary_union};
+use kicad_monkey_core::board_plotter_ir::{KnockoutFrame, knockout_margin_nm_with_face};
 use kicad_monkey_core::pcb::{PcbBoardText, PcbFootprint, PcbFootprintProperty, PcbFootprintText};
 use kicad_monkey_core::text_metadata::KiCadTextEffects;
 use kicad_monkey_core::text_render_cache::read_text_render_cache_a0;
 use kicad_monkey_core::{is_builtin_stroke_font_face, keep_upright_draw_angle};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
+
+/// Per-layer knockout glyph polygons accumulated during text emission.
+pub(crate) type KnockoutGlyphMap = HashMap<String, Vec<KnockoutEntry>>;
 
 struct TextEmitSpec<'a> {
     source: &'a str,
@@ -23,6 +32,7 @@ struct TextEmitSpec<'a> {
     x_mm: f64,
     y_mm: f64,
     angle_deg: f64,
+    knockout: bool,
     effects: &'a KiCadTextEffects,
     render_cache_range: Option<&'a Range<usize>>,
     component: Option<&'a str>,
@@ -30,11 +40,12 @@ struct TextEmitSpec<'a> {
 }
 
 /// Emit one board-level `(gr_text ...)` item onto its canonical fab layer.
-pub fn emit_board_text(
+pub(crate) fn emit_board_text(
     source: &str,
     bt: &PcbBoardText,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
+    knockout_glyphs: &mut KnockoutGlyphMap,
 ) {
     if bt.hidden || bt.effects.hidden || bt.text.trim().is_empty() {
         return;
@@ -47,6 +58,7 @@ pub fn emit_board_text(
             x_mm: bt.at.x,
             y_mm: bt.at.y,
             angle_deg: bt.angle,
+            knockout: bt.knockout,
             effects: &bt.effects,
             render_cache_range: bt.render_cache_range.as_ref(),
             component: None,
@@ -54,11 +66,16 @@ pub fn emit_board_text(
         },
         layer_map,
         buckets,
+        knockout_glyphs,
     );
 }
 
 /// Emit one footprint `(fp_text ...)` item onto its canonical fab layer.
-pub fn emit_footprint_text(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "footprint text lowering threads source, parent footprint, buckets, designators, and knockout glyphs"
+)]
+pub(crate) fn emit_footprint_text(
     source: &str,
     fp: &PcbFootprint,
     ft: &PcbFootprintText,
@@ -66,6 +83,7 @@ pub fn emit_footprint_text(
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
     designator_sources: &mut BTreeSet<String>,
+    knockout_glyphs: &mut KnockoutGlyphMap,
 ) {
     if ft.hidden || ft.effects.hidden || ft.text.trim().is_empty() {
         return;
@@ -106,6 +124,7 @@ pub fn emit_footprint_text(
             x_mm: bx,
             y_mm: by,
             angle_deg: draw_angle,
+            knockout: ft.knockout,
             effects: &scaled_effects,
             render_cache_range: ft.render_cache_range.as_ref(),
             component: Some(comp_id),
@@ -113,11 +132,16 @@ pub fn emit_footprint_text(
         },
         layer_map,
         buckets,
+        knockout_glyphs,
     );
 }
 
 /// Emit one graphical footprint `(property ...)` item onto its canonical fab layer.
-pub fn emit_footprint_property(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "footprint property lowering threads source, parent footprint, buckets, designators, and knockout glyphs"
+)]
+pub(crate) fn emit_footprint_property(
     source: &str,
     fp: &PcbFootprint,
     prop: &PcbFootprintProperty,
@@ -125,6 +149,7 @@ pub fn emit_footprint_property(
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
     designator_sources: &mut BTreeSet<String>,
+    knockout_glyphs: &mut KnockoutGlyphMap,
 ) {
     if !prop.graphical || prop.hidden || prop.effects.hidden || prop.value.trim().is_empty() {
         return;
@@ -165,6 +190,7 @@ pub fn emit_footprint_property(
             x_mm: bx,
             y_mm: by,
             angle_deg: draw_angle,
+            knockout: prop.knockout,
             effects: &scaled_effects,
             render_cache_range: prop.render_cache_range.as_ref(),
             component: Some(comp_id),
@@ -172,6 +198,7 @@ pub fn emit_footprint_property(
         },
         layer_map,
         buckets,
+        knockout_glyphs,
     );
 }
 
@@ -222,10 +249,23 @@ pub fn realize_stroke_label(
     (polylines, width_nm)
 }
 
+fn text_knockout_margin_nm(spec: &TextEmitSpec<'_>) -> i64 {
+    let font = &spec.effects.font;
+    knockout_margin_nm_with_face(
+        font.size_x,
+        font.size_y,
+        font.thickness,
+        font.bold,
+        font.face.as_deref(),
+    )
+    .unwrap_or_else(|_| ((mm_to_nm(font.size_y) as f64 / 9.0).round() as i64).max(1))
+}
+
 fn emit_text_item(
     spec: &TextEmitSpec<'_>,
     layer_map: &LayerMap,
     buckets: &mut HashMap<String, FabLayerItems>,
+    knockout_glyphs: &mut KnockoutGlyphMap,
 ) {
     if spec.layer == "Edge.Cuts" {
         return;
@@ -238,7 +278,7 @@ fn emit_text_item(
     let is_stroke_font = face.is_empty() || is_builtin_stroke_font_face(face);
     if !is_stroke_font
         && let Some(range) = spec.render_cache_range
-        && emit_render_cache_polygons(spec, range, fab_key, buckets)
+        && emit_render_cache_polygons(spec, range, fab_key, buckets, knockout_glyphs)
     {
         return;
     }
@@ -279,8 +319,20 @@ fn emit_text_item(
         return;
     };
     let stroke_w = mm_to_nm(output.effective_stroke_width_mm).max(1);
-    let kind = stroke_kind_for_layer(fab_key);
     let bucket = buckets.entry(fab_key.to_owned()).or_default();
+    if spec.knockout {
+        emit_stroke_knockout(
+            spec,
+            fab_key,
+            &output.polylines,
+            stroke_w,
+            bucket,
+            knockout_glyphs,
+        );
+        return;
+    }
+
+    let kind = stroke_kind_for_layer(fab_key);
     for pl in output.polylines {
         for pair in pl.points.windows(2) {
             let p0 = pt_up(pair[0].x_mm, pair[0].y_mm);
@@ -300,11 +352,71 @@ fn emit_text_item(
     }
 }
 
+fn emit_stroke_knockout(
+    spec: &TextEmitSpec<'_>,
+    fab_key: &str,
+    polylines: &[cad_text_realization::StrokeTextPolyline],
+    stroke_w: i64,
+    bucket: &mut FabLayerItems,
+    knockout_glyphs: &mut KnockoutGlyphMap,
+) {
+    let radius_nm = (stroke_w as f64) * 0.5;
+    let mut capsules: Vec<Polygon<f64>> = Vec::new();
+    for pl in polylines {
+        if pl.points.len() == 1 {
+            let p = pt_up(pl.points[0].x_mm, pl.points[0].y_mm);
+            if let Some(cap) = capsule_polygon_nm(p, p, radius_nm) {
+                capsules.push(cap);
+            }
+        }
+        for pair in pl.points.windows(2) {
+            let p0 = pt_up(pair[0].x_mm, pair[0].y_mm);
+            let p1 = pt_up(pair[1].x_mm, pair[1].y_mm);
+            if let Some(cap) = capsule_polygon_nm(p0, p1, radius_nm) {
+                capsules.push(cap);
+            }
+        }
+    }
+    if capsules.is_empty() {
+        return;
+    }
+    let glyph_union = unary_union(capsules.iter());
+    let pts_down: Vec<[i64; 2]> = glyph_union
+        .0
+        .iter()
+        .flat_map(|p| p.exterior().coords())
+        .map(|c| [c.x.round() as i64, -(c.y.round() as i64)])
+        .collect();
+    let frame = KnockoutFrame {
+        origin: [mm_to_nm(spec.x_mm), mm_to_nm(spec.y_mm)],
+        angle_deg: spec.angle_deg,
+    };
+    if let Some(hull) = build_knockout_hull_up_nm(pts_down, frame, text_knockout_margin_nm(spec))
+        && let Some(own_areas) = emit_knockout_regions(
+            &hull,
+            &glyph_union,
+            area_kind_for_layer(fab_key),
+            spec.component,
+            spec.uuid,
+            bucket,
+        )
+    {
+        knockout_glyphs
+            .entry(fab_key.to_owned())
+            .or_default()
+            .push(KnockoutEntry {
+                glyph: glyph_union,
+                own_areas,
+            });
+    }
+}
+
 fn emit_render_cache_polygons(
     spec: &TextEmitSpec<'_>,
     range: &Range<usize>,
     fab_key: &str,
     buckets: &mut HashMap<String, FabLayerItems>,
+    knockout_glyphs: &mut KnockoutGlyphMap,
 ) -> bool {
     let Some(slice) = spec.source.get(range.start..range.end) else {
         return false;
@@ -315,30 +427,121 @@ fn emit_render_cache_polygons(
     if cache.polygons.is_empty() {
         return false;
     }
+    // Reject stale render_cache whose literal text or angle no longer matches the item.
+    // Variable placeholders (`${...}`) are accepted because KiCad stores the expanded text in render_cache.
+    if !spec.text.contains("${") && cache.text != spec.text {
+        return false;
+    }
+    let ang_diff = (cache.angle_degrees - spec.angle_deg).rem_euclid(360.0);
+    if ang_diff.min(360.0 - ang_diff) > 1e-3 {
+        return false;
+    }
     let kind = area_kind_for_layer(fab_key);
     let bucket = buckets.entry(fab_key.to_owned()).or_default();
+
+    if spec.knockout {
+        return emit_render_cache_knockout(
+            spec,
+            fab_key,
+            &cache.polygons,
+            kind,
+            bucket,
+            knockout_glyphs,
+        );
+    }
+
     let mut emitted = false;
     for poly in cache.polygons {
-        for contour in poly.contours {
-            let pts: Vec<CoordNm> = contour.points.iter().map(|p| pt_up(p.x, p.y)).collect();
-            let Some(ring) = Ring2D::from_points_oriented(&pts, true) else {
-                continue;
-            };
-            bucket.areas.push(FabArea {
-                kind,
-                shape: AreaShape::Region {
-                    outer: ring,
-                    holes: Vec::new(),
-                },
-                placement: Placement2D::identity(),
-                net: None,
-                component: spec.component.map(str::to_owned),
-                source: spec.uuid.map(str::to_owned),
-            });
-            emitted = true;
-        }
+        let Some(first) = poly.contours.first() else {
+            continue;
+        };
+        let outer_pts: Vec<CoordNm> = first.points.iter().map(|p| pt_up(p.x, p.y)).collect();
+        let Some(outer) = Ring2D::from_points_oriented(&outer_pts, true) else {
+            continue;
+        };
+        let holes: Vec<Ring2D> = poly
+            .contours
+            .iter()
+            .skip(1)
+            .filter_map(|c| {
+                let pts: Vec<CoordNm> = c.points.iter().map(|p| pt_up(p.x, p.y)).collect();
+                Ring2D::from_points_oriented(&pts, false)
+            })
+            .collect();
+        bucket.areas.push(FabArea {
+            kind,
+            shape: AreaShape::Region { outer, holes },
+            placement: Placement2D::identity(),
+            net: None,
+            component: spec.component.map(str::to_owned),
+            source: spec.uuid.map(str::to_owned),
+        });
+        emitted = true;
     }
     emitted
+}
+
+fn emit_render_cache_knockout(
+    spec: &TextEmitSpec<'_>,
+    fab_key: &str,
+    polygons: &[kicad_monkey_core::text_render_cache::TextRenderCachePolygon],
+    kind: AreaKind,
+    bucket: &mut FabLayerItems,
+    knockout_glyphs: &mut KnockoutGlyphMap,
+) -> bool {
+    let mut pts_down: Vec<[i64; 2]> = Vec::new();
+    let mut glyph_polys: Vec<Polygon<f64>> = Vec::new();
+    for poly in polygons {
+        let Some(first) = poly.contours.first() else {
+            continue;
+        };
+        if first.points.len() < 3 {
+            continue;
+        }
+        for contour in &poly.contours {
+            if contour.points.len() < 3 {
+                continue;
+            }
+            for p in &contour.points {
+                pts_down.push([mm_to_nm(p.x), mm_to_nm(p.y)]);
+            }
+        }
+        let outer_pts: Vec<CoordNm> = first.points.iter().map(|p| pt_up(p.x, p.y)).collect();
+        let hole_pts: Vec<Vec<CoordNm>> = poly
+            .contours
+            .iter()
+            .skip(1)
+            .filter(|c| c.points.len() >= 3)
+            .map(|c| c.points.iter().map(|p| pt_up(p.x, p.y)).collect())
+            .collect();
+        let normalized = normalize_polygon_nm(&outer_pts, &hole_pts);
+        glyph_polys.extend(normalized.0);
+    }
+    if glyph_polys.is_empty() {
+        return false;
+    }
+    let glyph_union = unary_union(glyph_polys.iter());
+    let frame = KnockoutFrame {
+        origin: [mm_to_nm(spec.x_mm), mm_to_nm(spec.y_mm)],
+        angle_deg: spec.angle_deg,
+    };
+    let Some(hull) = build_knockout_hull_up_nm(pts_down, frame, text_knockout_margin_nm(spec))
+    else {
+        return false;
+    };
+    if let Some(own_areas) =
+        emit_knockout_regions(&hull, &glyph_union, kind, spec.component, spec.uuid, bucket)
+    {
+        knockout_glyphs
+            .entry(fab_key.to_owned())
+            .or_default()
+            .push(KnockoutEntry {
+                glyph: glyph_union,
+                own_areas,
+            });
+        return true;
+    }
+    false
 }
 
 fn parse_justify(tokens: &[String]) -> (TextHorizontalAlignment, TextVerticalAlignment, bool) {

@@ -1,19 +1,23 @@
 # KiCad Cruncher native CLI for Windows x64
 
-This archive contains the pure-Rust `kicad-cruncher.exe` and `kcr.exe`
-entry points plus the qualified Geometer 2026.12.4 `geometer.exe` sidecar used
-for native model illustration. Put the extracted directory before Python
-tool-script directories on `PATH` to make the native implementation canonical
-for these supported commands:
+This archive contains the pure-Rust `k3.exe`, `kicad-cruncher.exe`, and `kcr.exe`
+entry points plus the qualified Geometer 2026.12.9 `geometer.exe` sidecar used
+for native 3D rendering (`toon`, `pcb-svg`, `step`, and `glb`). Put the extracted
+directory before Python tool-script directories on `PATH` to make the native
+implementation canonical for these supported commands:
 
-- `design`
-- `design-review`
-- `dr`
-- `toon`
-- `--version`
+- `fab` (`gerbz`, `ipc2581`)
+- `vdoc` (`virtual-doc`)
+- `bom`, `pnp`, `jlc`
+- `pcb-layer-step`
+- `step`, `glb`
+- `pcb-svg`, `toon`
+- `design` (`design-review`, `dr`)
+- `version` (`--version`, `--build-info`)
 
-As in Python, the root `--quiet`, `--verbose` and `--log-level` options come
-before the command and set the logging level (default info).
+As in Python, the root `--quiet`, `--verbose`, `--log-level`, and `--no-color`
+options come before the command and set the logging and console styling mode
+(default info).
 
 The executables do not require Python at runtime. Geometer is discovered beside
 the Cruncher entry points; `GEOMETER_EXECUTABLE` may select an explicit matching

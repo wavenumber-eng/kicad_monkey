@@ -60,6 +60,7 @@ pub(super) fn pad(number: &str, shape: AuthoredPadShape, uuid_value: u64) -> Aut
         zone_layer_connections: Vec::new(),
         remove_unused_layers: None,
         keep_end_layers: None,
+        custom_properties: Default::default(),
     }
 }
 
@@ -91,6 +92,7 @@ pub(super) fn via(
         remove_unused_layers: None,
         keep_end_layers: None,
         start_end_only: None,
+        custom_properties: Default::default(),
     }
 }
 
@@ -228,6 +230,7 @@ pub(super) fn pad_occurrence() -> AuthoredFootprintOccurrence {
         layer: "F.Cu".to_owned(),
         at: point(20.0, 20.0),
         angle_degrees: 0.0,
+        scale: None,
         uuid: uuid(100),
         locked: false,
         placement_path: None,

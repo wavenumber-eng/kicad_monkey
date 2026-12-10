@@ -637,4 +637,7 @@ pub struct FabStackRow {
     /// Dielectric loss tangent (`loss_tangent`) for dielectric / solder-mask rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loss_tangent: Option<f64>,
+    /// Authored KiCad stackup colour string (e.g. `"Green"`, `"White"`, `"#176B3A"`), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }

@@ -35,6 +35,12 @@ DEFAULT_VDOC_PCB_LAYERS: tuple[str, ...] = (
     "PIN1_BOTTOM",
     "DIODES_TOP",
     "DIODES_BOTTOM",
+    "CAPACITORS_TOP",
+    "CAPACITORS_BOTTOM",
+    "INDUCTORS_TOP",
+    "INDUCTORS_BOTTOM",
+    "RESISTORS_TOP",
+    "RESISTORS_BOTTOM",
     "ASSEMBLY_OUTLINES_TOP",
     "ASSEMBLY_OUTLINES_BOTTOM",
     "ASSEMBLY_DESIGNATORS_TOP",
@@ -55,7 +61,7 @@ DEFAULT_VDOC_CLEAN_EXCLUDE_LAYERS: tuple[str, ...] = (
 
 
 def default_vdoc_layers_for_preset(preset: str | None = None) -> dict[str, str]:
-    """Return the default 9-layer mapping for ``preset`` (``fab``, ``fab_outlines``, ``user_only``)."""
+    """Return the default 15-layer map for ``preset`` (``user_only``, ``fab_outlines``, ``fab``)."""
     full = resolve_vdoc_preset_layer_map(preset)
     return {k: full[k] for k in DEFAULT_VDOC_PCB_LAYERS}
 
@@ -192,11 +198,11 @@ def default_vdoc_config_text() -> str:
   "rename_user_layers": true,
 
   // Built-in layer layout preset (used when "layers" is omitted, or via CLI --preset):
-  //   "fab"          (default): F.Fab / B.Fab carry BOTH assembly outlines + designators;
-  //                             other virtual layers go on User.1..User.5.
+  //   "user_only"    (default): all virtual layers get dedicated User.1..User.9 layers
+  //                             (HLR outlines on User.6/7, designators on User.8/9; F.Fab/B.Fab stay clean).
   //   "fab_outlines"          : F.Fab / B.Fab carry outlines only; designators move to User.6/User.7.
-  //   "user_only"             : all virtual layers stay on User.1..User.9 (leaves F.Fab/B.Fab unmapped).
-  "layer_preset": "fab",
+  //   "fab"                   : F.Fab / B.Fab carry BOTH assembly outlines + designators.
+  "layer_preset": "user_only",
 
   // Shared PCB cleanup run before baking (same safe engine as `kcr pcb clean`).
   // Removes legacy footprint/board doc graphics and hides visible Reference/Value fields
@@ -215,7 +221,7 @@ def default_vdoc_config_text() -> str:
     "reset_user_layer_names": true
   },
 
-  // Explicit virtual-to-KiCad layer map (matches the "fab" preset by default).
+  // Explicit virtual-to-KiCad layer map (matches the "user_only" preset by default).
   // Delete "layers" to inherit directly from "layer_preset", or customize any target layer.
   "layers": {
     "CUTOUTS": "User.1",
@@ -223,17 +229,17 @@ def default_vdoc_config_text() -> str:
     "PIN1_BOTTOM": "User.3",
     "DIODES_TOP": "User.4",
     "DIODES_BOTTOM": "User.5",
-    "ASSEMBLY_OUTLINES_TOP": "F.Fab",
-    "ASSEMBLY_OUTLINES_BOTTOM": "B.Fab",
-    "ASSEMBLY_DESIGNATORS_TOP": "F.Fab",
-    "ASSEMBLY_DESIGNATORS_BOTTOM": "B.Fab"
+    "CAPACITORS_TOP": "User.4",
+    "CAPACITORS_BOTTOM": "User.5",
+    "INDUCTORS_TOP": "User.4",
+    "INDUCTORS_BOTTOM": "User.5",
+    "RESISTORS_TOP": "User.4",
+    "RESISTORS_BOTTOM": "User.5",
+    "ASSEMBLY_OUTLINES_TOP": "User.6",
+    "ASSEMBLY_OUTLINES_BOTTOM": "User.7",
+    "ASSEMBLY_DESIGNATORS_TOP": "User.8",
+    "ASSEMBLY_DESIGNATORS_BOTTOM": "User.9"
     // Additional optional layers:
-    // "CAPACITORS_TOP": "User.4",
-    // "CAPACITORS_BOTTOM": "User.5",
-    // "INDUCTORS_TOP": "User.4",
-    // "INDUCTORS_BOTTOM": "User.5",
-    // "RESISTORS_TOP": "User.4",
-    // "RESISTORS_BOTTOM": "User.5",
     // "PAD_LABELS_TOP": "Eco1.User",
     // "PAD_LABELS_BOTTOM": "Eco2.User"
   }

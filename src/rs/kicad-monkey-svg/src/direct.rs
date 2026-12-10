@@ -1830,6 +1830,7 @@ fn resolve_normalized_viewport(
             pin_text: None,
             pin_number: None,
             copper_stack,
+            pad_hole_mask_open: None,
         };
         let transform = record
             .placement
@@ -1850,6 +1851,7 @@ fn add_operation_sequence_bounds(
     transform: BoundsTransform,
     bounds: &mut BoundsAccumulator,
 ) -> Result<(), SvgError> {
+    let pad_masks = pad_mask_openings_by_label(operations);
     let mut index = 0usize;
     while index < operations.len() {
         match &operations[index] {
@@ -1857,7 +1859,7 @@ fn add_operation_sequence_bounds(
                 let end = matching_block_end(operations, index)?;
                 add_operation_sequence_bounds(
                     &operations[index + 1..end],
-                    block_scope(scope, start),
+                    block_scope(scope, start, &pad_masks),
                     context,
                     transform,
                     bounds,
@@ -2614,6 +2616,7 @@ fn render_normalized_document(
                 pin_text: None,
                 pin_number: None,
                 copper_stack,
+                pad_hole_mask_open: None,
             },
             &mut blocks,
         )?;
@@ -2823,6 +2826,7 @@ struct RenderScope<'a> {
     pin_text: Option<PinTextKind>,
     pin_number: Option<&'a str>,
     copper_stack: Option<&'a [String]>,
+    pad_hole_mask_open: Option<(bool, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2852,12 +2856,13 @@ fn render_operation_sequence(
     scope: RenderScope<'_>,
     blocks: &mut BlockState,
 ) -> Result<(), SvgError> {
+    let pad_masks = pad_mask_openings_by_label(operations);
     let mut index = 0usize;
     while index < operations.len() {
         match &operations[index] {
             start @ OperationData::StartBlock { .. } => {
                 let end = matching_block_end(operations, index)?;
-                let child_scope = block_scope(scope, start);
+                let child_scope = block_scope(scope, start, &pad_masks);
                 if sequence_has_visible(&operations[index + 1..end], context, child_scope)? {
                     emit_start_block(start, sink, context, blocks)?;
                     render_operation_sequence(
@@ -2889,6 +2894,7 @@ fn sequence_has_visible(
     context: &ValidatedSvgRenderContextA1,
     scope: RenderScope<'_>,
 ) -> Result<bool, SvgError> {
+    let pad_masks = pad_mask_openings_by_label(operations);
     let mut index = 0usize;
     while index < operations.len() {
         match &operations[index] {
@@ -2897,7 +2903,7 @@ fn sequence_has_visible(
                 if sequence_has_visible(
                     &operations[index + 1..end],
                     context,
-                    block_scope(scope, start),
+                    block_scope(scope, start, &pad_masks),
                 )? {
                     return Ok(true);
                 }
@@ -2930,7 +2936,54 @@ fn matching_block_end(operations: &[OperationData<'_>], start: usize) -> Result<
     Err(block_error("plot document contains an unclosed block"))
 }
 
-fn block_scope<'a>(scope: RenderScope<'a>, start: &'a OperationData<'a>) -> RenderScope<'a> {
+fn pad_mask_openings_by_label<'a>(
+    operations: &'a [OperationData<'a>],
+) -> std::collections::HashMap<&'a str, (bool, bool)> {
+    let mut out = std::collections::HashMap::new();
+    let has_pad_hole = operations.iter().any(|op| {
+        matches!(
+            op,
+            OperationData::StartBlock { data_ref, .. } if data_ref == "pad_hole"
+        )
+    });
+    if !has_pad_hole {
+        return out;
+    }
+    let mut index = 0usize;
+    while index < operations.len() {
+        if let OperationData::StartBlock {
+            label, data_ref, ..
+        } = &operations[index]
+            && data_ref == "pad"
+            && let Ok(end) = matching_block_end(operations, index)
+        {
+            let mut front = false;
+            let mut back = false;
+            for inner in &operations[index + 1..end] {
+                let (layer, layers, _) = operation_scope(inner);
+                for candidate in layer.into_iter().chain(layers.iter().map(String::as_str)) {
+                    if matches!(candidate, "F.Mask" | "*.Mask") {
+                        front = true;
+                    }
+                    if matches!(candidate, "B.Mask" | "*.Mask") {
+                        back = true;
+                    }
+                }
+            }
+            out.insert(*label, (front, back));
+            index = end + 1;
+            continue;
+        }
+        index += 1;
+    }
+    out
+}
+
+fn block_scope<'a>(
+    scope: RenderScope<'a>,
+    start: &'a OperationData<'a>,
+    pad_masks: &std::collections::HashMap<&'a str, (bool, bool)>,
+) -> RenderScope<'a> {
     let semantic_role = match start {
         OperationData::StartBlock { data_ref, .. } if data_ref.contains("pin") => {
             Some(SvgSemanticRole::Pin)
@@ -2943,6 +2996,18 @@ fn block_scope<'a>(scope: RenderScope<'a>, start: &'a OperationData<'a>) -> Rend
         }
         _ => scope.primitive_class,
     };
+    let pad_hole_mask_open = match start {
+        OperationData::StartBlock {
+            data_ref,
+            extra_attrs,
+            ..
+        } if data_ref == "pad_hole" => extra_attrs
+            .iter()
+            .find(|(key, _)| key == "hole-owner" || key == "hole_owner")
+            .and_then(|(_, owner)| pad_masks.get(owner.as_str()).copied())
+            .or(scope.pad_hole_mask_open),
+        _ => scope.pad_hole_mask_open,
+    };
     RenderScope {
         semantic_role,
         primitive_class,
@@ -2954,6 +3019,7 @@ fn block_scope<'a>(scope: RenderScope<'a>, start: &'a OperationData<'a>) -> Rend
                 .map(|(_, value)| value.as_str()),
             _ => None,
         },
+        pad_hole_mask_open,
         ..scope
     }
 }
@@ -3344,12 +3410,15 @@ fn operation_visible(
     let (layer, layers) = effective_operation_layers(operation_layer, operation_layers, scope);
     let preliminary_semantic =
         operation_semantic_role(operation, layer, layers, scope.semantic_role);
+    let is_pad_drill = operation_is_pad_drill(operation);
     let selected = context.layer_selection().is_all()
         || layer.is_some_and(|layer| context.layer_selection().matches(Some(layer)))
         || represented_layers_match(
             context.layer_selection(),
             layers,
             preliminary_semantic,
+            is_pad_drill,
+            scope.pad_hole_mask_open,
             scope.copper_stack,
         )
         || (layer.is_none() && layers.is_empty() && context.layer_selection().matches(None));
@@ -3364,6 +3433,8 @@ fn operation_visible(
                 pattern,
                 layers,
                 preliminary_semantic,
+                is_pad_drill,
+                scope.pad_hole_mask_open,
                 scope.copper_stack,
             )
         {
@@ -3473,10 +3544,38 @@ fn expanded_pad_radius(radius_nm: Option<i64>, margin_nm: i64) -> Result<Option<
     Ok(Some(radius_nm.saturating_add(margin_nm).max(0)))
 }
 
+fn operation_is_pad_drill(operation: &OperationData<'_>) -> bool {
+    match operation {
+        OperationData::Owned { operation, .. } => operation_is_pad_drill(operation),
+        OperationData::Circle { style, .. } | OperationData::Segment { style, .. } => {
+            style.role.as_deref() == Some("pad_drill")
+        }
+        _ => false,
+    }
+}
+
+fn pad_drill_matches_mask(
+    layers: &[String],
+    pad_hole_mask_open: Option<(bool, bool)>,
+    mut matches_layer: impl FnMut(&str) -> bool,
+) -> bool {
+    let touches_front = layers
+        .iter()
+        .any(|layer| matches!(layer.as_str(), "F.Cu" | "*.Cu" | "F&B.Cu"));
+    let touches_back = layers
+        .iter()
+        .any(|layer| matches!(layer.as_str(), "B.Cu" | "*.Cu" | "F&B.Cu"));
+    let (front_open, back_open) = pad_hole_mask_open.unwrap_or((true, true));
+    (touches_front && front_open && matches_layer("F.Mask"))
+        || (touches_back && back_open && matches_layer("B.Mask"))
+}
+
 fn represented_layers_match(
     selection: &crate::LayerSelection,
     layers: &[String],
     semantic: SvgSemanticRole,
+    is_pad_drill: bool,
+    pad_hole_mask_open: Option<(bool, bool)>,
     copper_stack: Option<&[String]>,
 ) -> bool {
     if layers.iter().any(|layer| selection.matches(Some(layer))) {
@@ -3486,6 +3585,9 @@ fn represented_layers_match(
     if layers.iter().any(|layer| layer == "*.Mask")
         && ["F.Mask", "B.Mask"].into_iter().any(matches_candidate)
     {
+        return true;
+    }
+    if is_pad_drill && pad_drill_matches_mask(layers, pad_hole_mask_open, matches_candidate) {
         return true;
     }
     let Some(copper_stack) = copper_stack else {
@@ -3545,6 +3647,8 @@ fn pattern_matches_represented(
     pattern: &crate::LayerPattern,
     layers: &[String],
     semantic: SvgSemanticRole,
+    is_pad_drill: bool,
+    pad_hole_mask_open: Option<(bool, bool)>,
     copper_stack: Option<&[String]>,
 ) -> bool {
     if layers.iter().any(|layer| pattern.matches(Some(layer))) {
@@ -3554,6 +3658,13 @@ fn pattern_matches_represented(
         && ["F.Mask", "B.Mask"]
             .into_iter()
             .any(|layer| pattern.matches(Some(layer)))
+    {
+        return true;
+    }
+    if is_pad_drill
+        && pad_drill_matches_mask(layers, pad_hole_mask_open, |layer| {
+            pattern.matches(Some(layer))
+        })
     {
         return true;
     }
@@ -3801,9 +3912,17 @@ fn resolve_effective_style(
         .as_ref()
         .map(|color| context.remap_color(color).clone());
     let semantic = semantic_role(source, scope.semantic_role);
+    let is_pad_drill = source.role.as_deref() == Some("pad_drill");
     for (pattern, value) in context.layer_styles() {
         if pattern.matches(source.layer)
-            || pattern_matches_represented(pattern, source.layers, semantic, scope.copper_stack)
+            || pattern_matches_represented(
+                pattern,
+                source.layers,
+                semantic,
+                is_pad_drill,
+                scope.pad_hole_mask_open,
+                scope.copper_stack,
+            )
         {
             apply_override(&mut style, value)?;
         }
@@ -5267,5 +5386,192 @@ mod tests {
                 fitted_operation_bounds(&represented_oval, represented_scope, context);
             assert_eq!((viewport.width_nm, viewport.height_nm), expected);
         }
+    }
+
+    #[test]
+    fn pad_drill_on_outer_copper_is_visible_on_matching_mask_layer() {
+        let copper_layers = vec!["F.Cu".to_owned(), "In1.Cu".to_owned(), "B.Cu".to_owned()];
+        let front_only_layers = vec!["F.Cu".to_owned()];
+        let pad_drill = OperationData::Circle {
+            center: (0, 0),
+            diameter_nm: 800_000,
+            style: PrimitiveStyle {
+                layer: None,
+                role: Some("pad_drill".to_owned()),
+                layers: &copper_layers,
+                stroke: Some("#FFFFFF"),
+                fill: Some("#FFFFFF"),
+                width_nm: 0,
+                line_style: None,
+                filled: true,
+            },
+        };
+        let front_pad_drill = OperationData::Circle {
+            center: (0, 0),
+            diameter_nm: 800_000,
+            style: PrimitiveStyle {
+                layer: None,
+                role: Some("pad_drill".to_owned()),
+                layers: &front_only_layers,
+                stroke: Some("#FFFFFF"),
+                fill: Some("#FFFFFF"),
+                width_nm: 0,
+                line_style: None,
+                filled: true,
+            },
+        };
+        let tented_via_drill = OperationData::Circle {
+            center: (0, 0),
+            diameter_nm: 300_000,
+            style: PrimitiveStyle {
+                layer: None,
+                role: Some("via_drill".to_owned()),
+                layers: &copper_layers,
+                stroke: Some("#FFFFFF"),
+                fill: Some("#FFFFFF"),
+                width_nm: 0,
+                line_style: None,
+                filled: true,
+            },
+        };
+        let f_mask = SvgRenderContextA1::builder()
+            .layer_selection(crate::LayerSelection::include(
+                vec![LayerPattern::parse("F.Mask").unwrap()],
+                false,
+            ))
+            .build()
+            .validate()
+            .unwrap();
+        let b_mask = SvgRenderContextA1::builder()
+            .layer_selection(crate::LayerSelection::include(
+                vec![LayerPattern::parse("B.Mask").unwrap()],
+                false,
+            ))
+            .build()
+            .validate()
+            .unwrap();
+        let scope = RenderScope {
+            copper_stack: Some(&copper_layers),
+            ..RenderScope::default()
+        };
+        assert!(operation_visible(&pad_drill, &f_mask, scope));
+        assert!(operation_visible(&pad_drill, &b_mask, scope));
+        assert!(operation_visible(&front_pad_drill, &f_mask, scope));
+        assert!(!operation_visible(&front_pad_drill, &b_mask, scope));
+        assert!(!operation_visible(&tented_via_drill, &f_mask, scope));
+        assert!(!operation_visible(&tented_via_drill, &b_mask, scope));
+    }
+
+    fn mask_render_context(layer: &str) -> ValidatedSvgRenderContextA1 {
+        SvgRenderContextA1::builder()
+            .layer_selection(crate::LayerSelection::include(
+                vec![LayerPattern::parse(layer).unwrap()],
+                false,
+            ))
+            .build()
+            .validate()
+            .unwrap()
+    }
+
+    #[test]
+    fn owned_slot_drill_respects_mask_style_and_pad_opening_blocks() {
+        let copper_layers = vec!["F.Cu".to_owned(), "In1.Cu".to_owned(), "B.Cu".to_owned()];
+        let f_mask = mask_render_context("F.Mask");
+        let b_mask = mask_render_context("B.Mask");
+        let scope = RenderScope {
+            copper_stack: Some(&copper_layers),
+            ..RenderScope::default()
+        };
+        let owned_slot_drill = OperationData::Owned {
+            operation: Box::new(OperationData::Segment {
+                start: (0, -400_000),
+                end: (0, 400_000),
+                style: PrimitiveStyle {
+                    layer: None,
+                    role: Some("pad_drill".to_owned()),
+                    layers: &copper_layers,
+                    stroke: Some("#FFFFFF"),
+                    fill: None,
+                    width_nm: 800_000,
+                    line_style: None,
+                    filled: false,
+                },
+            }),
+            ownership: OwnershipData {
+                label: None,
+                data_uuid: Some("pad-1-hole"),
+                data_ref: Some("pad_hole".to_owned()),
+                object_id: Some("1"),
+                extra_attrs: Vec::new(),
+            },
+        };
+        assert!(operation_visible(&owned_slot_drill, &f_mask, scope));
+        let hidden_f_mask = SvgRenderContextA1::builder()
+            .layer_selection(crate::LayerSelection::include(
+                vec![LayerPattern::parse("F.Mask").unwrap()],
+                false,
+            ))
+            .layer_style(
+                LayerPattern::parse("F.Mask").unwrap(),
+                SvgStyleOverride::new().with_visibility(false),
+            )
+            .build()
+            .validate()
+            .unwrap();
+        assert!(!operation_visible(&owned_slot_drill, &hidden_f_mask, scope));
+
+        let tented_back_scope = RenderScope {
+            pad_hole_mask_open: Some((true, false)),
+            ..scope
+        };
+        assert!(operation_visible(
+            &owned_slot_drill,
+            &f_mask,
+            tented_back_scope
+        ));
+        assert!(!operation_visible(
+            &owned_slot_drill,
+            &b_mask,
+            tented_back_scope
+        ));
+
+        let front_only_pad_layers = vec!["*.Cu".to_owned(), "F.Mask".to_owned()];
+        let pad_and_hole_seq = vec![
+            OperationData::StartBlock {
+                label: "pad-1",
+                data_uuid: "pad-1",
+                data_ref: "pad".to_owned(),
+                object_id: "1",
+                extra_attrs: Vec::new(),
+            },
+            OperationData::Circle {
+                center: (0, 0),
+                diameter_nm: 1_600_000,
+                style: PrimitiveStyle {
+                    layer: None,
+                    role: None,
+                    layers: &front_only_pad_layers,
+                    stroke: Some("#000000"),
+                    fill: Some("#000000"),
+                    width_nm: 0,
+                    line_style: None,
+                    filled: true,
+                },
+            },
+            OperationData::EndBlock,
+            OperationData::StartBlock {
+                label: "pad-1-hole",
+                data_uuid: "pad-1-hole",
+                data_ref: "pad_hole".to_owned(),
+                object_id: "1",
+                extra_attrs: vec![("hole-owner".to_owned(), "pad-1".to_owned())],
+            },
+            owned_slot_drill,
+            OperationData::EndBlock,
+        ];
+        let openings = pad_mask_openings_by_label(&pad_and_hole_seq);
+        assert_eq!(openings.get("pad-1"), Some(&(true, false)));
+        assert!(sequence_has_visible(&pad_and_hole_seq, &f_mask, scope).unwrap());
+        assert!(!sequence_has_visible(&pad_and_hole_seq, &b_mask, scope).unwrap());
     }
 }

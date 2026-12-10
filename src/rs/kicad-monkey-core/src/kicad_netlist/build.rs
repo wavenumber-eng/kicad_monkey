@@ -323,7 +323,7 @@ pub(crate) fn build_complete_components(
     let variable_index = project_variable_index(variables, &mut work)?;
     let mut collection = ComponentCollection::new(&variable_index, &mut budget, &mut work);
     collection.complete = true;
-    for occurrence in index.occurrences() {
+    for occurrence in sorted_occurrences_by_page(index) {
         collection.collect_occurrence(index, occurrence)?;
     }
     super::compiled_components::finish(
@@ -342,10 +342,133 @@ fn build_components(
     expansion_work: &mut ExpansionWorkBudget,
 ) -> Result<Vec<KiCadNetlistComponent>, SourceBundleError> {
     let mut collection = ComponentCollection::new(project_variables, budget, expansion_work);
-    for occurrence in index.occurrences() {
+    for occurrence in sorted_occurrences_by_page(index) {
         collection.collect_occurrence(index, occurrence)?;
     }
     collection.finish()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum NaturalPageToken {
+    Number(u128),
+    Text(String),
+}
+
+fn natural_page_key(page: &str) -> Vec<NaturalPageToken> {
+    let mut tokens = Vec::new();
+    let bytes = page.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(num) = page[start..i].parse::<u128>() {
+                tokens.push(NaturalPageToken::Number(num));
+            } else {
+                tokens.push(NaturalPageToken::Text(page[start..i].to_ascii_lowercase()));
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            tokens.push(NaturalPageToken::Text(page[start..i].to_ascii_lowercase()));
+        }
+    }
+    tokens
+}
+
+fn sorted_occurrences_by_page(index: &SchematicBundleIndex) -> Vec<&SchematicOccurrence> {
+    let mut ordered: Vec<(u8, Vec<NaturalPageToken>, usize, &SchematicOccurrence)> = index
+        .occurrences()
+        .enumerate()
+        .map(
+            |(position, occurrence)| match occurrence_page_label(index, occurrence) {
+                Some(label) if !label.is_empty() => {
+                    (0u8, natural_page_key(&label), position, occurrence)
+                }
+                _ => (1u8, Vec::new(), position, occurrence),
+            },
+        )
+        .collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    ordered
+        .into_iter()
+        .map(|(_, _, _, occurrence)| occurrence)
+        .collect()
+}
+
+fn page_instance_label(instance: &crate::SchematicPageInstance) -> Option<String> {
+    let trimmed = instance.page_label.trim();
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_owned());
+    }
+    (instance.page_number != 0).then(|| instance.page_number.to_string())
+}
+
+fn lookup_exact_page_label(
+    instances: &[crate::SchematicPageInstance],
+    targets: &[&str],
+) -> Option<String> {
+    for target in targets {
+        let normalized = normalize_page_path(target);
+        if let Some(label) = instances
+            .iter()
+            .find(|instance| normalize_page_path(&instance.path) == normalized)
+            .and_then(page_instance_label)
+        {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn occurrence_page_label(
+    index: &SchematicBundleIndex,
+    occurrence: &SchematicOccurrence,
+) -> Option<String> {
+    if let (Some(parent_index), Some(sheet_index)) =
+        (occurrence.parent_index, occurrence.parent_sheet_index)
+        && let Some(parent) = index.occurrence(parent_index)
+        && let Some(definition) = index.definition(&parent.source_path)
+        && let Some(sheet) = definition.sheets.get(sheet_index)
+    {
+        if let Some(label) = lookup_exact_page_label(
+            &sheet.page_instances,
+            &[
+                &parent.occurrence_address,
+                &parent.legacy_address,
+                &occurrence.occurrence_address,
+                &occurrence.legacy_address,
+            ],
+        ) {
+            return Some(label);
+        }
+        if let Some(label) = sheet.page_instances.first().and_then(page_instance_label) {
+            return Some(label);
+        }
+    }
+    if let Some(root) = index.occurrences().next()
+        && let Some(root_def) = index.definition(&root.source_path)
+        && let Some(label) = lookup_exact_page_label(
+            &root_def.root_page_instances,
+            &[
+                &occurrence.occurrence_address,
+                &occurrence.legacy_address,
+                &occurrence.human_address,
+            ],
+        )
+    {
+        return Some(label);
+    }
+    occurrence.parent_index.is_none().then(|| "1".to_owned())
+}
+
+fn normalize_page_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
 }
 
 struct ComponentCollection<'a> {
@@ -919,7 +1042,14 @@ fn shown_field(
     variables: &mut VariableResolver<'_, '_>,
     name: &str,
 ) -> Result<String, SourceBundleError> {
-    effective.fields.get(name).map_or_else(
+    let matched = effective.fields.get(name).or_else(|| {
+        effective
+            .fields
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    });
+    matched.map_or_else(
         || Ok(String::new()),
         |value| variables.expand_blank(value, name),
     )
@@ -982,10 +1112,11 @@ fn unit_name(unit: i64) -> String {
 }
 
 fn is_standard_field(value: &str) -> bool {
-    matches!(
-        value,
-        "Reference" | "Value" | "Footprint" | "Datasheet" | "Description"
-    )
+    value.eq_ignore_ascii_case("Reference")
+        || value.eq_ignore_ascii_case("Value")
+        || value.eq_ignore_ascii_case("Footprint")
+        || value.eq_ignore_ascii_case("Datasheet")
+        || value.eq_ignore_ascii_case("Description")
 }
 
 fn portable_name(path: &str) -> &str {

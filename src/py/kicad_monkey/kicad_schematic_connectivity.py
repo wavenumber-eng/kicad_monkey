@@ -154,18 +154,19 @@ def _select_active_subsymbols(
 ) -> List["LibSubSymbol"]:
     """Return subsymbols matching the placed symbol's ``unit`` + ``convert``.
 
-    Mirrors KiCad's ``LIB_SYMBOL::Plot`` filter: a sub-symbol is active when
-    ``sub.unit == 0`` (shared across units) OR ``sub.unit == placed.unit``
-    AND when ``sub.style == 0`` (shared across body styles) OR
+    Mirrors KiCad's ``LIB_SYMBOL::Plot`` / ``LIB_SYMBOL::GetPins`` filter: a
+    sub-symbol is active when ``sub.unit == 0`` (shared across units) OR
+    ``sub.unit == placed.unit`` AND when ``placed.convert == 0`` (all body
+    styles / unfiltered) OR ``sub.style == 0`` (shared across body styles) OR
     ``sub.style == placed.convert``. Both ``convert`` and the file-format
     ``_<unit>_<style>`` suffix are 1-indexed in KiCad sexpr libs (style=1
     is the base body, style=2 is the De Morgan alternate); a stored value
-    of 0 marks "common to all body styles".
+    of 0 means "common to all body styles" / "do not filter by body style".
     """
     out: List["LibSubSymbol"] = []
     for sub in lib_symbol.subsymbols:
         unit_ok = (sub.unit == 0) or (sub.unit == int(unit))
-        style_ok = (sub.style == 0) or (sub.style == int(convert))
+        style_ok = (int(convert) == 0) or (sub.style == 0) or (sub.style == int(convert))
         if unit_ok and style_ok:
             out.append(sub)
     return out

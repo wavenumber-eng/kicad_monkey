@@ -2996,6 +2996,7 @@ def pcb_footprint_to_record(
                 request = render_cache_request_for_footprint_property(
                     prop,
                     footprint,
+                    board=board,
                     include_text_params=bool(font and font.face),
                 )
                 payload = copy.deepcopy(op.payload)
@@ -3043,6 +3044,7 @@ def pcb_footprint_to_record(
                 request = render_cache_request_for_footprint_text(
                     txt,
                     footprint,
+                    board=board,
                     include_text_params=bool(font and font.face),
                 )
                 payload = copy.deepcopy(op.payload)
@@ -3087,6 +3089,7 @@ def pcb_footprint_to_record(
             request = render_cache_request_for_footprint_text_box(
                 text_box,
                 footprint,
+                board=board,
                 include_text_params=bool(font and font.face),
             )
             for index, op in enumerate(text_box_ops):

@@ -5,15 +5,21 @@ mod text_effects;
 use text_effects::effects;
 mod padstacks;
 mod rule_areas;
+mod v11;
+mod versioned;
 use crate::sexpr::{ErrorKind, Sexp, build_with_limit, parse_bytes};
 use crate::text_render_cache::{TextRenderCacheErrorKind, write_text_render_cache_a0};
+use versioned::{EmitContext, build_net_map};
 
 pub(super) fn board_text(
     board: &AuthoredPcb,
     limits: PcbAuthoringLimits,
 ) -> Result<PcbAuthoredText, Error> {
     let warnings = validate::board(board, limits)?;
+    let net_map = build_net_map(&board.nets);
+    let ctx = EmitContext::new(board.version, Some(&net_map));
     let mut resources = ResourceEncoder::new(
+        ctx.version,
         limits.max_resource_work_bytes,
         limits.max_resource_encoded_bytes,
     );
@@ -25,7 +31,7 @@ pub(super) fn board_text(
         form("general", [form("thickness", [float(board.thickness_mm)])]),
         form("paper", [quoted(&board.paper)]),
         layer_table(&board.layers),
-        setup(&board.setup),
+        setup(&board.setup, ctx),
     ];
     values.extend(board.properties.iter().map(|property| {
         form(
@@ -36,33 +42,45 @@ pub(super) fn board_text(
     if !board.embedded_files.is_empty() {
         values.push(resources.files(&board.embedded_files)?);
     }
-    values.extend(board.nets.iter().map(net));
+    if !ctx.is_v10() {
+        values.extend(board.nets.iter().map(net));
+    }
     for occurrence in &board.footprints {
         values.push(footprint_form(
             &occurrence.footprint,
             FootprintEnvelope::Occurrence(occurrence),
             &mut resources,
+            ctx,
             limits,
         )?);
     }
     values.extend(board.profile.iter().map(|value| graphic(value, "gr_")));
     values.extend(board.graphics.iter().map(|value| graphic(value, "gr_")));
     for value in &board.texts {
-        values.push(board_text_value(value, limits)?);
+        values.push(board_text_value(value, ctx, limits)?);
     }
     for value in &board.text_boxes {
-        values.push(text_box(value, "gr_", None, limits)?);
+        values.push(text_box(value, "gr_", None, ctx, limits)?);
     }
-    values.extend(board.barcodes.iter().map(barcode));
+    values.extend(board.barcodes.iter().map(|value| barcode(value, ctx)));
     for value in &board.dimensions {
-        values.push(dimension(value, limits)?);
+        values.push(dimension(value, ctx, limits)?);
     }
-    values.extend(board.vias.iter().map(via));
-    values.extend(board.segments.iter().map(segment));
-    values.extend(board.arcs.iter().map(routing_arc));
-    values.extend(board.zones.iter().map(zone));
-    values.extend(board.rule_areas.iter().map(rule_areas::rule_area));
+    values.extend(board.vias.iter().map(|value| via(value, ctx)));
+    values.extend(board.segments.iter().map(|value| segment(value, ctx)));
+    values.extend(board.arcs.iter().map(|value| routing_arc(value, ctx)));
+    values.extend(board.zones.iter().map(|value| zone(value, ctx)));
+    values.extend(
+        board
+            .rule_areas
+            .iter()
+            .map(|value| rule_areas::rule_area(value, ctx)),
+    );
     values.extend(board.groups.iter().map(group));
+    values.extend(board.constraints.iter().map(v11::constraint));
+    if !board.net_chains.is_empty() {
+        values.push(v11::net_chains(&board.net_chains));
+    }
     Ok(PcbAuthoredText {
         text: build_document(Sexp::List(values), limits.max_output_bytes)?,
         warnings,
@@ -71,7 +89,11 @@ pub(super) fn board_text(
 
 /// KiCad 10.0.8's `(dimension ...)`, field for field in its order
 /// (pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp:886-998).
-fn dimension(value: &AuthoredDimension, limits: PcbAuthoringLimits) -> Result<Sexp, Error> {
+fn dimension(
+    value: &AuthoredDimension,
+    ctx: EmitContext<'_>,
+    limits: PcbAuthoringLimits,
+) -> Result<Sexp, Error> {
     let mut children = vec![
         atom("dimension"),
         form("type", [atom(value.kind.source_token())]),
@@ -109,8 +131,9 @@ fn dimension(value: &AuthoredDimension, limits: PcbAuthoringLimits) -> Result<Se
     }
     children.push(dimension_style(value));
     if let Some(text) = &value.text {
-        children.push(dimension_text(value, text, limits)?);
+        children.push(dimension_text(value, text, ctx, limits)?);
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Ok(Sexp::List(children))
 }
 
@@ -176,6 +199,7 @@ fn dimension_style(value: &AuthoredDimension) -> Sexp {
 fn dimension_text(
     owner: &AuthoredDimension,
     value: &AuthoredDimensionText,
+    ctx: EmitContext<'_>,
     limits: PcbAuthoringLimits,
 ) -> Result<Sexp, Error> {
     let mut children = vec![atom("gr_text"), quoted(&value.text)];
@@ -186,7 +210,7 @@ fn dimension_text(
         position_form("at", value.at, value.angle_degrees),
         text_layer(&owner.layer, value.knockout),
         form("uuid", [quoted(&owner.uuid)]),
-        effects(&value.effects),
+        effects(&value.effects, ctx),
     ]);
     if let Some(cache) = &value.render_cache {
         children.push(render_cache(cache, None, limits)?);
@@ -200,6 +224,7 @@ fn group(value: &AuthoredGroup) -> Sexp {
         fields.push(form("locked", [atom("yes")]));
     }
     fields.push(form("members", value.members.iter().map(|id| quoted(id))));
+    v11::append_custom_properties(&value.custom_properties, &mut fields);
     form("group", fields)
 }
 
@@ -208,7 +233,9 @@ pub(super) fn footprint_text(
     limits: PcbAuthoringLimits,
 ) -> Result<PcbAuthoredText, Error> {
     let warnings = validate::footprint(footprint, limits)?;
+    let ctx = EmitContext::new(footprint.version, None);
     let mut resources = ResourceEncoder::new(
+        ctx.version,
         limits.max_resource_work_bytes,
         limits.max_resource_encoded_bytes,
     );
@@ -216,6 +243,7 @@ pub(super) fn footprint_text(
         &footprint.footprint,
         FootprintEnvelope::Standalone(footprint),
         &mut resources,
+        ctx,
         limits,
     )?;
     Ok(PcbAuthoredText {
@@ -226,10 +254,13 @@ pub(super) fn footprint_text(
 
 pub(super) fn occurrence_text(
     occurrence: &AuthoredFootprintOccurrence,
+    version: i64,
     limits: PcbAuthoringLimits,
 ) -> Result<String, Error> {
-    validate::occurrence_fragment(occurrence, limits)?;
+    validate::occurrence_fragment(occurrence, version, limits)?;
+    let ctx = EmitContext::new(version, None);
     let mut resources = ResourceEncoder::new(
+        ctx.version,
         limits.max_resource_work_bytes,
         limits.max_resource_encoded_bytes,
     );
@@ -237,6 +268,7 @@ pub(super) fn occurrence_text(
         &occurrence.footprint,
         FootprintEnvelope::Occurrence(occurrence),
         &mut resources,
+        ctx,
         limits,
     )?;
     build_document(value, limits.max_output_bytes)
@@ -244,21 +276,29 @@ pub(super) fn occurrence_text(
 
 pub(super) fn zone_text(
     value: &AuthoredZone,
+    version: i64,
     layers: &[AuthoredLayer],
     nets: &[AuthoredNet],
     limits: PcbAuthoringLimits,
 ) -> Result<String, Error> {
-    validate::zone_fragment(value, layers, nets, limits)?;
-    build_document(zone(value), limits.max_output_bytes)
+    validate::zone_fragment(value, version, layers, nets, limits)?;
+    let net_map = build_net_map(nets);
+    let ctx = EmitContext::new(version, Some(&net_map));
+    build_document(zone(value, ctx), limits.max_output_bytes)
 }
 
 pub(super) fn board_text_fragment(
     value: &AuthoredBoardText,
+    version: i64,
     layers: &[AuthoredLayer],
     limits: PcbAuthoringLimits,
 ) -> Result<String, Error> {
-    validate::board_text_fragment(value, layers, limits)?;
-    build_document(board_text_value(value, limits)?, limits.max_output_bytes)
+    validate::board_text_fragment(value, version, layers, limits)?;
+    let ctx = EmitContext::new(version, None);
+    build_document(
+        board_text_value(value, ctx, limits)?,
+        limits.max_output_bytes,
+    )
 }
 
 fn build_document(value: Sexp, maximum: usize) -> Result<String, Error> {
@@ -290,7 +330,7 @@ fn layer_table(layers: &[AuthoredLayer]) -> Sexp {
     Sexp::List(children)
 }
 
-fn setup(value: &AuthoredSetup) -> Sexp {
+fn setup(value: &AuthoredSetup, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![
         atom("setup"),
         point_form("aux_axis_origin", value.aux_axis_origin),
@@ -316,26 +356,7 @@ fn setup(value: &AuthoredSetup) -> Sexp {
             [atom("yes")],
         ));
     }
-    if let Some(policy) = &value.tenting_declaration {
-        let sides = [("front", policy.front), ("back", policy.back)]
-            .into_iter()
-            .filter_map(|(side, enabled)| {
-                enabled.map(|enabled| form(side, [atom(if enabled { "yes" } else { "no" })]))
-            })
-            .collect::<Vec<_>>();
-        if !sides.is_empty() {
-            children.push(form("tenting", sides));
-        }
-    } else {
-        // Preserve exact legacy output, including its empty clause.
-        children.push(form(
-            "tenting",
-            [("front", value.tenting_front), ("back", value.tenting_back)]
-                .into_iter()
-                .filter(|(_, enabled)| *enabled)
-                .map(|(side, _)| atom(side)),
-        ));
-    }
+    versioned::append_setup_protection(value, ctx, &mut children);
     if let Some(stackup) = &value.stackup {
         children.push(stackup_form(stackup));
     }
@@ -425,6 +446,7 @@ fn footprint_form(
     value: &AuthoredFootprint,
     envelope: FootprintEnvelope<'_>,
     resources: &mut ResourceEncoder,
+    ctx: EmitContext<'_>,
     limits: PcbAuthoringLimits,
 ) -> Result<Sexp, Error> {
     let mut children = vec![atom("footprint"), quoted(&value.name)];
@@ -442,7 +464,11 @@ fn footprint_form(
             ]);
         }
         FootprintEnvelope::Occurrence(occurrence) => {
-            append_occurrence(occurrence, &mut children);
+            if ctx.has_fp_affine_transform() {
+                v11::append_v11_occurrence(occurrence, &mut children);
+            } else {
+                append_occurrence(occurrence, &mut children);
+            }
         }
     }
     append_footprint_metadata(value, &mut children);
@@ -453,19 +479,23 @@ fn footprint_form(
         )
     }));
     for property in &value.properties {
-        children.push(footprint_property(property, occurrence, limits)?);
+        children.push(footprint_property(property, occurrence, ctx, limits)?);
     }
     for text in &value.texts {
-        children.push(footprint_text_value(text, occurrence, limits)?);
+        children.push(footprint_text_value(text, occurrence, ctx, limits)?);
     }
     for box_value in &value.text_boxes {
-        children.push(text_box(box_value, "fp_", occurrence, limits)?);
+        children.push(text_box(box_value, "fp_", occurrence, ctx, limits)?);
     }
-    children.extend(value.barcodes.iter().map(barcode));
+    children.extend(value.barcodes.iter().map(|item| barcode(item, ctx)));
     children.extend(value.graphics.iter().map(|item| graphic(item, "fp_")));
-    children.extend(value.pads.iter().map(pad));
-    // KiCad stores a footprint's zones in board coordinates.
+    children.extend(value.pads.iter().map(|item| pad(item, ctx)));
+    // KiCad stores a footprint's zones in board coordinates prior to 20260616,
+    // and in library (footprint-local) coordinates from 20260616 onward.
     children.extend(value.rule_areas.iter().map(|area| {
+        if ctx.has_fp_affine_transform() {
+            return rule_areas::rule_area(area, ctx);
+        }
         let mut area = area.clone();
         for outline in &mut area.outlines {
             for point in outline
@@ -476,12 +506,22 @@ fn footprint_form(
                 *point = occurrence_point(*point, occurrence);
             }
         }
-        rule_areas::rule_area(&area)
+        rule_areas::rule_area(&area, ctx)
     }));
-    children.extend(value.models.iter().map(model));
-    if !value.embedded_files.is_empty() {
-        children.push(resources.files(&value.embedded_files)?);
+    if ctx.has_fp_affine_transform() {
+        children.extend(value.constraints.iter().map(v11::constraint));
+        if !value.embedded_files.is_empty() {
+            children.push(resources.files(&value.embedded_files)?);
+        }
+        children.extend(value.extruded_models.iter().map(v11::extruded_model));
+        children.extend(value.models.iter().map(model));
+    } else {
+        children.extend(value.models.iter().map(model));
+        if !value.embedded_files.is_empty() {
+            children.push(resources.files(&value.embedded_files)?);
+        }
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Ok(Sexp::List(children))
 }
 
@@ -491,6 +531,9 @@ fn append_footprint_metadata(value: &AuthoredFootprint, children: &mut Vec<Sexp>
     }
     if let Some(tags) = &value.tags {
         children.push(form("tags", [quoted(tags)]));
+    }
+    if let Some(height) = value.height_mm {
+        children.push(form("height", [float(height)]));
     }
     if !value.attributes.is_empty() {
         children.push(form("attr", value.attributes.iter().map(|item| atom(item))));
@@ -562,6 +605,7 @@ fn append_occurrence(value: &AuthoredFootprintOccurrence, children: &mut Vec<Sex
 fn footprint_property(
     value: &AuthoredFootprintProperty,
     occurrence: Option<&AuthoredFootprintOccurrence>,
+    ctx: EmitContext<'_>,
     limits: PcbAuthoringLimits,
 ) -> Result<Sexp, Error> {
     let mut children = vec![
@@ -578,7 +622,7 @@ fn footprint_property(
         children.push(form("unlocked", [atom("yes")]));
     }
     children.push(form("uuid", [quoted(&value.uuid)]));
-    children.push(effects(&value.effects));
+    children.push(effects(&value.effects, ctx));
     if let Some(cache) = &value.render_cache {
         children.push(render_cache(
             cache,
@@ -589,12 +633,14 @@ fn footprint_property(
             limits,
         )?);
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Ok(Sexp::List(children))
 }
 
 fn footprint_text_value(
     value: &AuthoredFootprintText,
     occurrence: Option<&AuthoredFootprintOccurrence>,
+    ctx: EmitContext<'_>,
     limits: PcbAuthoringLimits,
 ) -> Result<Sexp, Error> {
     let mut children = vec![
@@ -611,7 +657,7 @@ fn footprint_text_value(
         children.push(form("unlocked", [atom("yes")]));
     }
     children.push(form("uuid", [quoted(&value.uuid)]));
-    children.push(effects(&value.effects));
+    children.push(effects(&value.effects, ctx));
     if let Some(cache) = &value.render_cache {
         children.push(render_cache(
             cache,
@@ -622,10 +668,15 @@ fn footprint_text_value(
             limits,
         )?);
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Ok(Sexp::List(children))
 }
 
-fn board_text_value(value: &AuthoredBoardText, limits: PcbAuthoringLimits) -> Result<Sexp, Error> {
+fn board_text_value(
+    value: &AuthoredBoardText,
+    ctx: EmitContext<'_>,
+    limits: PcbAuthoringLimits,
+) -> Result<Sexp, Error> {
     let mut children = vec![
         atom("gr_text"),
         quoted(&value.text),
@@ -636,10 +687,11 @@ fn board_text_value(value: &AuthoredBoardText, limits: PcbAuthoringLimits) -> Re
         children.push(form("locked", [atom("yes")]));
     }
     children.push(form("uuid", [quoted(&value.uuid)]));
-    children.push(effects(&value.effects));
+    children.push(effects(&value.effects, ctx));
     if let Some(cache) = &value.render_cache {
         children.push(render_cache(cache, None, limits)?);
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Ok(Sexp::List(children))
 }
 
@@ -647,6 +699,7 @@ fn text_box(
     value: &AuthoredTextBox,
     prefix: &str,
     occurrence: Option<&AuthoredFootprintOccurrence>,
+    ctx: EmitContext<'_>,
     limits: PcbAuthoringLimits,
 ) -> Result<Sexp, Error> {
     let mut children = vec![atom(&format!("{prefix}text_box")), quoted(&value.text)];
@@ -664,7 +717,7 @@ fn text_box(
         form("angle", [float(value.angle_degrees)]),
         form("layer", [quoted(&value.layer)]),
         form("uuid", [quoted(&value.uuid)]),
-        effects(&value.effects),
+        effects(&value.effects, ctx),
         form("border", [atom(if value.border { "yes" } else { "no" })]),
         form(
             "stroke",
@@ -685,11 +738,12 @@ fn text_box(
             limits,
         )?);
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Ok(Sexp::List(children))
 }
 
 /// KiCad 10's `barcode` form, in the order KiCad writes it.
-fn barcode(value: &AuthoredBarcode) -> Sexp {
+fn barcode(value: &AuthoredBarcode, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![atom("barcode")];
     if value.locked {
         children.push(form("locked", [atom("yes")]));
@@ -709,10 +763,12 @@ fn barcode(value: &AuthoredBarcode) -> Sexp {
         form("hide", [yes_no(!value.show_text)]),
         form("knockout", [yes_no(value.knockout)]),
     ]);
-    if value.knockout || value.margins_mm.x_mm != 0.0 || value.margins_mm.y_mm != 0.0 {
+    let has_margin = value.margins_mm.x_mm != 0.0 || value.margins_mm.y_mm != 0.0;
+    if has_margin || (!ctx.is_v10() && value.knockout) {
         children.push(point_form("margins", value.margins_mm));
     }
     children.push(form("uuid", [quoted(&value.uuid)]));
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Sexp::List(children)
 }
 
@@ -805,10 +861,13 @@ fn occurrence_point(
     let Some(occurrence) = occurrence else {
         return point;
     };
+    let [sx, sy] = occurrence.scale.unwrap_or([1.0, 1.0]);
+    let px = point.x_mm * sx;
+    let py = point.y_mm * sy;
     let (sin, cos) = occurrence.angle_degrees.to_radians().sin_cos();
     AuthoredPoint {
-        x_mm: occurrence.at.x_mm + point.x_mm * cos + point.y_mm * sin,
-        y_mm: occurrence.at.y_mm - point.x_mm * sin + point.y_mm * cos,
+        x_mm: occurrence.at.x_mm + px * cos + py * sin,
+        y_mm: occurrence.at.y_mm - px * sin + py * cos,
     }
 }
 
@@ -822,6 +881,7 @@ fn graphic(value: &AuthoredGraphic, prefix: &str) -> Sexp {
             form("type", [atom(&value.stroke_kind)]),
         ],
     ));
+    v11::append_line_endings(value, &mut children);
     if let Some(fill) = &value.fill {
         children.push(form("fill", [atom(fill)]));
     }
@@ -833,6 +893,7 @@ fn graphic(value: &AuthoredGraphic, prefix: &str) -> Sexp {
         children.push(form("net", [quoted(&net.name)]));
     }
     children.push(form("uuid", [quoted(&value.uuid)]));
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Sexp::List(children)
 }
 
@@ -861,9 +922,47 @@ fn graphic_geometry(value: &AuthoredGraphicGeometry) -> (&'static str, Vec<Sexp>
             "rect",
             vec![point_form("start", *start), point_form("end", *end)],
         ),
+        AuthoredGraphicGeometry::RoundedRect {
+            start,
+            end,
+            radius_mm,
+        } => (
+            "rect",
+            vec![
+                point_form("start", *start),
+                point_form("end", *end),
+                form("radius", [float(*radius_mm)]),
+            ],
+        ),
         AuthoredGraphicGeometry::Circle { center, end } => (
             "circle",
             vec![point_form("center", *center), point_form("end", *end)],
+        ),
+        AuthoredGraphicGeometry::Ellipse {
+            center,
+            major_radius_mm,
+            minor_radius_mm,
+            rotation_angle_degrees,
+        } => v11::ellipse_geometry(
+            *center,
+            *major_radius_mm,
+            *minor_radius_mm,
+            *rotation_angle_degrees,
+        ),
+        AuthoredGraphicGeometry::EllipseArc {
+            center,
+            major_radius_mm,
+            minor_radius_mm,
+            rotation_angle_degrees,
+            start_angle_degrees,
+            end_angle_degrees,
+        } => v11::ellipse_arc_geometry(
+            *center,
+            *major_radius_mm,
+            *minor_radius_mm,
+            *rotation_angle_degrees,
+            *start_angle_degrees,
+            *end_angle_degrees,
         ),
         AuthoredGraphicGeometry::Polygon { points } => {
             ("poly", vec![graphic_polygon_points_form(points)])
@@ -888,7 +987,7 @@ fn graphic_polygon_points_form(points: &[AuthoredPolygonPoint]) -> Sexp {
     )
 }
 
-fn pad(value: &AuthoredPad) -> Sexp {
+fn pad(value: &AuthoredPad, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![
         atom("pad"),
         quoted(&value.number),
@@ -912,8 +1011,10 @@ fn pad(value: &AuthoredPad) -> Sexp {
         children.push(drill_form(drill));
     }
     children.push(form("layers", value.layers.iter().map(|item| quoted(item))));
-    if let Some(net) = &value.net {
-        children.push(form("net", [integer(net.code), quoted(&net.name)]));
+    if let Some(net) = &value.net
+        && let Some(net_sexp) = versioned::pad_net_form(net, ctx)
+    {
+        children.push(net_sexp);
     }
     children.push(form("uuid", [quoted(&value.uuid)]));
     append_shape(&value.shape, &mut children);
@@ -921,6 +1022,7 @@ fn pad(value: &AuthoredPad) -> Sexp {
     if let Some(stack) = &value.padstack {
         children.push(padstacks::padstack(stack));
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Sexp::List(children)
 }
 
@@ -1017,9 +1119,13 @@ fn append_pad_policies(value: &AuthoredPad, children: &mut Vec<Sexp>) {
     }
 }
 
-fn via(value: &AuthoredVia) -> Sexp {
+fn via(value: &AuthoredVia, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![atom("via")];
-    if let Some(kind) = value.kind.source_token() {
+    if let Some(kind) =
+        value
+            .kind
+            .source_token_for(ctx.version, &value.start_layer, &value.end_layer)
+    {
         children.push(atom(kind));
     }
     children.extend([
@@ -1049,22 +1155,23 @@ fn via(value: &AuthoredVia) -> Sexp {
             ],
         ));
     }
-    append_via_policies(value, &mut children);
+    append_via_policies(value, ctx, &mut children);
     children.extend([
-        form("net", [integer(value.net_code)]),
+        versioned::route_net_form(value.net_code, ctx),
         form("uuid", [quoted(&value.uuid)]),
     ]);
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Sexp::List(children)
 }
 
-fn append_via_policies(value: &AuthoredVia, children: &mut Vec<Sexp>) {
+fn append_via_policies(value: &AuthoredVia, ctx: EmitContext<'_>, children: &mut Vec<Sexp>) {
     for (head, policy) in [
         ("tenting", &value.tenting),
         ("covering", &value.covering),
         ("plugging", &value.plugging),
     ] {
         if let Some(policy) = policy {
-            children.push(front_back_policy(head, policy));
+            children.push(versioned::front_back_policy(head, policy, ctx));
         }
     }
     for (head, enabled) in [("capping", value.capping), ("filling", value.filling)] {
@@ -1092,17 +1199,6 @@ fn append_via_policies(value: &AuthoredVia, children: &mut Vec<Sexp>) {
     }
 }
 
-fn front_back_policy(head: &str, value: &AuthoredFrontBackPolicy) -> Sexp {
-    let mut children = Vec::with_capacity(2);
-    if let Some(front) = value.front {
-        children.push(form("front", [yes_no(front)]));
-    }
-    if let Some(back) = value.back {
-        children.push(form("back", [yes_no(back)]));
-    }
-    form(head, children)
-}
-
 fn yes_no(value: bool) -> Sexp {
     atom(if value { "yes" } else { "no" })
 }
@@ -1126,34 +1222,36 @@ fn model(value: &AuthoredModel) -> Sexp {
     form("model", children)
 }
 
-fn segment(value: &AuthoredSegment) -> Sexp {
+fn segment(value: &AuthoredSegment, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![
         point_form("start", value.start),
         point_form("end", value.end),
         form("width", [float(value.width_mm)]),
         route_layers(&value.layer, value.solder_mask_layer.as_deref()),
-        form("net", [integer(value.net_code)]),
+        versioned::route_net_form(value.net_code, ctx),
         form("uuid", [quoted(&value.uuid)]),
     ];
     if let Some(margin) = value.solder_mask_margin_mm {
         children.push(form("solder_mask_margin", [float(margin)]));
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     form("segment", children)
 }
 
-fn routing_arc(value: &AuthoredRoutingArc) -> Sexp {
+fn routing_arc(value: &AuthoredRoutingArc, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![
         point_form("start", value.start),
         point_form("mid", value.mid),
         point_form("end", value.end),
         form("width", [float(value.width_mm)]),
         route_layers(&value.layer, value.solder_mask_layer.as_deref()),
-        form("net", [integer(value.net_code)]),
+        versioned::route_net_form(value.net_code, ctx),
         form("uuid", [quoted(&value.uuid)]),
     ];
     if let Some(margin) = value.solder_mask_margin_mm {
         children.push(form("solder_mask_margin", [float(margin)]));
     }
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     form("arc", children)
 }
 
@@ -1164,12 +1262,9 @@ fn route_layers(copper: &str, solder_mask: Option<&str>) -> Sexp {
     )
 }
 
-fn zone(value: &AuthoredZone) -> Sexp {
-    let mut children = vec![
-        atom("zone"),
-        form("net", [integer(value.net.code)]),
-        form("net_name", [quoted(&value.net.name)]),
-    ];
+fn zone(value: &AuthoredZone, ctx: EmitContext<'_>) -> Sexp {
+    let mut children = vec![atom("zone")];
+    children.extend(versioned::zone_net_forms(&value.net, ctx));
     if value.layers.len() == 1 {
         children.push(form("layer", [quoted(&value.layers[0])]));
     } else {
@@ -1199,14 +1294,22 @@ fn zone(value: &AuthoredZone) -> Sexp {
     connect_pads.push(form("clearance", [float(value.connect_pads_clearance_mm)]));
     children.push(form("connect_pads", connect_pads));
     children.push(form("min_thickness", [float(value.min_thickness_mm)]));
-    if let Some(enabled) = value.filled_areas_thickness {
+    if !ctx.is_v10()
+        && let Some(enabled) = value.filled_areas_thickness
+    {
         children.push(form("filled_areas_thickness", [yes_no(enabled)]));
     }
     if let Some(fill) = &value.fill {
         children.push(zone_fill(fill));
     }
     children.extend(value.outlines.iter().map(zone_polygon));
-    children.extend(value.filled_polygons.iter().map(zone_filled_polygon));
+    children.extend(
+        value
+            .filled_polygons
+            .iter()
+            .map(|poly| zone_filled_polygon(poly, ctx)),
+    );
+    v11::append_custom_properties(&value.custom_properties, &mut children);
     Sexp::List(children)
 }
 
@@ -1280,10 +1383,14 @@ fn zone_polygon(value: &AuthoredZonePolygon) -> Sexp {
     form("polygon", [graphic_polygon_points_form(&elements)])
 }
 
-fn zone_filled_polygon(value: &AuthoredZoneFilledPolygon) -> Sexp {
+fn zone_filled_polygon(value: &AuthoredZoneFilledPolygon, ctx: EmitContext<'_>) -> Sexp {
     let mut children = vec![form("layer", [quoted(&value.layer)])];
     if value.island {
-        children.push(Sexp::List(vec![atom("island")]));
+        if ctx.is_v10() {
+            children.push(form("island", [yes_no(true)]));
+        } else {
+            children.push(Sexp::List(vec![atom("island")]));
+        }
     }
     children.push(points_form(&value.points));
     form("filled_polygon", children)

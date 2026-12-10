@@ -982,3 +982,73 @@ fn plot_image_remains_rejected_by_existing_producer_validators() {
     .expect("board image structure");
     assert!(validate_board_plot_document(&board).is_err());
 }
+
+#[test]
+fn schematic_hatched_graphics_and_table_borders_validate_and_reject_mutations() {
+    let mut doc = shared_vector(
+        "schematic_plot_documents.json",
+        "schematic-graphics-rules-images-and-table-family-order",
+    );
+    let hatch_strip = serde_json::json!({
+        "kind": "PlotPoly",
+        "index": 0,
+        "points": [[20_000_000, 20_000_000], [30_000_000, 20_000_000], [20_000_000, 30_000_000], [20_000_000, 20_000_000]],
+        "fill": "FILLED_SHAPE",
+        "width_nm": 0,
+        "stroke_color": "#FF0000FF",
+        "fill_color": "#FF0000FF",
+        "line_style": "SOLID"
+    });
+    let border_seg = serde_json::json!({
+        "kind": "PlotPoly",
+        "index": 0,
+        "points": [[20_000_000, 50_000_000], [60_000_000, 50_000_000]],
+        "fill": "NO_FILL",
+        "width_nm": 400_000,
+        "stroke_color": "#C80000FF",
+        "line_style": "SOLID"
+    });
+
+    // Replace rectangle record [4] with hatch strip + unfilled outline
+    let outline_rect = doc["records"][4]["operations"][1].clone();
+    doc["records"][4]["operations"] = serde_json::json!([hatch_strip.clone(), outline_rect]);
+    doc["records"][4]["operation_count"] = serde_json::json!(2);
+
+    // Append border segment to table record (last record)
+    let table_idx = doc["records"].as_array().expect("records").len() - 1;
+    doc["records"][table_idx]["operations"]
+        .as_array_mut()
+        .expect("table ops")
+        .push(border_seg);
+    let new_table_count = doc["records"][table_idx]["operations"]
+        .as_array()
+        .expect("table ops")
+        .len();
+    doc["records"][table_idx]["operation_count"] = serde_json::json!(new_table_count);
+
+    // Recompute total_operations and operation indices
+    let mut total = 0usize;
+    for rec in doc["records"].as_array_mut().expect("records") {
+        let ops = rec["operations"].as_array_mut().expect("ops");
+        for (i, op) in ops.iter_mut().enumerate() {
+            op["index"] = serde_json::json!(i);
+        }
+        total += ops.len();
+    }
+    doc["total_operations"] = serde_json::json!(total);
+    validate_schematic_plot_document(&decode(&doc)).expect("valid hatch strips and table border");
+
+    // Negative: table border with 3 points must fail closed
+    let mut bad_border = doc.clone();
+    bad_border["records"][table_idx]["operations"]
+        .as_array_mut()
+        .expect("table ops")
+        .last_mut()
+        .expect("border")["points"] = serde_json::json!([[0, 0], [1, 0], [1, 1]]);
+    assert!(validate_schematic_plot_document(&decode(&bad_border)).is_err());
+
+    // Negative: hatch strip with non-zero width_nm must fail closed
+    let mut bad_hatch = doc;
+    bad_hatch["records"][4]["operations"][0]["width_nm"] = serde_json::json!(100);
+    assert!(validate_schematic_plot_document(&decode(&bad_hatch)).is_err());
+}

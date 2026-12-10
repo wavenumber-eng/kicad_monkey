@@ -71,11 +71,10 @@ pub(crate) struct SchematicBusExpansion {
     pub(crate) members: Vec<String>,
     /// Aliases met again inside their own expansion, in the order met. KiCad
     /// looks a name up as an alias only where it is a bus group member
-    /// (eeschema/sch_connection.cpp:184-205) and configures each alias member
-    /// as a label, so a bare member name is a plain net there and aliases
-    /// cannot loop. KiCad Monkey also expands a bare alias member as an alias;
-    /// a repeated one stays a scalar member, as KiCad keeps a bare member, and
-    /// the compilation reports `bus_alias_cycle`.
+    /// (`eeschema/sch_connection.cpp:184-205`) and configures each alias member
+    /// as a label, so a bare member name is a plain net there. An alias member
+    /// written as a bus group (`{OTHER}`) can still re-enter alias expansion;
+    /// a repeated alias stays a scalar member and reports `bus_alias_cycle`.
     pub(crate) repeated_aliases: Vec<String>,
 }
 
@@ -123,7 +122,8 @@ where
                     text,
                     qualifier,
                     depth,
-                } => self.expand(text, qualifier, depth)?,
+                    allow_alias,
+                } => self.expand(text, qualifier, depth, allow_alias)?,
             }
         }
         Ok(SchematicBusExpansion {
@@ -137,8 +137,11 @@ where
         text: String,
         qualifier: String,
         depth: usize,
+        allow_alias: bool,
     ) -> Result<(), SchematicBusExpansionError> {
-        if let Some((alias_name, members)) = self.aliases.get_key_value(text.as_str()) {
+        if allow_alias
+            && let Some((alias_name, members)) = self.aliases.get_key_value(text.as_str())
+        {
             let alias_name = alias_name.borrow();
             let members = members.as_ref();
             if members.is_empty() {
@@ -154,10 +157,13 @@ where
             let mut qualifier = Some(qualifier);
             for (offset, member) in members.iter().rev().enumerate() {
                 let child_qualifier = take_last_or_clone(&mut qualifier, offset, members.len())?;
+                // Match KiCad's SCH_CONNECTION::ConfigureFromLabel (sch_connection.cpp:184-205):
+                // alias members are configured as labels, not looked up as bare aliases.
                 self.push_task(ExpansionTask::Expand {
                     text: member.clone(),
                     qualifier: child_qualifier,
                     depth: child_depth,
+                    allow_alias: false,
                 })?;
             }
             return Ok(());
@@ -176,6 +182,7 @@ where
                     text: member,
                     qualifier: child_qualifier,
                     depth: child_depth,
+                    allow_alias: true,
                 })?;
             }
             return Ok(());
@@ -213,6 +220,7 @@ where
             text: text.to_owned(),
             qualifier: qualifier.to_owned(),
             depth,
+            allow_alias: true,
         })
     }
 
@@ -247,6 +255,7 @@ enum ExpansionTask<'a> {
         text: String,
         qualifier: String,
         depth: usize,
+        allow_alias: bool,
     },
     LeaveAlias(&'a str),
 }

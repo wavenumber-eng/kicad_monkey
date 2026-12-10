@@ -1,6 +1,6 @@
 # CLI: Fabrication, `vdoc`, BOM/PnP & Micro-STEP
 
-These `kcr` and native Rust [`k3`](k3.md) commands lower KiCad boards, projects, schematics, and footprint libraries through the shared [`FabView`](../fab.md) pipeline. Use them to produce Gerber/drill/IPC-2581B releases, baked KiCad `vdoc` layers, BOM/PnP/JLCPCB tables, and pure-Python/Rust Micro-STEP alignment models from one consistent geometry model.
+These `kcr` and native Rust [`k3`](k3.md) commands process KiCad boards, projects, schematics, and footprint libraries through the shared [`FabView`](../fab.md) pipeline. Use them to produce Gerber/drill/IPC-2581B releases, baked KiCad `vdoc` layers, BOM/PnP/JLCPCB tables, and pure-Python/Rust Micro-STEP alignment models from one consistent geometry model.
 
 ## Commands
 
@@ -32,18 +32,21 @@ See [`kcr fab`](commands/fab.md) for the complete annotated `fab.jsonc` schema, 
 
 ## `kcr vdoc` (`virtual-doc`)
 
-Cleans legacy documentation-layer artwork using the shared [`kcr pcb clean`](commands/pcb.md#kcr-pcb-clean) engine (removing legacy `F.Fab`/`B.Fab`/`User.*` graphics and hiding visible `Reference`/`Value` fields without ever deleting mandatory fields, pads, 3D models, copper, `Edge.Cuts`, silkscreen, mask, paste, or `*.CrtYd` courtyards) and bakes any subset of the 17 virtual fab layers into native KiCad graphics grouped under `Virtual_<LAYER_KEY>` with readable `User.N` display names.
+Cleans legacy documentation-layer artwork using the shared [`kcr pcb clean`](commands/pcb.md#kcr-pcb-clean) engine and bakes any subset of the 17 virtual fab layers into native KiCad graphics grouped under `Virtual_<LAYER_KEY>` with readable `User.N` display names. Cleanup removes legacy `F.Fab`/`B.Fab`/`User.*` graphics and hides visible `Reference`/`Value` fields without ever deleting mandatory fields, pads, 3D models, copper, `Edge.Cuts`, silkscreen, mask, paste, or `*.CrtYd` courtyards.
 
 Three built-in layout presets (`layer_preset` in `vdoc.jsonc` or `--preset` on CLI):
 
-- **`fab` *(default)***: `F.Fab` / `B.Fab` carry **both** assembly outlines and fitted designators; `CUTOUTS`, `PIN1_*`, and `DIODES_*` map to `User.1`..`User.5`.
-- **`fab-outlines`**: `F.Fab` / `B.Fab` carry assembly outlines only; fitted designators move to `User.6` / `User.7`.
-- **`user-only`**: all virtual layers stay on `User.1`..`User.9` (`Eco1.User` / `Eco2.User` for `PAD_LABELS_*`), leaving `F.Fab` / `B.Fab` untouched.
+| Preset | Default For | `F.Fab` / `B.Fab` | `User.1`–`User.9` |
+| --- | --- | --- | --- |
+| **`user-only`** | **Boards** (`.kicad_pcb` / `--live`) | Clean | All 15 virtual layers on named `User.1`–`User.9` with native `front`/`back` flip pairs (`User.6`/`7` outlines, `User.8`/`9` designators) |
+| **`fab-outlines`** | Optional | Assembly outlines only | `User.1`–`User.5` cutouts/Pin 1/passives; `User.6`/`User.7` fitted designators |
+| **`fab`** | **Footprints** (`.kicad_mod` / `.pretty`) | Assembly outlines + designators | `User.1`–`User.5` cutouts/Pin 1/diodes & passives |
 
 ```sh
 kcr vdoc --init-config --config vdoc.jsonc
 kcr vdoc board.kicad_pcb --dry-run
 kcr vdoc board.kicad_pcb -o baked.kicad_pcb
+kcr vdoc --live --reload --stamp-params            # Live KiCad IPC: clean, name User.1..9, bake & reload
 kcr vdoc board.kicad_pcb --preset fab-outlines -o baked.kicad_pcb
 kcr vdoc MyParts.pretty -o MyParts_vdoc.pretty
 kcr vdoc MyParts.pretty --fab-only -o MyParts_fab.pretty
@@ -85,8 +88,21 @@ k3 pcb-layer-step board.kicad_pcb --layer F.Cu -o output/step
 
 See [`kcr pcb-layer-step`](commands/pcb-layer-step.md) for the full `pcb-layer-step.jsonc` schema, option merge ladder, and drill-color cascade.
 
+## `kcr step` & `kcr glb` (Whole-Board 3D Assemblies)
+
+While `pcb-layer-step` emits lightweight single-layer Micro-STEP models for fixture alignment with zero external dependencies, [`kcr step`](commands/step.md) and [`kcr glb`](commands/glb.md) (plus native Rust [`k3 step` / `k3 glb`](k3.md)) export full populated 3D PCB assemblies (real stackup FR4 core, solder mask, copper, silkscreen with knockout punch-through, drilled holes, optional via barrels, and placed embedded/external component STEP models) via Geometer `2026.12.9`:
+
+```sh
+kcr step --write-config board-3d.jsonc
+kcr step board.kicad_pcb -o output/step
+kcr glb board.kicad_pcb --compression draco --html -o output/glb
+```
+
+See [`kcr step`](commands/step.md) and [`kcr glb`](commands/glb.md) for `board-3d.jsonc` options, texture density (`--texture-ppm` / `--texture-ppi`), `--exclude-component-model`, and standalone HTML viewer options.
+
 ## Related Guides
 
+- [KiCad IPC Plugin & Control Panel](../plugin.md)
 - [FabView & Writers Guide](../fab.md)
 - [Virtual Fab Layers](../virtual_layers.md)
 - [Native Rust CLI (`k3`) Parity](k3.md)

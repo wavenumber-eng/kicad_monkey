@@ -24,7 +24,7 @@ kcr toon [-h] [-o OUTPUT] [--side {top,bottom,both}]
 
 ## Native Rust CLI Equivalent (`k3`)
 
-Implemented natively in `k3` on top of `kicad-monkey-fab` with solder-mask themes (`saved`, `white`, `black`, `blue`, `red`, `purple`, `yellow`, `green`), Geometer `2026.12.4` C0 chained paths and circular arcs (`line_mode` / `arc_tolerance_mm`), variant DNP filtering, and shared `.kcr/cache/geometer-illustration/c0/` caching.
+Implemented natively in `k3` on top of `kicad-monkey-fab` with solder-mask themes (`saved`, `white`, `black`, `blue`, `red`, `purple`, `yellow`, `green`), Geometer `2026.12.9` C0 chained paths and circular arcs (`line_mode` / `arc_tolerance_mm`), variant DNP filtering, and shared `.kcr/cache/geometer-illustration/c0/` caching.
 
 ```sh
 k3 toon [-o OUTPUT] [--doc BOARD] [--side {top,bottom,both}] [--assembly] [--footprint REF] [--variant NAME | --all-variants] [--theme THEME | --soldermask-color #RRGGBB] [--config PATH] [--write-config PATH] [--embedded-only] [--workers N] [--cache-dir PATH | --no-cache] [--timings PATH] [file]
@@ -81,7 +81,7 @@ kcr toon virtual_fab_layers.kicad_pcb --side top --theme black --assembly -o out
 
 ## How It Works
 
-`kcr toon` is a ready-to-use illustrated PCB preset built on top of [`kcr pcb-svg`](pcb-svg.md) (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded Geometer `2026.12.4` C0 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), caches 3D projections under `.kcr/cache/geometer-illustration/c0/`, and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
+`kcr toon` is a ready-to-use illustrated PCB preset built on top of [`kcr pcb-svg`](pcb-svg.md) (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded Geometer `2026.12.9` C0 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), caches 3D projections under `.kcr/cache/geometer-illustration/c0/`, and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
 
 By default, 3D illustration linework uses Geometer `C0` chained `<path>` elements with circular arcs (`styles.illustration.line_mode: "arcs"`, `styles.illustration.arc_tolerance_mm: 0.005` in `toon.config`). You can switch `line_mode` to `"lines"` (chained polylines only) or `"curves"` (polylines + circular arcs + cubic Beziers) and tune `arc_tolerance_mm` (`0.000001` to `1.0` mm) globally or per view.
 

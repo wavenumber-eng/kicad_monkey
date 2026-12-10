@@ -381,3 +381,111 @@ def test_setup_kicad_preferences_uses_source_text_editor_when_present(tmp_path) 
         _read_json(config_dir / "kicad_common.json")["system"]["text_editor"]
         == "source-editor --wait"
     )
+
+
+def _fake_kicad_x_install(root: Path, version: str, *, with_models: bool = False) -> Path:
+    install = root / "Programs" / "Wavenumber" / "KiCad-X" / version
+    bin_dir = install / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "kicad-cli.exe").write_text("", encoding="utf-8")
+    if with_models:
+        (install / "share" / "kicad" / "3dmodels").mkdir(parents=True)
+    return install
+
+
+def test_kicad_environment_discovers_kicad_x_install_and_config_side_by_side(tmp_path) -> None:
+    local_app_data = tmp_path / "local"
+    roaming = tmp_path / "roaming"
+    kicad_x_install = _fake_kicad_x_install(local_app_data, "10.99", with_models=True)
+    kicad_x_cfg = roaming / "kicad-x" / "10.99"
+    kicad_x_cfg.mkdir(parents=True)
+    _write_json(
+        kicad_x_cfg / "kicad_common.json",
+        {"environment": {"vars": {"CUSTOM_VAR": "kicad-x-only"}}},
+    )
+
+    # Use linux platform to isolate LOCALAPPDATA/XDG_CONFIG_HOME from real Windows installs.
+    env_only_kx = KiCadEnvironment(
+        env={
+            "LOCALAPPDATA": str(local_app_data),
+            "XDG_CONFIG_HOME": str(roaming),
+        },
+        platform="linux",
+    )
+    installs = env_only_kx.find_installations()
+    assert len(installs) == 1
+    assert installs[0].root == kicad_x_install
+    assert installs[0].flavor == "kicad-x"
+    assert installs[0].is_beta is True
+    assert env_only_kx.highest_installation(ignore_beta=True) is None
+    assert env_only_kx.highest_installation(ignore_beta=False) == installs[0]
+    assert env_only_kx.find_config_paths(min_major=10) == [kicad_x_cfg]
+    assert env_only_kx.config_path_variables() == {"CUSTOM_VAR": "kicad-x-only"}
+    assert env_only_kx.model_directory_variables() == {
+        "KICAD10_3DMODEL_DIR": str(kicad_x_install / "share" / "kicad" / "3dmodels")
+    }
+    assert env_only_kx.fallback_model_dir() == kicad_x_install / "share" / "kicad" / "3dmodels"
+    assert env_only_kx.find_config_paths(min_major=10, include_flavors=False) == []
+
+    # Add stock KiCad 10.0 + stock 10.99 side-by-side:
+    # - stock 10.0 (non-beta) wins KICAD10_3DMODEL_DIR and fallback_model_dir over KiCad-X 10.99
+    # - both 10.99 config dirs are discovered; stock wins ties
+    stock_100 = _fake_install(local_app_data, "10.0", with_models=True)
+    stock_1099 = _fake_install(local_app_data, "10.99", with_models=True)
+    stock_cfg = _write_kicad_common(
+        roaming,
+        "10.99",
+        {"environment": {"vars": {"CUSTOM_VAR": "stock-nightly"}}},
+    ).parent
+
+    env_both = KiCadEnvironment(
+        env={
+            "LOCALAPPDATA": str(local_app_data),
+            "XDG_CONFIG_HOME": str(roaming),
+        },
+        platform="linux",
+    )
+    assert env_both.find_config_paths(min_major=10) == [stock_cfg, kicad_x_cfg]
+    assert env_both.find_config_paths(min_major=10, include_flavors=False) == [stock_cfg]
+    assert env_both.config_path_variables() == {"CUSTOM_VAR": "stock-nightly"}
+    assert env_both.model_directory_variables()["KICAD10_3DMODEL_DIR"] == str(
+        stock_100 / "share" / "kicad" / "3dmodels"
+    )
+    assert env_both.fallback_model_dir() == stock_100 / "share" / "kicad" / "3dmodels"
+    highest_any = env_both.highest_installation(ignore_beta=False)
+    assert highest_any is not None
+    assert highest_any.root == stock_1099
+    assert highest_any.flavor == "kicad"
+
+    # Explicit KICAD_CONFIG_HOME override restricts config discovery strictly to that root.
+    env_override = KiCadEnvironment(
+        env={"KICAD_CONFIG_HOME": str(roaming / "kicad-x")},
+        platform="linux",
+    )
+    assert env_override.find_config_paths(min_major=10) == [kicad_x_cfg]
+    assert env_override.config_path_variables() == {"CUSTOM_VAR": "kicad-x-only"}
+
+
+def test_backup_kicad_preferences_separates_stock_and_kicad_x_same_version(
+    tmp_path, monkeypatch
+) -> None:
+    from kicad_monkey.kicad_utilities import backup_kicad_preferences
+
+    stock_dir = tmp_path / "roaming" / "kicad" / "10.99"
+    kx_dir = tmp_path / "roaming" / "kicad-x" / "10.99"
+    _write_json(stock_dir / "eeschema.json", {"source": "stock"})
+    _write_json(kx_dir / "eeschema.json", {"source": "kicad-x"})
+
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(temp_root))
+
+    backups = backup_kicad_preferences(config_paths=[stock_dir, kx_dir])
+    assert backups is not None
+    assert len(backups) == 2
+    names = sorted(path.name for path in backups)
+    assert names[0].startswith("kicad-x_10.99_")
+    assert names[1].startswith("kicad_10.99_")
+    by_prefix = {("kicad-x" if p.name.startswith("kicad-x_") else "kicad"): p for p in backups}
+    assert _read_json(by_prefix["kicad"] / "eeschema.json") == {"source": "stock"}
+    assert _read_json(by_prefix["kicad-x"] / "eeschema.json") == {"source": "kicad-x"}

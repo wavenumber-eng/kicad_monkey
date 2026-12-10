@@ -7,6 +7,7 @@
 
 mod annotation_render;
 mod graphic_render;
+mod hatch;
 pub(crate) mod image_decode;
 pub(crate) mod owned;
 mod sheet_render;

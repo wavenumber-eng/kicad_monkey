@@ -23,7 +23,10 @@ fn minimal_setup_board() -> AuthoredPcb {
             stroke_width_mm: 0.12,
             stroke_kind: "solid".into(),
             fill: None,
+            start_ending: None,
+            end_ending: None,
             uuid: "00000000-0000-4000-8000-000000000001".into(),
+            custom_properties: Default::default(),
         }],
         setup: AuthoredSetup {
             grid_origin: AuthoredPoint {

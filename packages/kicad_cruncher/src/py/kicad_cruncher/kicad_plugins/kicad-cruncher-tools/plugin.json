@@ -2,7 +2,7 @@
   "$schema": "https://go.kicad.org/api/schemas/v1",
   "identifier": "com.wavenumber.kicad-cruncher.tools",
   "name": "Wavenumber KiCad Cruncher Tools",
-  "description": "Open the local KiCad Cruncher daemon tool center.",
+  "description": "Open the floating KiCad Monkey control panel connected to the active KiCad board.",
   "runtime": {
     "type": "python",
     "min_version": "3.11"
@@ -10,11 +10,25 @@
   "actions": [
     {
       "identifier": "open-kicad-cruncher-tools",
-      "name": "Open KiCad Cruncher Tools",
-      "description": "Open the local KiCad Cruncher daemon tool center.",
+      "name": "KiCad Monkey Control Panel",
+      "description": "Open the floating KiCad Monkey control panel connected to this KiCad board.",
       "show-button": true,
-      "scopes": ["pcb"],
-      "entrypoint": "main.py"
+      "scopes": ["pcb", "schematic"],
+      "entrypoint": "main.py",
+      "icons-light": [
+        "resources/monkey-light-16.png",
+        "resources/monkey-light-24.png",
+        "resources/monkey-light-32.png",
+        "resources/monkey-light-48.png",
+        "resources/monkey-light-64.png"
+      ],
+      "icons-dark": [
+        "resources/monkey-16.png",
+        "resources/monkey-24.png",
+        "resources/monkey-32.png",
+        "resources/monkey-48.png",
+        "resources/monkey-64.png"
+      ]
     }
   ]
 }

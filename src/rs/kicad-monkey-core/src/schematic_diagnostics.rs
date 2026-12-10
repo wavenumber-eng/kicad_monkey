@@ -80,12 +80,10 @@ pub enum KiCadDiagnosticCode {
     /// compiled graph has no stable identity for the later pin, so its
     /// terminal keeps the first pin's net. The netlist lists every net.
     PinIdentityRepeated,
-    /// A bus label's expansion met an alias again inside its own expansion;
-    /// the repeated alias is one scalar bus member. KiCad looks a name up as
-    /// an alias only where it is a bus group member and configures each alias
-    /// member as a label, so a bare member name is a plain net and aliases
-    /// cannot loop (eeschema/sch_connection.cpp:184-205). KiCad Monkey also
-    /// expands bare alias members, so its members can differ from KiCad's.
+    /// A bus label's expansion met an alias again inside a nested group alias
+    /// expansion (e.g. `{A}` -> `{B}` -> `{A}`); the repeated alias is kept as
+    /// one scalar bus member. Matching KiCad (eeschema/sch_connection.cpp:
+    /// 184-205), bare alias members are treated as plain nets and never recurse.
     BusAliasCycle,
 }
 

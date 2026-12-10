@@ -667,3 +667,69 @@ def test_occurrence_walker_can_filter_effectively_off_board_subtrees():
     assert len(list(walk_schematic_occurrences(root, include_off_board=False))) == 1
     assert len(compile_design_subgraphs(root)) == 3
     assert len(compile_design_subgraphs(root, include_off_board=False)) == 1
+
+
+def test_sheet_page_sort_key_natural_numeric_ordering():
+    """Natural-numeric page ordering mirrors KiCad SCH_SHEET_LIST::SortByPageNumbers (#783)."""
+    from types import SimpleNamespace
+    from kicad_monkey.kicad_netlist_design import _sheet_page_sort_key
+
+    def make_cs(page: str, path: str = "/sub/"):
+        return SimpleNamespace(
+            sheet_path=path,
+            parent=None,
+            parent_sheet=SimpleNamespace(instances=[SimpleNamespace(path=path, page=page)]),
+        )
+
+    pages = ["10", "2.10", "2.2", "2.1", "2", "1", "A10", "A2", ""]
+    ordered = sorted(
+        enumerate(pages),
+        key=lambda item: _sheet_page_sort_key(make_cs(item[1]), item[0], None),
+    )
+    assert [p for _, p in ordered] == ["1", "2", "2.1", "2.2", "2.10", "10", "A2", "A10", ""]
+
+
+def test_cross_sheet_multi_unit_component_primary_follows_page_number():
+    """Cross-sheet multi-unit component inherits sheet/primary UUID from lowest page number (#783)."""
+    from kicad_monkey.kicad_sch_sheet import SchSheetInstance
+    from kicad_monkey.kicad_sch_symbol import SchSymbolInstance
+
+    lib_u = _libsym("Lib:Dual", _pin(0.0, 0.0, number="1"))
+    lib_u.subsymbols.append(
+        LibSubSymbol(name="Dual_2_1", unit=2, style=1, pins=[_pin(0.0, 0.0, number="2")])
+    )
+
+    page9 = KiCadSchematic()
+    page9.uuid = "p9-doc"
+    page9.lib_symbols.append(lib_u)
+    u1_b = _placed("Lib:Dual", reference="U1", at_x=0.0, at_y=0.0)
+    u1_b.unit = 2
+    u1_b.uuid = "u1-unit-b"
+    u1_b.instances.append(SchSymbolInstance(project="", path="/root-doc/s-p9", reference="U1", unit=2))
+    page9.symbols.append(u1_b)
+
+    page2 = KiCadSchematic()
+    page2.uuid = "p2-doc"
+    page2.lib_symbols.append(lib_u)
+    u1_a = _placed("Lib:Dual", reference="U1", at_x=0.0, at_y=0.0)
+    u1_a.unit = 1
+    u1_a.uuid = "u1-unit-a"
+    u1_a.instances.append(SchSymbolInstance(project="", path="/root-doc/s-p2", reference="U1", unit=1))
+    page2.symbols.append(u1_a)
+
+    root = KiCadSchematic()
+    root.uuid = "root-doc"
+    s9 = _sheet("page9.kicad_sch", "HIGH_PAGE", "s-p9")
+    s9.instances.append(SchSheetInstance(project="", path="/root-doc/s-p9", page="9"))
+    s2 = _sheet("page2.kicad_sch", "LOW_PAGE", "s-p2")
+    s2.instances.append(SchSheetInstance(project="", path="/root-doc/s-p2", page="2"))
+    # Deliberately place page 9 BEFORE page 2 in root.sheets
+    root.sheets.extend([s9, s2])
+    root.sub_schematics["page9.kicad_sch"] = page9
+    root.sub_schematics["page2.kicad_sch"] = page2
+
+    nl = compile_design_netlist(root)
+    u1 = [c for c in nl.components if c.reference == "U1"]
+    assert len(u1) == 1
+    assert u1[0].sheet_path_names == "/LOW_PAGE/"
+    assert u1[0].instance_uuids[-1] == "u1-unit-a"

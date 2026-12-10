@@ -1353,6 +1353,9 @@ _STANDARD_COMPONENT_FIELDS = (
     "Datasheet",
     "Description",
 )
+_STANDARD_COMPONENT_FIELDS_LOWER = frozenset(
+    name.lower() for name in _STANDARD_COMPONENT_FIELDS
+)
 
 
 @dataclass
@@ -1469,17 +1472,35 @@ def _symbol_property_value(
     project_vars: Optional[Dict[str, str]] = None,
 ) -> str:
     pv = project_vars or {}
-    get_value_fn = getattr(sym, "get_property_value", None)
-    if callable(get_value_fn):
-        return _component_shown_field_text(get_value_fn(key, ""), sym, pv, key=key)
+    key_lower = key.lower()
+    fallback: Optional[str] = None
     for prop in getattr(sym, "properties", ()) or ():
-        if getattr(prop, "key", "") == key:
-            return _component_shown_field_text(
+        pkey = getattr(prop, "key", "") or ""
+        if pkey == key:
+            val = _component_shown_field_text(
                 getattr(prop, "value", "") or "",
                 sym,
                 pv,
-                key=key,
+                key=pkey,
             )
+            if val:
+                return val
+            if fallback is None:
+                fallback = val
+        elif pkey.lower() == key_lower:
+            val = _component_shown_field_text(
+                getattr(prop, "value", "") or "",
+                sym,
+                pv,
+                key=pkey,
+            )
+            if val and not fallback:
+                fallback = val
+    if fallback is not None:
+        return fallback
+    get_value_fn = getattr(sym, "get_property_value", None)
+    if callable(get_value_fn):
+        return _component_shown_field_text(get_value_fn(key, ""), sym, pv, key=key)
     return ""
 
 
@@ -1492,7 +1513,7 @@ def _component_user_fields(
     pv = project_vars or {}
     for prop in getattr(sym, "properties", ()) or ():
         pkey = getattr(prop, "key", "") or ""
-        if not pkey or pkey in _STANDARD_COMPONENT_FIELDS:
+        if not pkey or pkey.lower() in _STANDARD_COMPONENT_FIELDS_LOWER:
             continue
         fields[pkey] = _component_shown_field_text(
             getattr(prop, "value", "") or "",
@@ -1717,6 +1738,62 @@ def _resolve_instance_unit(
     return _coerce_unit(getattr(sym, "unit", 1))
 
 
+def _sheet_page_number(
+    cs: CompiledSheet,
+    top_sch: Optional["KiCadSchematic"],
+) -> str:
+    """Resolve the KiCad page string for *cs* (modern sheet instances or legacy sheet_instances)."""
+    if cs.parent_sheet is not None:
+        parent_path = cs.parent.sheet_path if cs.parent is not None else "/"
+        canonical_parent = (
+            _canonical_instance_path(top_sch, parent_path)
+            if top_sch is not None
+            else None
+        )
+        instances = getattr(cs.parent_sheet, "instances", None) or []
+        if instances:
+            for target in (canonical_parent, parent_path):
+                if not target:
+                    continue
+                norm_target = target.rstrip("/") or "/"
+                for inst in instances:
+                    inst_path = str(getattr(inst, "path", "") or "").rstrip("/") or "/"
+                    if inst_path == norm_target:
+                        page = str(getattr(inst, "page", "") or "").strip()
+                        if page:
+                            return page
+            first_page = str(getattr(instances[0], "page", "") or "").strip()
+            if first_page:
+                return first_page
+
+    if top_sch is not None:
+        target = cs.sheet_path.rstrip("/") or "/"
+        for si in getattr(top_sch, "sheet_instances", None) or ():
+            si_path = str(getattr(si, "path", "") or "").rstrip("/") or "/"
+            if si_path == target:
+                page = str(getattr(si, "page", "") or "").strip()
+                if page:
+                    return page
+
+    return "1" if cs.parent_sheet is None else ""
+
+
+def _sheet_page_sort_key(
+    cs: CompiledSheet,
+    index: int,
+    top_sch: Optional["KiCadSchematic"],
+) -> Tuple[int, Tuple[Tuple[int, int, str], ...], int]:
+    """Match KiCad's ``SCH_SHEET_LIST::SortByPageNumbers`` natural-numeric ordering."""
+    page = _sheet_page_number(cs, top_sch)
+    if not page:
+        return (1, (), index)
+    tokens = tuple(
+        (0, int(tok), "") if tok.isdigit() else (1, 0, tok.casefold())
+        for tok in re.findall(r"\d+|\D+", page)
+    )
+    return (0, tokens, index)
+
+
 def collect_design_components(
     compiled: List[CompiledSheet],
     project_vars: Optional[Dict[str, str]] = None,
@@ -1726,7 +1803,7 @@ def collect_design_components(
 
     Exact duplicate symbol UUIDs are suppressed first. Then candidates are
     grouped by resolved ``(sheet_path, reference)`` so a
-    single :class:`SchSymbol` object lands once per CompiledSheet â€”
+    single :class:`SchSymbol` object lands once per CompiledSheet —
     multi-unit symbol emits one row with all unit UUIDs preserved in
     ``instance_uuids`` for the emitted ``(tstamps ...)`` list.
     """
@@ -1739,7 +1816,18 @@ def collect_design_components(
     top_sch = compiled[0].schematic if compiled else None
     order = 0
 
-    for cs in compiled:
+    # Match KiCad's ``SCHEMATIC::Hierarchy()`` -> ``SortByPageNumbers()``
+    # (eeschema/schematic.cpp:3565) so a multi-unit package spanning sheets
+    # is owned by the sheet with the lowest page number.
+    ordered_sheets = [
+        cs
+        for _, cs in sorted(
+            enumerate(compiled),
+            key=lambda pair: _sheet_page_sort_key(pair[1], pair[0], top_sch),
+        )
+    ]
+
+    for cs in ordered_sheets:
         sch = cs.schematic
         if sch is None:
             continue

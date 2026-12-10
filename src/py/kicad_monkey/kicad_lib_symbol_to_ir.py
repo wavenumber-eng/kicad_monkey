@@ -1515,6 +1515,7 @@ def lib_symbol_to_ir(
     pin_block_factory: Callable[["SymPin"], dict[str, Any] | None] | None = None,
     project_vars: dict | None = None,
     file_version: int | None = None,
+    zero_means_all: bool = False,
 ) -> KiCadPlotterDocument:
     """
     Render a :class:`LibSymbol` to a :class:`KiCadPlotterDocument`.
@@ -1534,7 +1535,12 @@ def lib_symbol_to_ir(
 
     token = set_active_file_version(file_version) if file_version is not None else None
     try:
-        selected = _select_subsymbols(symbol.subsymbols, unit=unit, style=style)
+        selected = _select_subsymbols(
+            symbol.subsymbols,
+            unit=unit,
+            style=style,
+            zero_means_all=zero_means_all,
+        )
         records: list[KiCadPlotterRecord] = [
             _symbol_header_record(symbol, unit=unit, style=style)
         ]
@@ -1578,6 +1584,7 @@ def _select_subsymbols(
     *,
     unit: int | None,
     style: int,
+    zero_means_all: bool = False,
 ) -> list["LibSubSymbol"]:
     """
     Filter subsymbols by unit/style, preserving source order.
@@ -1586,19 +1593,29 @@ def _select_subsymbols(
     (``bodyStyle == 0 || bodyStyle == requested``): subsymbols with
     ``style == 0`` are common to all body styles and are always
     included; subsymbols with ``style != 0`` are included only when
-    they match the requested ``style`` exactly. The unit dimension
-    follows the same wildcard rule (``unit == 0`` is common; otherwise
-    must equal the requested unit, or unit-filter disabled when
-    ``unit is None``).
+    they match the requested ``style`` exactly. When ``zero_means_all=True``
+    (placed schematic symbols with ``(body_style 0)`` / ``(convert 0)``,
+    KiCad ``ALL_BODY_STYLES``), ``style == 0`` disables body-style filtering
+    and includes every style. When ``zero_means_all=False`` (standalone
+    library-preview API), ``style == 0`` selects the default normal body
+    (``{0, 1}``).
     """
-    requested_styles = {0, int(style)}
-    if int(style) == 0:
+    style_int = int(style)
+    if zero_means_all and style_int == 0:
+        out: list["LibSubSymbol"] = []
+        for s in subs:
+            if unit is None or s.unit == 0 or s.unit == unit:
+                out.append(s)
+        return out
+
+    requested_styles = {0, style_int}
+    if style_int == 0:
         # KiCad library subsymbol names commonly encode normal body style as
         # ``_..._1``. Treat style=0 as the default-normal selector used by the
-        # SVG API rather than as "common style records only".
+        # standalone library SVG API rather than as "common style records only".
         requested_styles.add(1)
 
-    out: list["LibSubSymbol"] = []
+    out = []
     for s in subs:
         if s.style not in requested_styles:
             continue

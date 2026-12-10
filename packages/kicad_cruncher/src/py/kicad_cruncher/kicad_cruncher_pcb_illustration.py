@@ -26,9 +26,9 @@ from geometer import (
 
 from .kicad_cruncher_pcb_model_pose import kicad_model_turned_pose
 
-RELEASE = "2026.12.4"
-ABI = 20261204
-SOURCE = "56f2aa15a6a40a979a554e824b5d971b62126b59"
+RELEASE = "2026.12.9"
+ABI = 20261209
+SOURCE = "d90eff37e4eea5b935b1c6d4f972015a294fbb05"
 DEFAULT_LINE_MODE = "arcs"
 DEFAULT_ARC_TOLERANCE_MM = 0.005
 VALID_LINE_MODES = frozenset({"lines", "arcs", "curves"})

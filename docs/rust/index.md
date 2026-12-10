@@ -10,11 +10,11 @@ Python (`kicad-monkey` + `kcr`) excels at interactive hardware scripting, spread
 
 - **`#![forbid(unsafe_code)]` workspace-wide**: Every crate in the workspace enforces `unsafe_code = "forbid"` (via `[workspace.lints.rust]` or crate-local `[lints.rust]`) — zero `unsafe` blocks across S-expression parsing, font shaping, fabrication geometry, SVG emission, and STEP export.
 - **Rust Edition 2024, MSRV 1.95**: Pinned via `rust-toolchain.toml` and tested with `--locked` builds and strict Clippy lints (`cognitive_complexity`, `too_many_arguments`, `too_many_lines`, `allow_attributes_without_reason`).
-- **Zero-copy span indexing**: `PcbView` and `FootprintView` index S-expression byte spans over `&str` without allocating an entire mutable AST up front, and targeted edits apply byte-range `Patch` replacements that leave untouched KiCad 10/11 syntax byte-for-byte intact.
+- **Zero-copy span indexing & typed fresh authoring**: `PcbView` and `FootprintView` index S-expression byte spans over `&str` without allocating an entire mutable AST up front, targeted edits apply byte-range `Patch` replacements that leave untouched KiCad 10/11 syntax byte-for-byte intact, and `pcb_authoring` constructs validated fresh KiCad 9 (`20241229`), KiCad 10 (`20260206`), and KiCad 11 (`20261031`) `.kicad_pcb` and `.kicad_mod` files directly from typed Rust structs.
 - **Zero KiCad / OCCT runtime**: Gerber X2/X1, Excellon NC Drill (`G85` routed slots & blind/buried spans), IPC-2581 Rev B, analytic PCB/Schematic/Symbol/Footprint SVGs, all 17 virtual fab layers, and ISO 10303-21 Micro-STEP run completely standalone.
 
 > [!NOTE]
-> **Rust Library Crates vs. Native `k3` CLI Binary:** This section (and the auto-generated `rustdoc` Crate API) documents the **six pure-Rust library and codegen crates** built directly from the public `wavenumber-eng/kicad_monkey` Cargo workspace. The standalone native **`k3` CLI executable** (`kicad-cruncher-cli`, which additionally embeds the Geometer 3D client for STEP HLR) is documented in the [Native Rust CLI (`k3`) Guide](../cli/k3.md).
+> **Rust Library Crates vs. Native `k3` CLI Binary:** This section (and the auto-generated `rustdoc` Crate API) documents the **six pure-Rust library and codegen crates** built directly from the public `wavenumber-eng/kicad_monkey` Cargo workspace. The standalone native **`k3` CLI executable** (`kicad-cruncher-cli`, which additionally embeds the Geometer `2026.12.9` client for STEP HLR, Toon, and whole-board `step`/`glb`) is documented in the [Native Rust CLI (`k3`) Guide](../cli/k3.md).
 
 ---
 
@@ -29,7 +29,7 @@ Each crate owns a clean, acyclic slice of the stack so downstream Rust tools com
          │           │
          ▼           ▼
        kicad-monkey-core   (S-expr lexer/parser/patcher, PCB/Footprint/Sch/Sym/Project views,
-         │                  hierarchical compilation, Plotter IR, file writing)
+         │                  hierarchical compilation, Plotter IR, KiCad 9–11 fresh authoring)
          │
          ├──▶ kicad-monkey-fab   (whole-nm FabViewData, 17 virtual layers, Gerber/Drill/IPC-2581/
          │                        SVG/PnP/BOM/Micro-STEP, board & footprint vdoc baking)
@@ -50,9 +50,9 @@ All six workspace crates currently set `publish = false` while crates.io publica
 ```toml
 [dependencies]
 # Option 1: Git dependency (pin to a release tag or commit rev)
-kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.4" }
-kicad-monkey-fab  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.4" }
-kicad-monkey-svg  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.4" }
+kicad-monkey-core = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.9" }
+kicad-monkey-fab  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.9" }
+kicad-monkey-svg  = { git = "https://github.com/wavenumber-eng/kicad_monkey", tag = "v2026.12.9" }
 
 # Option 2: Local workspace / vendor checkout
 # kicad-monkey-core = { path = "../kicad_monkey/src/rs/kicad-monkey-core" }
@@ -77,7 +77,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --open
 
 - [Crate-by-Crate Reference](crates.md) — responsibilities, verified public entry points, exact dependencies, and selection guidance for all 6 crates.
 - [Fabrication & Virtual Layers (`kicad-monkey-fab`)](fab.md) — `FabViewData`, `KiCadFab`, all 17 virtual layers, Gerber/Drill/IPC-2581B/Micro-STEP/SVG writers, `vdoc` baking, and key differences from the Python API.
-- [Practical Rust Cookbook](cookbook.md) — four copy-pasteable, API-verified recipes covering `PcbView::parse`, lossless byte-range `Patch` editing, fabrication exports, and direct typed SVG rendering.
+- [Practical Rust Cookbook](cookbook.md) — five copy-pasteable, API-verified recipes covering `PcbView::parse`, lossless byte-range `Patch` editing, fabrication exports, direct typed SVG rendering, and fresh KiCad 10/11 board & footprint authoring.
 - [Native Rust CLI (`k3`) Guide](../cli/k3.md) — command-by-command comparison between Python `kcr` and the standalone native Rust `k3` executable.
 - [Format Contracts & TypeSpec](../format_contracts/index.md) — how `kicad-monkey-contracts` and `kicad-monkey-codegen` keep Rust, Python, and TypeScript wire types in lockstep.
 

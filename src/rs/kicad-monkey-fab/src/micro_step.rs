@@ -120,10 +120,10 @@ pub fn write_layer_step(view: &FabViewData, opts: &LayerStepOptions) -> LayerSte
             }
         }
         for area in &items.areas {
-            let pts = poly_mm_from_shape(&area.shape, area.placement);
+            let (pts, hole_loops) = area_outer_and_holes_mm(&area.shape, area.placement);
             if pts.len() >= 3 {
                 let mut faces = Vec::new();
-                add_extruded_plate(&mut b, &pts, &[], cu_z0, cu_z1, &mut faces);
+                add_extruded_plate(&mut b, &pts, &hole_loops, cu_z0, cu_z1, &mut faces);
                 let shell = b.push(format!("CLOSED_SHELL('',({}))", join_refs(&faces)));
                 copper_count += 1;
                 solid_ids.push(b.push(format!(
@@ -224,6 +224,39 @@ fn ribbon_mm(start: CoordNm, end: CoordNm, half_w: f64) -> Option<Vec<(f64, f64)
         (x1 + nx, y1 + ny),
         (x0 + nx, y0 + ny),
     ])
+}
+
+type Loop2D = Vec<(f64, f64)>;
+
+fn area_outer_and_holes_mm(
+    shape: &AreaShape,
+    pl: crate::geom::Placement2D,
+) -> (Loop2D, Vec<Loop2D>) {
+    if let AreaShape::Region { outer, holes } = shape {
+        let ext = outer
+            .flatten_polygon(24)
+            .into_iter()
+            .map(|p| {
+                let tp = pl.transform(p.x as f64, p.y as f64);
+                (tp.x as f64 / 1e6, tp.y as f64 / 1e6)
+            })
+            .collect();
+        let inners = holes
+            .iter()
+            .map(|h| {
+                h.flatten_polygon(24)
+                    .into_iter()
+                    .map(|p| {
+                        let tp = pl.transform(p.x as f64, p.y as f64);
+                        (tp.x as f64 / 1e6, tp.y as f64 / 1e6)
+                    })
+                    .collect::<Loop2D>()
+            })
+            .filter(|h| h.len() >= 3)
+            .collect();
+        return (ext, inners);
+    }
+    (poly_mm_from_shape(shape, pl), Vec::new())
 }
 
 /// Emit a standalone ISO 10303-21 AP214 STEP file for the board's solid substrate.

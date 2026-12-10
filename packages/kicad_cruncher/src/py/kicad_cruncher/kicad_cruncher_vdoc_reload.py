@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 import os
 from pathlib import Path
 from shutil import copy2
@@ -85,8 +86,115 @@ def _group_counts(source: str, plan: LiveVdocPlan) -> Counter[tuple[str | None, 
     return counts
 
 
-def _authored_tree(source: str, plan: LiveVdocPlan) -> list:
+def _is_hidden_property_sexp(prop_node: list) -> bool:
+    """Return True if a raw ``(property ...)`` S-expr marks the property hidden."""
+    for child in prop_node[3:]:
+        if child == "hide":
+            return True
+        if isinstance(child, list) and child:
+            if child[0] == "hide":
+                return len(child) < 2 or str(child[1]).lower() != "no"
+            if child[0] == "effects":
+                for sub in child[1:]:
+                    if sub == "hide":
+                        return True
+                    if isinstance(sub, list) and sub and sub[0] == "hide":
+                        return len(sub) < 2 or str(sub[1]).lower() != "no"
+    return False
+
+
+def _verify_and_strip_stamped_properties(
+    root: list,
+    stamped_properties: Mapping[str, Mapping[str, str]],
+) -> None:
+    """Verify every newly stamped property loaded intact and hidden, then strip it from ``root``."""
+    by_uuid = {
+        str(uid): fp
+        for fp in find_all_elements(root, "footprint")
+        if (uid := get_value(fp, "uuid"))
+    }
+    for fp_uuid, expected_props in stamped_properties.items():
+        if not expected_props:
+            continue
+        fp_node = by_uuid.get(fp_uuid)
+        if fp_node is None:
+            raise ValueError(f"KiCad reload lost footprint {fp_uuid}")
+        remaining = dict(expected_props)
+        strip_ids: set[int] = set()
+        for child in fp_node[1:]:
+            if not (isinstance(child, list) and len(child) >= 3 and child[0] == "property"):
+                continue
+            prop_name = str(child[1])
+            if prop_name not in remaining:
+                continue
+            expected_val = remaining.pop(prop_name)
+            actual_val = str(child[2])
+            if actual_val != expected_val:
+                raise ValueError(
+                    f"KiCad reload changed stamped property {prop_name!r} "
+                    f"from {expected_val!r} to {actual_val!r}"
+                )
+            if not _is_hidden_property_sexp(child):
+                raise ValueError(f"KiCad reload unhid stamped property {prop_name!r}")
+            strip_ids.add(id(child))
+        if remaining:
+            missing = ", ".join(sorted(remaining))
+            raise ValueError(f"KiCad reload dropped stamped properties ({missing}) on {fp_uuid}")
+        fp_node[:] = [node for node in fp_node if id(node) not in strip_ids]
+
+
+def _verify_and_normalize_hidden_fields(
+    root: list,
+    hidden_fields: Mapping[str, set[str]],
+) -> None:
+    """Verify cleaned Reference/Value properties are hidden, then normalize hide tokens."""
+    by_uuid = {
+        str(uid): fp
+        for fp in find_all_elements(root, "footprint")
+        if (uid := get_value(fp, "uuid"))
+    }
+    for fp_uuid, prop_names in hidden_fields.items():
+        if not prop_names:
+            continue
+        fp_node = by_uuid.get(fp_uuid)
+        if fp_node is None:
+            raise ValueError(f"KiCad reload lost footprint {fp_uuid}")
+        for child in fp_node[1:]:
+            if not (isinstance(child, list) and len(child) >= 3 and child[0] == "property"):
+                continue
+            pname = str(child[1])
+            if pname not in prop_names:
+                continue
+            if not _is_hidden_property_sexp(child):
+                raise ValueError(f"KiCad reload unhid cleaned field {pname!r} on {fp_uuid}")
+            # Normalize hide placement so KiCad 8/9/10/11 re-ordering of (hide yes) matches.
+            child[3:] = [
+                sub
+                for sub in child[3:]
+                if sub != "hide" and not (isinstance(sub, list) and sub and sub[0] == "hide")
+            ]
+            for sub in child[3:]:
+                if isinstance(sub, list) and sub and sub[0] == "effects":
+                    sub[1:] = [
+                        eff
+                        for eff in sub[1:]
+                        if eff != "hide"
+                        and not (isinstance(eff, list) and eff and eff[0] == "hide")
+                    ]
+
+
+def _authored_tree(
+    source: str,
+    plan: LiveVdocPlan,
+    *,
+    stamped_properties: Mapping[str, Mapping[str, str]] | None = None,
+    hidden_fields: Mapping[str, set[str]] | None = None,
+) -> list:
     root = parse_sexp(source)
+    if stamped_properties:
+        _verify_and_strip_stamped_properties(root, stamped_properties)
+    if hidden_fields:
+        _verify_and_normalize_hidden_fields(root, hidden_fields)
     _remove_footprint_vdoc(root, {group.name for group in plan.groups})
     layers_elem = find_element(root, "layers")
     if layers_elem is not None and plan.added_layers:
@@ -113,6 +221,9 @@ def reload_live_vdoc(
     timeout_ms: int | None = None,
     snapshot: LiveBoardSnapshot | None = None,
     revised_override: str | None = None,
+    baseline_source: str | None = None,
+    stamped_properties: Mapping[str, Mapping[str, str]] | None = None,
+    hidden_fields: Mapping[str, set[str]] | None = None,
 ) -> tuple[int, Path]:
     """Verify a snapshot against native KiCad and reload the open board from it."""
     path = live_board_path(board)
@@ -120,11 +231,29 @@ def reload_live_vdoc(
         raise ValueError("The open PCB does not match the vdoc target")
     saved_disk = path.read_bytes() if path.is_file() else None
     revised = revised_override if revised_override is not None else render_footprint_vdoc(source, plan)
-    # When revised_override came from snapshot-before-clean (--clean --live --reload),
-    # verify against the cleaned baseline; otherwise verify against the exact original source.
-    baseline_text = revised_override if revised_override is not None else source
-    authoring = _authored_tree(baseline_text, plan)
-    if _authored_tree(revised, plan) != authoring:
+    # Verify untouched authored board data against the exact pre-stamp/pre-bake baseline.
+    # For --stamp-params without --clean, baseline_source is the untouched live snapshot;
+    # for --clean --live --reload, baseline_source is the in-place cleaned board prior to vdoc bake.
+    if baseline_source is not None:
+        authoring = _authored_tree(baseline_source, plan, hidden_fields=hidden_fields)
+    elif revised_override is not None:
+        authoring = _authored_tree(
+            revised_override,
+            plan,
+            stamped_properties=stamped_properties,
+            hidden_fields=hidden_fields,
+        )
+    else:
+        authoring = _authored_tree(source, plan, hidden_fields=hidden_fields)
+    if (
+        _authored_tree(
+            revised,
+            plan,
+            stamped_properties=stamped_properties,
+            hidden_fields=hidden_fields,
+        )
+        != authoring
+    ):
         raise ValueError("The vdoc bake changed authored board data")
 
     effective_snapshot = snapshot or LiveBoardSnapshot(
@@ -143,7 +272,15 @@ def reload_live_vdoc(
     verified_counts: list[Counter[tuple[str | None, str]]] = []
 
     def _verify(text: str) -> None:
-        if _authored_tree(text, plan) != authoring:
+        if (
+            _authored_tree(
+                text,
+                plan,
+                stamped_properties=stamped_properties,
+                hidden_fields=hidden_fields,
+            )
+            != authoring
+        ):
             raise ValueError("KiCad reload changed authored board data")
         counts = _group_counts(text, plan)
         if verified_counts and counts != verified_counts[0]:

@@ -98,6 +98,7 @@ fn board_smd_pad(base: u64, layer: &str) -> AuthoredPad {
         zone_layer_connections: Vec::new(),
         remove_unused_layers: None,
         keep_end_layers: None,
+        custom_properties: Default::default(),
     }
 }
 
@@ -124,6 +125,7 @@ pub(super) fn board_footprint(
         effects: text_effects(),
         render_cache: None,
         uuid: uuid(base + 1),
+        custom_properties: Default::default(),
     });
     footprint.pads.push(board_through_pad(base));
     footprint.pads.push(board_npth_pad(base));
@@ -143,13 +145,17 @@ pub(super) fn board_footprint(
         stroke_width_mm: 0.15,
         stroke_kind: "default".to_owned(),
         fill: None,
+        start_ending: None,
+        end_ending: None,
         uuid: uuid(base + 4),
+        custom_properties: Default::default(),
     });
     AuthoredFootprintOccurrence {
         footprint,
         layer: layer.to_owned(),
         at: point(0.0, 0.0),
         angle_degrees: 0.0,
+        scale: None,
         uuid: uuid(base),
         locked: false,
         placement_path: None,
@@ -170,7 +176,10 @@ fn profile_line(base: u64, start: (f64, f64), end: (f64, f64)) -> AuthoredGraphi
         stroke_width_mm: 0.05,
         stroke_kind: "default".to_owned(),
         fill: None,
+        start_ending: None,
+        end_ending: None,
         uuid: uuid(base),
+        custom_properties: Default::default(),
     }
 }
 
@@ -284,19 +293,7 @@ pub(super) fn authored_board() -> AuthoredPcb {
                 value: String::new(),
             },
         ],
-        setup: AuthoredSetup {
-            aux_axis_origin: point(5.0, 6.0),
-            grid_origin: point(1.0, 2.0),
-            emit_grid_origin: None,
-            pad_to_mask_clearance_mm: 0.01,
-            pad_to_paste_clearance_mm: -0.005,
-            pad_to_paste_clearance_ratio: -0.02,
-            allow_soldermask_bridges_in_footprints: true,
-            tenting_front: true,
-            tenting_back: false,
-            tenting_declaration: None,
-            stackup: Some(authored_stackup()),
-        },
+        setup: authored_setup(),
         nets: vec![AuthoredNet {
             code: 1,
             name: "GND".to_owned(),
@@ -318,6 +315,7 @@ pub(super) fn authored_board() -> AuthoredPcb {
             solder_mask_margin_mm: None,
             net_code: 1,
             uuid: uuid(300),
+            custom_properties: Default::default(),
         }],
         arcs: vec![AuthoredRoutingArc {
             start: point(20.0, 20.0),
@@ -329,6 +327,7 @@ pub(super) fn authored_board() -> AuthoredPcb {
             solder_mask_margin_mm: None,
             net_code: 1,
             uuid: uuid(301),
+            custom_properties: Default::default(),
         }],
         embedded_files: vec![AuthoredEmbeddedFile {
             name: "board.step".to_owned(),
@@ -339,6 +338,23 @@ pub(super) fn authored_board() -> AuthoredPcb {
     }
 }
 
+fn authored_setup() -> AuthoredSetup {
+    AuthoredSetup {
+        aux_axis_origin: point(5.0, 6.0),
+        grid_origin: point(1.0, 2.0),
+        emit_grid_origin: None,
+        pad_to_mask_clearance_mm: 0.01,
+        pad_to_paste_clearance_mm: -0.005,
+        pad_to_paste_clearance_ratio: -0.02,
+        allow_soldermask_bridges_in_footprints: true,
+        tenting_front: true,
+        tenting_back: false,
+        tenting_declaration: None,
+        stackup: Some(authored_stackup()),
+        ..AuthoredSetup::default()
+    }
+}
+
 fn authored_groups() -> Vec<kicad_monkey_core::AuthoredGroup> {
     vec![
         kicad_monkey_core::AuthoredGroup {
@@ -346,12 +362,14 @@ fn authored_groups() -> Vec<kicad_monkey_core::AuthoredGroup> {
             uuid: uuid(800),
             locked: true,
             members: vec![uuid(300), uuid(301)],
+            custom_properties: Default::default(),
         },
         kicad_monkey_core::AuthoredGroup {
             name: "Assembly".into(),
             uuid: uuid(801),
             locked: false,
             members: vec![uuid(800), uuid(100)],
+            custom_properties: Default::default(),
         },
     ]
 }
@@ -379,6 +397,7 @@ pub(super) fn standalone_footprint() -> AuthoredStandaloneFootprint {
             effects: text_effects(),
             render_cache: None,
             uuid: uuid(405),
+            custom_properties: Default::default(),
         },
         AuthoredFootprintProperty {
             name: "Value".to_owned(),
@@ -392,6 +411,7 @@ pub(super) fn standalone_footprint() -> AuthoredStandaloneFootprint {
             effects: text_effects(),
             render_cache: None,
             uuid: uuid(406),
+            custom_properties: Default::default(),
         },
     ];
     footprint.texts = vec![AuthoredFootprintText {
@@ -405,6 +425,7 @@ pub(super) fn standalone_footprint() -> AuthoredStandaloneFootprint {
         effects: text_effects(),
         render_cache: None,
         uuid: uuid(401),
+        custom_properties: Default::default(),
     }];
     footprint.graphics.push(AuthoredGraphic {
         geometry: AuthoredGraphicGeometry::Rect {
@@ -417,7 +438,10 @@ pub(super) fn standalone_footprint() -> AuthoredStandaloneFootprint {
         stroke_width_mm: 0.15,
         stroke_kind: "default".to_owned(),
         fill: Some("none".to_owned()),
+        start_ending: None,
+        end_ending: None,
         uuid: uuid(403),
+        custom_properties: Default::default(),
     });
     footprint.pads.push(standalone_custom_pad());
     let mut cut_only = board_footprint(500, "REF**", "F.Cu")
@@ -558,6 +582,7 @@ fn board_through_pad(base: u64) -> AuthoredPad {
         zone_layer_connections: Vec::new(),
         remove_unused_layers: Some(true),
         keep_end_layers: Some(true),
+        custom_properties: Default::default(),
     }
 }
 
@@ -593,6 +618,7 @@ fn board_npth_pad(base: u64) -> AuthoredPad {
         zone_layer_connections: Vec::new(),
         remove_unused_layers: None,
         keep_end_layers: None,
+        custom_properties: Default::default(),
     }
 }
 
@@ -624,5 +650,6 @@ fn standalone_custom_pad() -> AuthoredPad {
         zone_layer_connections: Vec::new(),
         remove_unused_layers: None,
         keep_end_layers: None,
+        custom_properties: Default::default(),
     }
 }

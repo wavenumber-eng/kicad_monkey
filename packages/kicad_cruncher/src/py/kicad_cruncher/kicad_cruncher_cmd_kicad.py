@@ -20,6 +20,7 @@ from kicad_cruncher.kicad_cruncher_plugin_installer import (
     find_default_python_interpreter,
     inspect_api_config,
     kicad_common_path,
+    kicad_path_flavor,
 )
 
 APP_EXECUTABLES = {
@@ -45,6 +46,12 @@ class KiCadProcess:
     command_line: str | None
     version: str | None
 
+    @property
+    def flavor(self) -> str:
+        if self.executable:
+            return kicad_path_flavor(Path(self.executable))
+        return "kicad"
+
     def to_json(self) -> dict[str, object]:
         """Return a JSON-serializable process record."""
         return {
@@ -53,6 +60,7 @@ class KiCadProcess:
             "executable": self.executable,
             "command_line": self.command_line,
             "version": self.version,
+            "flavor": self.flavor,
         }
 
 
@@ -148,7 +156,11 @@ def _cmd_installs(args: argparse.Namespace) -> int:
         return 0
     rows = [
         (
-            f"{r['version']}{' (nightly)' if r.get('nightly') else ''}",
+            _format_version_label(
+                str(r["version"]),
+                flavor=str(r.get("flavor") or "kicad"),
+                nightly=bool(r.get("nightly")),
+            ),
             str(r.get("reported_version") or "-"),
             str(r.get("install_root") or ""),
         )
@@ -306,7 +318,11 @@ def _cmd_prefs(args: argparse.Namespace) -> int:
         return 0
     rows = [
         (
-            f"{r['version']}{' (nightly)' if r.get('nightly') else ''}",
+            _format_version_label(
+                str(r["version"]),
+                flavor=str(r.get("flavor") or "kicad"),
+                nightly=bool(r.get("nightly")),
+            ),
             "enabled" if r.get("api_enabled") else "off",
             str(r.get("config_path") or ""),
             str(r.get("plugins_dir") or ""),
@@ -325,10 +341,12 @@ def _cmd_prefs(args: argparse.Namespace) -> int:
     for rec in records:
         mv = rec.get("model_dir_vars")
         if isinstance(mv, dict):
-            model_vars.update({str(k): str(v) for k, v in mv.items()})
+            for k, v in mv.items():
+                model_vars.setdefault(str(k), str(v))
         ev = rec.get("env_vars")
         if isinstance(ev, dict):
-            env_vars.update({str(k): str(v) for k, v in ev.items()})
+            for k, v in ev.items():
+                env_vars.setdefault(str(k), str(v))
         ed = rec.get("extra_3d_search_dirs")
         if isinstance(ed, list):
             for d in ed:
@@ -351,12 +369,69 @@ def _cmd_prefs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _split_version_selector(selector: str | None) -> tuple[str | None, str | None]:
+    """Parse optional '<flavor>:<version>' (e.g. 'kicad-x:10.99') or bare '<version>'."""
+    if not selector:
+        return None, None
+    if ":" in selector:
+        prefix, rest = selector.split(":", 1)
+        flavor = prefix.strip().casefold()
+        ver = rest.strip()
+        if flavor in ("kicad", "kicad-x") and ver:
+            return flavor, ver
+    return None, selector
+
+
+def _format_version_label(version: str, *, flavor: str, nightly: bool) -> str:
+    tags: list[str] = []
+    if flavor == "kicad-x":
+        tags.append("kicad-x")
+    if nightly:
+        tags.append("nightly")
+    return f"{version} ({', '.join(tags)})" if tags else version
+
+
+def _read_kicad_common_3d_config(config_path: Path) -> tuple[dict[str, str], list[str]]:
+    """Read environment.vars and system.extra_3d_search_dirs from one kicad_common.json."""
+    try:
+        if not config_path.is_file() or config_path.stat().st_size > 4 * 1024 * 1024:
+            return {}, []
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, []
+    env_section = data.get("environment")
+    raw_vars = env_section.get("vars") if isinstance(env_section, dict) else None
+    env_vars = (
+        {str(k): str(v) for k, v in raw_vars.items() if v is not None}
+        if isinstance(raw_vars, dict)
+        else {}
+    )
+    sys_section = data.get("system")
+    raw_dirs = sys_section.get("extra_3d_search_dirs") if isinstance(sys_section, dict) else None
+    extra_dirs = (
+        [str(item) for item in raw_dirs if item]
+        if isinstance(raw_dirs, list)
+        else []
+    )
+    return env_vars, extra_dirs
+
+
 def install_records(*, version: str | None = None) -> list[dict[str, object]]:
     """Return detected KiCad install records."""
+    wanted_flavor, wanted_version = _split_version_selector(version)
     records: list[dict[str, object]] = []
-    for root in sorted(discover_kicad_installs(), key=lambda path: path.name, reverse=True):
+    for root in sorted(
+        discover_kicad_installs(),
+        key=lambda path: (_version_sort_key(path.name), 0 if kicad_path_flavor(path) == "kicad-x" else 1),
+        reverse=True,
+    ):
         install_version = root.name
-        if version is not None and install_version != version:
+        flavor = kicad_path_flavor(root)
+        if wanted_version is not None and install_version != wanted_version:
+            continue
+        if wanted_flavor is not None and flavor != wanted_flavor:
             continue
         executables = {
             app: str(path)
@@ -366,6 +441,7 @@ def install_records(*, version: str | None = None) -> list[dict[str, object]]:
         records.append(
             {
                 "version": install_version,
+                "flavor": flavor,
                 "nightly": is_nightly_version(install_version),
                 "install_root": str(root),
                 "executables": executables,
@@ -375,38 +451,66 @@ def install_records(*, version: str | None = None) -> list[dict[str, object]]:
     return records
 
 
+def discovered_kicad_profiles() -> list[tuple[str, str]]:
+    """Return discovered (flavor, version) profiles from installs, configs, and documents."""
+    profiles: set[tuple[str, str]] = set()
+    for root in discover_kicad_installs():
+        if _looks_like_version(root.name):
+            profiles.add((kicad_path_flavor(root), root.name))
+    for root in candidate_config_roots():
+        if not root.is_dir():
+            continue
+        flavor = kicad_path_flavor(root)
+        for child in root.iterdir():
+            if child.is_dir() and _looks_like_version(child.name):
+                profiles.add((flavor, child.name))
+    for root in candidate_documents_roots():
+        if not root.is_dir():
+            continue
+        for child in root.iterdir():
+            if child.is_dir() and _looks_like_version(child.name):
+                # Only add a stock profile if no profile for this version exists yet.
+                if not any(ver == child.name for _flav, ver in profiles):
+                    profiles.add(("kicad", child.name))
+    return sorted(
+        profiles,
+        key=lambda item: (_version_sort_key(item[1]), 0 if item[0] == "kicad-x" else 1),
+        reverse=True,
+    )
+
+
 def preference_records(*, version: str | None = None) -> list[dict[str, object]]:
     """Return KiCad config/documents/plugin directory and 3D model path records."""
     from kicad_monkey.kicad_environment import KiCadEnvironment
 
     env = KiCadEnvironment()
     model_dir_vars = env.model_directory_variables()
-    versions = [version] if version else discovered_kicad_versions()
+    wanted_flavor, wanted_version = _split_version_selector(version)
+    if wanted_version is not None:
+        discovered = [
+            (flavor, ver)
+            for flavor, ver in discovered_kicad_profiles()
+            if ver == wanted_version and (wanted_flavor is None or flavor == wanted_flavor)
+        ]
+        profiles = discovered or [(wanted_flavor or "kicad", wanted_version)]
+    else:
+        profiles = discovered_kicad_profiles()
+
     records: list[dict[str, object]] = []
-    for item in versions:
-        api = inspect_api_config(item)
+    for flavor, item in profiles:
+        api = inspect_api_config(item, flavor=flavor)
         documents_root = _documents_root_for_version(item)
         plugins_dir = documents_root / "plugins"
-        python_path = api.interpreter_path or find_default_python_interpreter(item)
-        config_path = kicad_common_path(item)
+        python_path = api.interpreter_path or find_default_python_interpreter(item, flavor=flavor)
+        config_path = kicad_common_path(item, flavor=flavor)
         config_dir = config_path.parent
-        parts = item.split(".")
-        parsed_ver = (
-            (int(parts[0]), int(parts[1]))
-            if len(parts) == 2 and all(p.isdigit() for p in parts)
-            else None
-        )
-        env_vars = env.config_path_variables(version=parsed_ver) if parsed_ver is not None else {}
-        extra_3d = (
-            [str(p) for p in env.extra_3d_model_search_dirs(version=parsed_ver)]
-            if parsed_ver is not None
-            else []
-        )
+        env_vars, extra_3d = _read_kicad_common_3d_config(config_path)
         fp_table = config_dir / "fp-lib-table"
         sym_table = config_dir / "sym-lib-table"
         records.append(
             {
                 "version": item,
+                "flavor": flavor,
                 "nightly": is_nightly_version(item),
                 "config_path": str(config_path),
                 "config_exists": api.config_exists,
@@ -431,16 +535,7 @@ def preference_records(*, version: str | None = None) -> list[dict[str, object]]
 
 def discovered_kicad_versions() -> list[str]:
     """Return discovered KiCad versions from installs, configs, and documents."""
-    versions: set[str] = set()
-    for root in discover_kicad_installs():
-        if _looks_like_version(root.name):
-            versions.add(root.name)
-    for root in [*candidate_config_roots(), *candidate_documents_roots()]:
-        if not root.is_dir():
-            continue
-        for child in root.iterdir():
-            if child.is_dir() and _looks_like_version(child.name):
-                versions.add(child.name)
+    versions = {ver for _flavor, ver in discovered_kicad_profiles()}
     return sorted(versions, key=_version_sort_key, reverse=True)
 
 
@@ -457,13 +552,16 @@ def filter_processes(
     version: str | None = None,
     app: str | None = None,
 ) -> list[KiCadProcess]:
-    """Filter process records by version and app."""
+    """Filter process records by version (or <flavor>:<version>) and app."""
+    wanted_flavor, wanted_version = _split_version_selector(version)
     app_names = set(APP_EXECUTABLES.get(app, ())) if app else PROCESS_NAMES
     filtered: list[KiCadProcess] = []
     for process in processes:
         if process.name.lower() not in app_names:
             continue
-        if version is not None and process.version != version:
+        if wanted_version is not None and process.version != wanted_version:
+            continue
+        if wanted_flavor is not None and process.flavor != wanted_flavor:
             continue
         filtered.append(process)
     return filtered
@@ -588,9 +686,12 @@ def _resolve_explicit_executable(explicit: Path | None) -> Path | None:
 
 
 def _launch_candidates(*, app: str, version: str | None) -> list[Path]:
+    wanted_flavor, wanted_version = _split_version_selector(version)
     candidates: list[Path] = []
     for root in discover_kicad_installs():
-        if version is not None and root.name != version:
+        if wanted_version is not None and root.name != wanted_version:
+            continue
+        if wanted_flavor is not None and kicad_path_flavor(root) != wanted_flavor:
             continue
         executable = _install_executables(root).get(app)
         if executable is not None:
@@ -608,9 +709,25 @@ def _single_launch_candidate(
         hint = f" for KiCad {version}" if version else ""
         raise RuntimeError(f"no {app} executable discovered{hint}")
     if version is None and len(candidates) > 1:
-        versions = ", ".join(sorted({path.parent.parent.name for path in candidates}))
+        version_counts: dict[str, int] = {}
+        for path in candidates:
+            ver = path.parent.parent.name
+            version_counts[ver] = version_counts.get(ver, 0) + 1
+        labels = ", ".join(
+            sorted(
+                {
+                    f"{kicad_path_flavor(path.parent.parent)}:{path.parent.parent.name}"
+                    if (
+                        kicad_path_flavor(path.parent.parent) == "kicad-x"
+                        or version_counts.get(path.parent.parent.name, 0) > 1
+                    )
+                    else path.parent.parent.name
+                    for path in candidates
+                }
+            )
+        )
         raise RuntimeError(
-            f"multiple {app} executables discovered ({versions}); pass --version"
+            f"multiple {app} executables discovered ({labels}); pass --version"
         )
     return candidates[0]
 
@@ -663,7 +780,19 @@ def _open_preference_target(records: list[dict[str, object]], target: str) -> st
     if not records:
         raise RuntimeError("no KiCad preference target discovered")
     if len(records) > 1:
-        versions = ", ".join(str(record["version"]) for record in records)
+        version_counts: dict[str, int] = {}
+        for record in records:
+            ver = str(record["version"])
+            version_counts[ver] = version_counts.get(ver, 0) + 1
+        versions = ", ".join(
+            f"{record.get('flavor', 'kicad')}:{record['version']}"
+            if (
+                record.get("flavor") == "kicad-x"
+                or version_counts.get(str(record["version"]), 0) > 1
+            )
+            else str(record["version"])
+            for record in records
+        )
         raise RuntimeError(f"multiple preference versions discovered ({versions}); pass --version")
     record = records[0]
     path = _path_for_preference_target(record, target)
@@ -710,7 +839,7 @@ def _version_from_executable(executable: str | None) -> str | None:
         return None
     parts = tuple(part for part in executable.replace("\\", "/").split("/") if part)
     for index, part in enumerate(parts):
-        if part.lower() == "kicad" and index + 1 < len(parts):
+        if part.lower() in ("kicad", "kicad-x") and index + 1 < len(parts):
             version = parts[index + 1]
             if _looks_like_version(version):
                 return version
@@ -808,7 +937,7 @@ def register_parser(
     )
     installs_parser.add_argument(
         "--version",
-        help="Filter installs to a specific KiCad major.minor version (e.g., 10.0)",
+        help="Filter installs by KiCad major.minor version or <flavor>:<version> (e.g., 10.0, kicad-x:10.99)",
     )
     installs_parser.add_argument(
         "--json",
@@ -822,7 +951,10 @@ def register_parser(
         help="List running KiCad processes",
         description="List currently running KiCad-family processes with PID, version, and executable path.",
     )
-    running_parser.add_argument("--version", help="Filter processes by KiCad version")
+    running_parser.add_argument(
+        "--version",
+        help="Filter processes by KiCad version or <flavor>:<version> (e.g., 10.99, kicad-x:10.99)",
+    )
     running_parser.add_argument(
         "--app",
         choices=tuple(APP_EXECUTABLES),
@@ -840,7 +972,10 @@ def register_parser(
         help="Launch a KiCad executable",
         description="Launch a KiCad application executable with optional project path and passthrough arguments.",
     )
-    launch_parser.add_argument("--version", help="Select a specific installed KiCad version")
+    launch_parser.add_argument(
+        "--version",
+        help="Select a specific installed KiCad version or <flavor>:<version> (e.g., 10.0, kicad-x:10.99)",
+    )
     launch_parser.add_argument(
         "--app",
         choices=tuple(APP_EXECUTABLES),
@@ -884,7 +1019,10 @@ def register_parser(
         help="Stop running KiCad processes",
         description="Preview (dry-run by default) or terminate matching running KiCad processes.",
     )
-    stop_parser.add_argument("--version", help="Filter processes by KiCad version")
+    stop_parser.add_argument(
+        "--version",
+        help="Filter processes by KiCad version or <flavor>:<version> (e.g., 10.99, kicad-x:10.99)",
+    )
     stop_parser.add_argument(
         "--app",
         choices=tuple(APP_EXECUTABLES),
@@ -907,7 +1045,10 @@ def register_parser(
         help="List KiCad preference paths",
         description="Inspect KiCad config, documents, plugin roots, and IPC API settings.",
     )
-    prefs_parser.add_argument("--version", help="Filter preference roots to a specific KiCad version")
+    prefs_parser.add_argument(
+        "--version",
+        help="Filter preference roots by KiCad version or <flavor>:<version> (e.g., 10.0, kicad-x:10.99)",
+    )
     prefs_parser.add_argument(
         "--open",
         dest="open_target",

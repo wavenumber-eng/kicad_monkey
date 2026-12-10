@@ -401,6 +401,7 @@ def collect_render_cache_requests_from_pcb(pcb: KiCadPcb) -> list[RenderCacheReq
                 render_cache_request_for_footprint_text(
                     text,
                     footprint,
+                    board=pcb,
                     object_path=f"{footprint_path}/fp_text[{text_index}]",
                     include_text_params=_has_outline_font(text),
                 )
@@ -411,6 +412,7 @@ def collect_render_cache_requests_from_pcb(pcb: KiCadPcb) -> list[RenderCacheReq
                 render_cache_request_for_footprint_property(
                     prop,
                     footprint,
+                    board=pcb,
                     object_path=f"{footprint_path}/property[{prop_index}:{getattr(prop, 'name', '')}]",
                     include_text_params=_has_outline_font(prop),
                 )
@@ -421,6 +423,7 @@ def collect_render_cache_requests_from_pcb(pcb: KiCadPcb) -> list[RenderCacheReq
                 render_cache_request_for_footprint_text_box(
                     text_box,
                     footprint,
+                    board=pcb,
                     object_path=f"{footprint_path}/fp_text_box[{box_index}]",
                     include_text_params=_has_outline_font(text_box),
                 )
@@ -432,6 +435,7 @@ def collect_render_cache_requests_from_pcb(pcb: KiCadPcb) -> list[RenderCacheReq
                     render_cache_request_for_table_cell(
                         cell,
                         table,
+                        board=pcb,
                         footprint=footprint,
                         object_path=f"{footprint_path}/table[{table_index}]/table_cell[{cell_index}]",
                         include_text_params=_has_outline_font(cell),
@@ -445,6 +449,8 @@ def collect_render_cache_requests_from_pcb(pcb: KiCadPcb) -> list[RenderCacheReq
             requests.append(
                 render_cache_request_for_dimension_text(
                     dimension,
+                    board=pcb,
+                    footprint=footprint,
                     object_path=f"{footprint_path}/dimension[{dimension_index}]/gr_text",
                     include_text_params=_has_outline_font(text),
                 )

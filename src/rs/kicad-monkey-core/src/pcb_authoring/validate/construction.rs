@@ -85,6 +85,16 @@ impl Validation {
             setup.pad_to_paste_clearance_ratio,
             "board pad-to-paste clearance ratio",
         )?;
+        if setup.covering_declaration.is_some()
+            || setup.plugging_declaration.is_some()
+            || setup.capping.is_some()
+            || setup.filling.is_some()
+        {
+            self.require_min_version(
+                KICAD_SOURCE_VERSION_2026_02_06,
+                "board setup IPC-4761 via protection defaults",
+            )?;
+        }
         let Some(stackup) = &setup.stackup else {
             return Ok(());
         };

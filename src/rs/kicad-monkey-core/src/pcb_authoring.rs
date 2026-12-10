@@ -1,4 +1,20 @@
-//! Typed fresh-source authoring for KiCad PCB and footprint files.
+//! Typed fresh-source authoring for KiCad 9, KiCad 10, and KiCad 11 PCB and footprint files.
+//!
+//! Three explicit source format revisions are supported:
+//!
+//! - [`KICAD_SOURCE_VERSION_2024_12_29`] (`20241229`, KiCad 9) — default for
+//!   [`AuthoredPcb::default`], [`AuthoredStandaloneFootprint::new`], and the
+//!   unversioned fragment `canonical_text` helpers.
+//! - [`KICAD_SOURCE_VERSION_2026_02_06`] (`20260206`, KiCad 10) — selected via
+//!   [`AuthoredPcb::with_version`], [`AuthoredStandaloneFootprint::with_version`],
+//!   or `canonical_text_for_version`.
+//! - [`KICAD_SOURCE_VERSION_2026_10_31`] (`20261031`, KiCad 11) — selected the
+//!   same way; enables KiCad 11 shapes, transforms, extruded 3D bodies,
+//!   constraints, custom properties, `non_component` pads, linked placement rule
+//!   areas, and `net_chains`.
+//!
+//! Version-gated features fail closed when authored against an older target
+//! revision rather than emitting mismatched syntax.
 
 mod custom_pads;
 mod emit;
@@ -7,7 +23,15 @@ pub use knockout::recover_board_text_knockout_cache;
 mod padstacks;
 mod resource;
 mod rule_areas;
+mod v11;
 mod validate;
+
+use std::collections::BTreeMap;
+pub use v11::{
+    AuthoredConstraint, AuthoredConstraintAnchor, AuthoredConstraintMember, AuthoredConstraintType,
+    AuthoredExtrudedLayer, AuthoredExtrudedMaterial, AuthoredExtrudedModel, AuthoredNetChain,
+    AuthoredPlacementLink,
+};
 
 pub use rule_areas::{
     AuthoredKeepout, AuthoredPlacementConstraint, AuthoredPlacementSource, AuthoredRestriction,
@@ -27,8 +51,12 @@ pub use padstacks::{
     AuthoredPadstackZoneConnection, AuthoredViaStack, AuthoredViaStackLayer,
 };
 
-/// First explicitly supported PCB and footprint source format revision.
+/// First explicitly supported PCB and footprint source format revision (KiCad 9).
 pub const KICAD_SOURCE_VERSION_2024_12_29: i64 = 20_241_229;
+/// Released KiCad 10.0.x PCB and footprint source format revision.
+pub const KICAD_SOURCE_VERSION_2026_02_06: i64 = 20_260_206;
+/// KiCad 11 (`10.99`) PCB and footprint source format revision.
+pub const KICAD_SOURCE_VERSION_2026_10_31: i64 = 20_261_031;
 
 /// Independent ceilings for fresh typed source construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,6 +155,11 @@ pub struct AuthoredSetup {
     /// None keeps legacy bare-side emission. Some uses exact optional sides;
     /// an empty policy omits the clause rather than manufacturing defaults.
     pub tenting_declaration: Option<AuthoredFrontBackPolicy>,
+    /// Optional KiCad 10 (`>= 20260206`) board IPC-4761 via-protection defaults.
+    pub covering_declaration: Option<AuthoredFrontBackPolicy>,
+    pub plugging_declaration: Option<AuthoredFrontBackPolicy>,
+    pub capping: Option<bool>,
+    pub filling: Option<bool>,
     pub stackup: Option<AuthoredStackup>,
 }
 
@@ -187,9 +220,33 @@ pub enum AuthoredGraphicGeometry {
         start: AuthoredPoint,
         end: AuthoredPoint,
     },
+    /// KiCad 10 (`>= 20260206`) rounded rectangle (`gr_rect` / `fp_rect` with `radius`).
+    RoundedRect {
+        start: AuthoredPoint,
+        end: AuthoredPoint,
+        radius_mm: f64,
+    },
     Circle {
         center: AuthoredPoint,
         end: AuthoredPoint,
+    },
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260508`)
+    /// closed ellipse (`gr_ellipse` / `fp_ellipse`).
+    Ellipse {
+        center: AuthoredPoint,
+        major_radius_mm: f64,
+        minor_radius_mm: f64,
+        rotation_angle_degrees: f64,
+    },
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260508`)
+    /// open elliptical arc (`gr_ellipse_arc` / `fp_ellipse_arc`).
+    EllipseArc {
+        center: AuthoredPoint,
+        major_radius_mm: f64,
+        minor_radius_mm: f64,
+        rotation_angle_degrees: f64,
+        start_angle_degrees: f64,
+        end_angle_degrees: f64,
     },
     Polygon {
         points: Vec<AuthoredPolygonPoint>,
@@ -208,7 +265,16 @@ pub struct AuthoredGraphic {
     pub stroke_width_mm: f64,
     pub stroke_kind: String,
     pub fill: Option<String>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260818`)
+    /// optional line ending at the start of an open shape.
+    pub start_ending: Option<crate::line_ending::LineEnding>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260818`)
+    /// optional line ending at the end of an open shape.
+    pub end_ending: Option<crate::line_ending::LineEnding>,
     pub uuid: String,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260831`)
+    /// arbitrary `(custom_property "<k>" "<v>")` metadata.
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +284,11 @@ pub struct AuthoredTextEffects {
     pub face: Option<String>,
     pub size_x_mm: f64,
     pub size_y_mm: f64,
+    /// Stroke width in millimetres. For Newstroke (`face: None`) bold text,
+    /// targets `< 20261031` (`20241229`, `20260206`) store the already-multiplied
+    /// bold stroke width, whereas KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`],
+    /// upstream format `20260826`) stores the unmultiplied base stroke width and
+    /// applies the 1.6× bold factor at draw time.
     pub thickness_mm: Option<f64>,
     pub line_spacing: Option<f64>,
     pub bold: bool,
@@ -280,8 +351,8 @@ pub struct AuthoredFootprintText {
     pub at: AuthoredPoint,
     pub angle_degrees: f64,
     pub layer: String,
-    /// Must be `false` for target revision 20241229: KiCad 10 rewrites a
-    /// hidden user `fp_text` as a generated property with a new identity.
+    /// Accepted on all target revisions; note that KiCad 10 rewrites a hidden
+    /// user `fp_text` as a generated property with a new identity on load.
     pub hidden: bool,
     pub unlocked: bool,
     pub knockout: bool,
@@ -291,6 +362,7 @@ pub struct AuthoredFootprintText {
     /// carrier-anchor translation. The cache text is resolved display text.
     pub render_cache: Option<TextRenderCache>,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,6 +387,7 @@ pub struct AuthoredFootprintProperty {
     /// cache frame. The cache text is resolved after footprint properties.
     pub render_cache: Option<TextRenderCache>,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -335,6 +408,7 @@ pub struct AuthoredTextBox {
     /// are local in a reusable definition and become board-frame when placed.
     pub render_cache: Option<TextRenderCache>,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -359,10 +433,11 @@ pub struct AuthoredBoardText {
     pub effects: AuthoredTextEffects,
     pub render_cache: Option<TextRenderCache>,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 impl AuthoredBoardText {
-    /// Emit one actual board text through existing Source validation/emission.
+    /// Emit one actual board text targeting [`KICAD_SOURCE_VERSION_2024_12_29`].
     /// The explicit catalogue proves local layer membership; the caller retains
     /// complete board occurrence, resource and receipt closure obligations.
     pub fn canonical_text(
@@ -370,7 +445,18 @@ impl AuthoredBoardText {
         layers: &[AuthoredLayer],
         limits: PcbAuthoringLimits,
     ) -> Result<String, Error> {
-        emit::board_text_fragment(self, layers, limits)
+        self.canonical_text_for_version(KICAD_SOURCE_VERSION_2024_12_29, layers, limits)
+    }
+
+    /// Emit one actual board text targeting an explicit supported KiCad source
+    /// revision (`20241229`, `20260206`, or `20261031`).
+    pub fn canonical_text_for_version(
+        &self,
+        version: i64,
+        layers: &[AuthoredLayer],
+        limits: PcbAuthoringLimits,
+    ) -> Result<String, Error> {
+        emit::board_text_fragment(self, version, layers, limits)
     }
 }
 
@@ -437,10 +523,12 @@ pub struct AuthoredBarcode {
     pub locked: bool,
     pub show_text: bool,
     pub knockout: bool,
-    /// `margins`: x for left and right, y for top and bottom. Written when the
-    /// barcode is a knockout or either margin is nonzero.
+    /// `margins`: x for left and right, y for top and bottom. On `20241229`,
+    /// written when the barcode is a knockout or either margin is nonzero; on
+    /// `>= 20260206`, written only when either margin is nonzero.
     pub margins_mm: AuthoredPoint,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -448,6 +536,8 @@ pub enum AuthoredPadKind {
     Smd,
     ThroughHole,
     NonPlatedThroughHole,
+    /// KiCad 11 (`>= 20261031`) non-component pad (`non_component`), e.g. fiducial/testpoint.
+    NonComponent,
 }
 
 impl AuthoredPadKind {
@@ -456,6 +546,7 @@ impl AuthoredPadKind {
             Self::Smd => "smd",
             Self::ThroughHole => "thru_hole",
             Self::NonPlatedThroughHole => "np_thru_hole",
+            Self::NonComponent => "non_component",
         }
     }
 }
@@ -583,14 +674,21 @@ pub struct AuthoredPad {
     pub zone_layer_connections: Vec<String>,
     pub remove_unused_layers: Option<bool>,
     pub keep_end_layers: Option<bool>,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthoredViaKind {
     Through,
-    /// KiCad uses the `blind` source token for both blind and buried spans;
-    /// the selected copper endpoints preserve which case was authored.
+    /// Legacy KiCad 9 combined token (`blind`); at `>= 20260206` emits `"buried"`
+    /// when both endpoints are inner copper layers, otherwise `"blind"`.
     BlindBuried,
+    /// KiCad 10 (`>= 20260206`) blind via (outer copper to inner copper);
+    /// emitted as legacy `"blind"` on `20241229`.
+    Blind,
+    /// KiCad 10 (`>= 20260206`) buried via (inner copper to inner copper);
+    /// downgraded to legacy `"blind"` on `20241229`.
+    Buried,
     Micro,
 }
 
@@ -598,8 +696,33 @@ impl AuthoredViaKind {
     pub const fn source_token(self) -> Option<&'static str> {
         match self {
             Self::Through => None,
-            Self::BlindBuried => Some("blind"),
+            Self::BlindBuried | Self::Blind => Some("blind"),
+            Self::Buried => Some("buried"),
             Self::Micro => Some("micro"),
+        }
+    }
+
+    pub(crate) fn source_token_for(
+        self,
+        version: i64,
+        start_layer: &str,
+        end_layer: &str,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Through => None,
+            Self::Micro => Some("micro"),
+            Self::Blind => Some("blind"),
+            Self::Buried => Some(if version >= KICAD_SOURCE_VERSION_2026_02_06 {
+                "buried"
+            } else {
+                "blind"
+            }),
+            Self::BlindBuried => {
+                let buried = version >= KICAD_SOURCE_VERSION_2026_02_06
+                    && !matches!(start_layer, "F.Cu" | "B.Cu")
+                    && !matches!(end_layer, "F.Cu" | "B.Cu");
+                Some(if buried { "buried" } else { "blind" })
+            }
         }
     }
 }
@@ -640,6 +763,7 @@ pub struct AuthoredVia {
     pub remove_unused_layers: Option<bool>,
     pub keep_end_layers: Option<bool>,
     pub start_end_only: Option<bool>,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -674,6 +798,9 @@ pub struct AuthoredFootprint {
     pub name: String,
     pub description: Option<String>,
     pub tags: Option<String>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20261017`)
+    /// footprint body height in millimetres (`(height <mm>)`).
+    pub height_mm: Option<f64>,
     pub attributes: Vec<String>,
     /// Footprint-level surface-policy defaults. A pad-local value takes
     /// precedence; otherwise these take precedence over the board setup.
@@ -702,15 +829,24 @@ pub struct AuthoredFootprint {
     pub barcodes: Vec<AuthoredBarcode>,
     pub graphics: Vec<AuthoredGraphic>,
     pub pads: Vec<AuthoredPad>,
-    /// Rule areas the footprint owns, in its local frame as its graphics
-    /// are. A board occurrence writes them in board coordinates, as KiCad
-    /// stores a footprint's zones.
+    /// Rule areas the footprint owns, in its local frame as its graphics are.
+    /// Board emission on targets `< 20261031` (`20241229`, `20260206`) transforms
+    /// them into board coordinates, whereas [`KICAD_SOURCE_VERSION_2026_10_31`]
+    /// (upstream format `20260616`) emits them in library-local coordinates.
     pub rule_areas: Vec<AuthoredRuleArea>,
     /// `component_classes`: the names of the classes a board occurrence
     /// belongs to (KiCad 9 static component classes).
     pub component_classes: Vec<String>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260410` /
+    /// `20260930`) procedural extruded 3D body. At most one entry is accepted per
+    /// footprint (matching KiCad 11's loader).
+    pub extruded_models: Vec<AuthoredExtrudedModel>,
     pub models: Vec<AuthoredModel>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260624`)
+    /// footprint-owned geometric constraints.
+    pub constraints: Vec<AuthoredConstraint>,
     pub embedded_files: Vec<AuthoredEmbeddedFile>,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 impl AuthoredFootprint {
@@ -719,6 +855,7 @@ impl AuthoredFootprint {
             name: name.into(),
             description: None,
             tags: None,
+            height_mm: None,
             attributes: Vec::new(),
             solder_mask_margin_mm: None,
             solder_paste_margin_mm: None,
@@ -737,8 +874,11 @@ impl AuthoredFootprint {
             pads: Vec::new(),
             rule_areas: Vec::new(),
             component_classes: Vec::new(),
+            extruded_models: Vec::new(),
             models: Vec::new(),
+            constraints: Vec::new(),
             embedded_files: Vec::new(),
+            custom_properties: BTreeMap::new(),
         }
     }
 }
@@ -757,9 +897,16 @@ pub struct AuthoredStandaloneFootprint {
 }
 
 impl AuthoredStandaloneFootprint {
+    /// Create a standalone footprint targeting [`KICAD_SOURCE_VERSION_2024_12_29`].
     pub fn new(name: impl Into<String>, layer: impl Into<String>) -> Self {
+        Self::with_version(name, layer, KICAD_SOURCE_VERSION_2024_12_29)
+    }
+
+    /// Create a standalone footprint targeting an explicit supported KiCad source
+    /// revision (`20241229`, `20260206`, or `20261031`).
+    pub fn with_version(name: impl Into<String>, layer: impl Into<String>, version: i64) -> Self {
         Self {
-            version: KICAD_SOURCE_VERSION_2024_12_29,
+            version,
             generator: "kicad_monkey".to_owned(),
             generator_version: crate::ENGINE_VERSION.to_owned(),
             layer: layer.into(),
@@ -795,6 +942,11 @@ pub struct AuthoredFootprintOccurrence {
     pub layer: String,
     pub at: AuthoredPoint,
     pub angle_degrees: f64,
+    /// Optional KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format
+    /// `20260616`) non-unit affine scale `[scale_x, scale_y]`. `None` means unit
+    /// scale `(1.0, 1.0)`. Non-unit scales reject named-font `render_cache`
+    /// payloads on footprint properties, texts, and text boxes.
+    pub scale: Option<[f64; 2]>,
     pub uuid: String,
     pub locked: bool,
     /// Schematic UUID path, not a filesystem path. Owned by this occurrence.
@@ -804,12 +956,22 @@ pub struct AuthoredFootprintOccurrence {
 }
 
 impl AuthoredFootprintOccurrence {
-    /// Emit this actual occurrence fragment through the source writer.
+    /// Emit this actual occurrence fragment targeting [`KICAD_SOURCE_VERSION_2024_12_29`].
     /// Root pose/identity, fields and derived cache coordinates are validated.
     /// This context-free fragment cannot prove board net/resource closure;
     /// callers must separately validate actual board membership and bindings.
     pub fn canonical_text(&self, limits: PcbAuthoringLimits) -> Result<String, Error> {
-        emit::occurrence_text(self, limits)
+        self.canonical_text_for_version(KICAD_SOURCE_VERSION_2024_12_29, limits)
+    }
+
+    /// Emit this actual occurrence fragment targeting an explicit supported KiCad
+    /// source revision (`20241229`, `20260206`, or `20261031`).
+    pub fn canonical_text_for_version(
+        &self,
+        version: i64,
+        limits: PcbAuthoringLimits,
+    ) -> Result<String, Error> {
+        emit::occurrence_text(self, version, limits)
     }
 }
 
@@ -825,6 +987,7 @@ pub struct AuthoredSegment {
     pub solder_mask_margin_mm: Option<f64>,
     pub net_code: i64,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -840,6 +1003,7 @@ pub struct AuthoredRoutingArc {
     pub solder_mask_margin_mm: Option<f64>,
     pub net_code: i64,
     pub uuid: String,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -976,22 +1140,38 @@ pub struct AuthoredZone {
     pub pad_connection: AuthoredZonePadConnection,
     pub connect_pads_clearance_mm: f64,
     pub min_thickness_mm: f64,
+    /// `filled_areas_thickness`: `Some(true)` is rejected on all revisions;
+    /// `Some(false)` is emitted on `20241229` and omitted at `>= 20260206`.
     pub filled_areas_thickness: Option<bool>,
     pub fill: Option<AuthoredZoneFill>,
     pub outlines: Vec<AuthoredZonePolygon>,
     pub filled_polygons: Vec<AuthoredZoneFilledPolygon>,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 impl AuthoredZone {
-    /// Emit one zone with explicit actual net/layer catalogues. This proves
-    /// those references and local Source fields, not other board-family closure.
+    /// Emit one zone targeting [`KICAD_SOURCE_VERSION_2024_12_29`] with explicit
+    /// actual net/layer catalogues. This proves those references and local Source
+    /// fields, not other board-family closure.
     pub fn canonical_text(
         &self,
         layers: &[AuthoredLayer],
         nets: &[AuthoredNet],
         limits: PcbAuthoringLimits,
     ) -> Result<String, Error> {
-        emit::zone_text(self, layers, nets, limits)
+        self.canonical_text_for_version(KICAD_SOURCE_VERSION_2024_12_29, layers, nets, limits)
+    }
+
+    /// Emit one zone targeting an explicit supported KiCad source revision
+    /// (`20241229`, `20260206`, or `20261031`).
+    pub fn canonical_text_for_version(
+        &self,
+        version: i64,
+        layers: &[AuthoredLayer],
+        nets: &[AuthoredNet],
+        limits: PcbAuthoringLimits,
+    ) -> Result<String, Error> {
+        emit::zone_text(self, version, layers, nets, limits)
     }
 }
 
@@ -1285,6 +1465,7 @@ pub struct AuthoredDimension {
     /// KiCad writes one for every kind but a center mark, which must have
     /// `None`. `None` on another kind writes no `gr_text`.
     pub text: Option<AuthoredDimensionText>,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 /// What the writer reports about a source it wrote.
@@ -1342,6 +1523,7 @@ pub struct AuthoredGroup {
     pub uuid: String,
     pub locked: bool,
     pub members: Vec<String>,
+    pub custom_properties: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1368,6 +1550,12 @@ pub struct AuthoredPcb {
     pub zones: Vec<AuthoredZone>,
     pub rule_areas: Vec<AuthoredRuleArea>,
     pub groups: Vec<AuthoredGroup>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260624`)
+    /// board-level geometric constraints.
+    pub constraints: Vec<AuthoredConstraint>,
+    /// KiCad 11 ([`KICAD_SOURCE_VERSION_2026_10_31`]; upstream format `20260512`)
+    /// board-level net chains (`(net_chains ...)`).
+    pub net_chains: Vec<AuthoredNetChain>,
     pub embedded_files: Vec<AuthoredEmbeddedFile>,
 }
 
@@ -1396,12 +1584,22 @@ impl Default for AuthoredPcb {
             zones: Vec::new(),
             rule_areas: Vec::new(),
             groups: Vec::new(),
+            constraints: Vec::new(),
+            net_chains: Vec::new(),
             embedded_files: Vec::new(),
         }
     }
 }
 
 impl AuthoredPcb {
+    /// Create an empty board targeting an explicit KiCad source format revision.
+    pub fn with_version(version: i64) -> Self {
+        Self {
+            version,
+            ..Self::default()
+        }
+    }
+
     /// The written board. Use [`Self::canonical_text_with_warnings`] to keep
     /// what the writer reports, such as repeated UUIDs.
     pub fn canonical_text(&self, limits: PcbAuthoringLimits) -> Result<String, Error> {

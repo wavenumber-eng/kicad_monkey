@@ -10,10 +10,10 @@ import sys
 from pathlib import Path
 from typing import cast
 
-DEFAULT_KICAD_VERSIONS = ("10.0", "9.0")
+DEFAULT_KICAD_VERSIONS = ("11.0", "10.99", "10.0", "9.0")
 DEFAULT_PLUGIN_NAME = "kicad-cruncher-tools"
 KICAD_EXECUTABLE_NAMES = ("kicad.exe", "kicad-cli.exe", "kicad", "kicad-cli")
-PYTHON_EXECUTABLE_NAMES = ("python.exe", "pythonw.exe", "python3.exe", "python", "python3")
+PYTHON_EXECUTABLE_NAMES = ("python.exe", "python3.exe", "python3", "python", "pythonw.exe")
 EXCLUDED_DIRS = {
     ".git",
     ".mypy_cache",
@@ -148,23 +148,43 @@ def candidate_documents_roots() -> list[Path]:
     return _unique_paths(roots)
 
 
-def candidate_config_roots() -> list[Path]:
-    """Return likely KiCad config roots."""
+CONFIG_DIR_NAMES = ("kicad", "kicad-x")
+
+
+def kicad_path_flavor(path: Path) -> str:
+    """Return 'kicad-x' if the nearest KiCad path component is 'kicad-x', else 'kicad'."""
+    for part in reversed(path.parts):
+        lowered = part.casefold()
+        if lowered == "kicad-x":
+            return "kicad-x"
+        if lowered == "kicad":
+            return "kicad"
+    return "kicad"
+
+
+def candidate_config_roots(*, flavor: str | None = None) -> list[Path]:
+    """Return likely KiCad config roots (stock KiCad and side-by-side KiCad-X)."""
     roots: list[Path] = []
     env_root = os.environ.get("KICAD_CONFIG_HOME")
     if env_root:
-        roots.append(Path(env_root).expanduser())
+        env_path = Path(env_root).expanduser()
+        if flavor is None or kicad_path_flavor(env_path) == flavor:
+            roots.append(env_path)
+    dir_names = (flavor,) if flavor in CONFIG_DIR_NAMES else CONFIG_DIR_NAMES
     if os.name == "nt":
         appdata = os.environ.get("APPDATA")
-        if appdata:
-            roots.append(Path(appdata) / "kicad")
-        roots.append(Path.home() / "AppData" / "Roaming" / "kicad")
+        for dir_name in dir_names:
+            if appdata:
+                roots.append(Path(appdata) / dir_name)
+            roots.append(Path.home() / "AppData" / "Roaming" / dir_name)
     elif sys.platform == "darwin":
-        roots.append(Path.home() / "Library" / "Preferences" / "kicad")
+        for dir_name in dir_names:
+            roots.append(Path.home() / "Library" / "Preferences" / dir_name)
     else:
         xdg_config = os.environ.get("XDG_CONFIG_HOME")
         config_root = Path(xdg_config).expanduser() if xdg_config else Path.home() / ".config"
-        roots.append(config_root / "kicad")
+        for dir_name in dir_names:
+            roots.append(config_root / dir_name)
     return _unique_paths(roots)
 
 
@@ -237,38 +257,60 @@ def _add_env_kicad_install_candidates(candidates: list[Path]) -> None:
 
 
 def _add_windows_kicad_install_candidates(candidates: list[Path]) -> None:
-    local_programs = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "KiCad"
-    _add_kicad_root_and_children(candidates, local_programs)
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    if local_app_data:
+        _add_kicad_root_and_children(candidates, Path(local_app_data) / "Programs" / "KiCad")
 
-    for program_root in (
-        os.environ.get("PROGRAMFILES"),
-        os.environ.get("PROGRAMFILES(X86)"),
-        r"C:\Program Files",
-        r"C:\Program Files (x86)",
-    ):
-        if not program_root:
-            continue
+    program_roots = tuple(
+        root
+        for root in (
+            os.environ.get("PROGRAMFILES"),
+            os.environ.get("PROGRAMFILES(X86)"),
+            r"C:\Program Files",
+            r"C:\Program Files (x86)",
+        )
+        if root
+    )
+    for program_root in program_roots:
         _add_kicad_root_and_children(candidates, Path(program_root) / "KiCad")
+
+    if local_app_data:
+        _add_kicad_root_and_children(
+            candidates, Path(local_app_data) / "Programs" / "Wavenumber" / "KiCad-X"
+        )
+    for program_root in program_roots:
+        _add_kicad_root_and_children(
+            candidates, Path(program_root) / "Wavenumber" / "KiCad-X"
+        )
 
 
 def _add_kicad_root_and_children(candidates: list[Path], root: Path) -> None:
     _add_kicad_install_candidate(candidates, root)
-    if not root.exists():
+    try:
+        if not root.is_dir():
+            return
+        children = list(root.iterdir())
+    except OSError:
         return
-    for child in root.iterdir():
-        if child.is_dir():
-            _add_kicad_install_candidate(candidates, child)
+    for child in children:
+        try:
+            if child.is_dir():
+                _add_kicad_install_candidate(candidates, child)
+        except OSError:
+            continue
 
 
 def _install_version(install_root: Path) -> str:
     return install_root.name
 
 
-def installed_kicad_version(version: str) -> str | None:
+def installed_kicad_version(version: str, *, flavor: str | None = None) -> str | None:
     """Return the first matching KiCad executable version string, if available."""
     executable_names = ("kicad-cli.exe", "kicad-cli") if os.name == "nt" else ("kicad-cli",)
     for install_root in discover_kicad_installs():
         if _install_version(install_root) != version:
+            continue
+        if flavor is not None and kicad_path_flavor(install_root) != flavor:
             continue
         for executable_name in executable_names:
             executable = install_root / "bin" / executable_name
@@ -290,21 +332,68 @@ def installed_kicad_version(version: str) -> str | None:
     return None
 
 
-def find_default_python_interpreter(version: str, current: Path | None = None) -> Path | None:
-    """Find the Python interpreter bundled with the matching KiCad install."""
+def find_default_python_interpreter(
+    version: str,
+    current: Path | None = None,
+    *,
+    flavor: str | None = None,
+) -> Path | None:
+    """Find the Python interpreter for KiCad IPC plugins.
+
+    Prefers an existing configured path, then the bundled Python inside the
+    matching KiCad 9/10 install, and finally falls back to a host Python
+    interpreter (required on KiCad 10.99/11 where bundled Python was removed).
+    """
     if current is not None and current.exists():
-        return current
+        resolved_current = current.resolve()
+        if os.name == "nt" and resolved_current.name.lower() == "pythonw.exe":
+            console_python = resolved_current.with_name("python.exe")
+            if console_python.is_file():
+                return console_python.resolve()
+        return resolved_current
 
     matches: list[Path] = []
     for install_root in discover_kicad_installs():
         if _install_version(install_root) != version:
             continue
+        if flavor is not None and kicad_path_flavor(install_root) != flavor:
+            continue
         bin_dir = install_root / "bin"
         for executable_name in PYTHON_EXECUTABLE_NAMES:
             candidate = bin_dir / executable_name
             if candidate.exists():
-                matches.append(candidate)
-    return matches[0] if matches else None
+                matches.append(candidate.resolve())
+    if matches:
+        return matches[0]
+    return _find_host_python_interpreter()
+
+
+def _find_host_python_interpreter() -> Path | None:
+    """Locate a stable, resolved host Python interpreter (preferring python.exe on Windows)."""
+    base_prefix = Path(sys.base_prefix).resolve()
+    base_candidates = (
+        (base_prefix / "python.exe", base_prefix / "pythonw.exe")
+        if os.name == "nt"
+        else (base_prefix / "bin" / "python3", base_prefix / "bin" / "python")
+    )
+    for candidate in base_candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    for name in PYTHON_EXECUTABLE_NAMES:
+        found = shutil.which(name)
+        if found:
+            candidate = Path(found)
+            if candidate.is_file():
+                return candidate.resolve()
+    if sys.executable:
+        current_exe = Path(sys.executable)
+        if os.name == "nt" and current_exe.name.lower() == "pythonw.exe":
+            console_python = current_exe.with_name("python.exe")
+            if console_python.is_file():
+                return console_python.resolve()
+        if current_exe.is_file():
+            return current_exe.resolve()
+    return None
 
 
 def _unique_paths(paths: list[Path]) -> list[Path]:
@@ -362,9 +451,9 @@ def _unique_targets(targets: list[_PluginInstallTarget]) -> list[_PluginInstallT
     return unique
 
 
-def inspect_api_config(version: str) -> _KiCadApiConfig:
+def inspect_api_config(version: str, *, flavor: str | None = None) -> _KiCadApiConfig:
     """Inspect KiCad IPC API preferences for one KiCad version."""
-    config_path = kicad_common_path(version)
+    config_path = kicad_common_path(version, flavor=flavor)
     if not config_path.exists():
         return _KiCadApiConfig(
             version=version,
@@ -397,11 +486,12 @@ def configure_api(
     enable_api: bool,
     python_interpreter: Path | None,
     dry_run: bool,
+    flavor: str | None = None,
 ) -> list[str]:
     """Configure KiCad IPC API preferences for one KiCad version."""
     if not enable_api and python_interpreter is None:
         return []
-    config_path = kicad_common_path(version)
+    config_path = kicad_common_path(version, flavor=flavor)
     payload = _load_json_object(config_path) if config_path.exists() else {}
     api = payload.get("api", {})
     if not isinstance(api, dict):
@@ -498,22 +588,27 @@ def uninstall_plugin(
     return results
 
 
-def kicad_common_path(version: str) -> Path:
+def kicad_common_path(version: str, *, flavor: str | None = None) -> Path:
     """Return the preferred KiCad common config path for one version."""
-    for root in candidate_config_roots():
+    roots = candidate_config_roots(flavor=flavor)
+    for root in roots:
         candidate = root / version / "kicad_common.json"
         if candidate.exists():
             return candidate
-    roots = candidate_config_roots()
     if not roots:
-        return Path.home() / ".config" / "kicad" / version / "kicad_common.json"
+        dir_name = flavor if flavor in CONFIG_DIR_NAMES else "kicad"
+        return Path.home() / ".config" / dir_name / version / "kicad_common.json"
     return roots[0] / version / "kicad_common.json"
 
 
 def _copy_plugin_tree(source_dir: Path, target_root: Path, target_dir: Path) -> None:
     target_root.mkdir(parents=True, exist_ok=True)
     if target_dir.exists() or target_dir.is_symlink():
-        _remove_existing_target(target_root, target_dir)
+        try:
+            _remove_existing_target(target_root, target_dir)
+        except PermissionError:
+            shutil.copytree(source_dir, target_dir, ignore=_copy_filter, dirs_exist_ok=True)
+            return
     shutil.copytree(source_dir, target_dir, ignore=_copy_filter)
 
 

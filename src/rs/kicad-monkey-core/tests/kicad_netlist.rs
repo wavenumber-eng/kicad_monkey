@@ -297,3 +297,105 @@ fn descriptor(path: &str, kind: SourceKind, slot: u32, bytes: &[u8]) -> SourceBu
         source_bytes: bytes.len().to_string().into(),
     }
 }
+
+#[test]
+fn multi_unit_component_across_root_and_natural_numbered_subsheets_uses_lowest_page() {
+    let project = b"{}".to_vec();
+    let root = br#"(kicad_sch
+      (uuid root-doc)
+      (lib_symbols
+        (symbol "Demo:Dual"
+          (symbol "Demo:Dual_1_1"
+            (pin passive line (at 0 0 0) (name "A") (number "1")))
+          (symbol "Demo:Dual_2_1"
+            (pin passive line (at 0 0 0) (name "B") (number "2")))))
+      (sheet (uuid s-p210)
+        (property "Sheetname" "P2_10")
+        (property "Sheetfile" "p210.kicad_sch")
+        (instances (project "" (path "/root-doc" (page "2.10")))))
+      (sheet (uuid s-p22)
+        (property "Sheetname" "P2_2")
+        (property "Sheetfile" "p22.kicad_sch")
+        (instances (project "" (path "/root-doc" (page "2.2")))))
+      (sheet (uuid s-unnumbered)
+        (property "Sheetname" "UNNUM")
+        (property "Sheetfile" "unnum.kicad_sch"))
+      (symbol (lib_id "Demo:Dual") (at 0 0 0) (unit 1) (uuid u-root)
+        (property "Reference" "U1")
+        (property "Value" "Dual")
+        (property "DESCRIPTION" "Case-insensitive desc"))
+      (sheet_instances (path "/" (page "1"))))"#
+        .to_vec();
+    let p210 = br#"(kicad_sch
+      (uuid p210-doc)
+      (lib_symbols
+        (symbol "Demo:Dual"
+          (symbol "Demo:Dual_1_1"
+            (pin passive line (at 0 0 0) (name "A") (number "1")))
+          (symbol "Demo:Dual_2_1"
+            (pin passive line (at 0 0 0) (name "B") (number "2")))))
+      (symbol (lib_id "Demo:Dual") (at 0 0 0) (unit 2) (uuid u-sub-p210)
+        (property "Reference" "U1") (property "Value" "Dual"))
+      (symbol (lib_id "Demo:Dual") (at 10 0 0) (unit 1) (uuid u2-p210)
+        (property "Reference" "U2") (property "Value" "Dual")))"#
+        .to_vec();
+    let p22 = br#"(kicad_sch
+      (uuid p22-doc)
+      (lib_symbols
+        (symbol "Demo:Dual"
+          (symbol "Demo:Dual_1_1"
+            (pin passive line (at 0 0 0) (name "A") (number "1")))
+          (symbol "Demo:Dual_2_1"
+            (pin passive line (at 0 0 0) (name "B") (number "2")))))
+      (symbol (lib_id "Demo:Dual") (at 10 0 0) (unit 2) (uuid u2-p22)
+        (property "Reference" "U2") (property "Value" "Dual")))"#
+        .to_vec();
+    let unnum = br#"(kicad_sch
+      (uuid unnum-doc)
+      (lib_symbols
+        (symbol "Demo:Dual"
+          (symbol "Demo:Dual_1_1"
+            (pin passive line (at 0 0 0) (name "A") (number "1")))
+          (symbol "Demo:Dual_2_1"
+            (pin passive line (at 0 0 0) (name "B") (number "2")))))
+      (symbol (lib_id "Demo:Dual") (at 20 0 0) (unit 2) (uuid u3-unnum)
+        (property "Reference" "U3") (property "Value" "Dual")))"#
+        .to_vec();
+
+    let buffers = vec![project, root, p210, p22, unnum];
+    let manifest = SourceBundleManifestA0 {
+        project_path: Some("demo.kicad_pro".to_owned()),
+        root_schematic_path: "root.kicad_sch".to_owned(),
+        schema: "kicad_monkey.source_bundle_manifest.a0".to_owned(),
+        sources: vec![
+            descriptor("demo.kicad_pro", SourceKind::Project, 0, &buffers[0]),
+            descriptor("root.kicad_sch", SourceKind::Schematic, 1, &buffers[1]),
+            descriptor("p210.kicad_sch", SourceKind::Schematic, 2, &buffers[2]),
+            descriptor("p22.kicad_sch", SourceKind::Schematic, 3, &buffers[3]),
+            descriptor("unnum.kicad_sch", SourceKind::Schematic, 4, &buffers[4]),
+        ],
+        type_: "kicad_monkey.source_bundle_manifest".to_owned(),
+        version: "a0".to_owned(),
+    };
+    let bundle = SourceBundle::from_manifest(manifest, buffers).expect("bundle");
+    let index = SchematicBundleIndex::build(&bundle).expect("index");
+    let netlist = build_kicad_netlist(&index, None).expect("netlist");
+
+    // U1 spans root (page 1) and p210 (page 2.10) -> root must be primary!
+    let u1 = netlist
+        .components
+        .iter()
+        .find(|c| c.reference == "U1")
+        .expect("U1");
+    assert_eq!(u1.sheet_path_names, "/");
+    assert_eq!(u1.description, "Case-insensitive desc");
+    assert!(!u1.fields.contains_key("DESCRIPTION"));
+
+    // U2 spans p210 (page 2.10) and p22 (page 2.2) -> natural-numeric 2.2 < 2.10!
+    let u2 = netlist
+        .components
+        .iter()
+        .find(|c| c.reference == "U2")
+        .expect("U2");
+    assert_eq!(u2.sheet_path_names, "/P2_2/");
+}

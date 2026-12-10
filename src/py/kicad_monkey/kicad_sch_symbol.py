@@ -202,8 +202,17 @@ class SchSymbol:
     mirror: Optional[str] = None  # "x", "y", or None
 
     unit: int = 1
-    convert: int = 1  # Style variant (1=normal, 2=De Morgan)
+    convert: int = 1  # Effective body style (1=normal, 2=De Morgan, 0=common/unfiltered)
     body_style: Optional[int] = field(default=None, kw_only=True)  # KiCad 10
+    _body_style_tokens: Optional[List[tuple[str, int]]] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    _parsed_convert: Optional[int] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    _parsed_body_style: Optional[int] = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
 
     # Flags
     exclude_from_sim: bool = False
@@ -232,6 +241,17 @@ class SchSymbol:
     _unknown_sexp: List[Any] = field(default_factory=list, repr=False, compare=False, kw_only=True)
     _raw_sexp: Optional[list] = field(default=None, repr=False)
 
+    def __post_init__(self) -> None:
+        if self._body_style_tokens is None:
+            if self.body_style is not None and self.convert == 1:
+                self.convert = self.body_style
+        elif (
+            self.body_style is not None
+            and self.body_style != self._parsed_body_style
+            and self.convert == self._parsed_convert
+        ):
+            self.convert = self.body_style
+
     @classmethod
     def from_sexp(cls, sexp: list) -> 'SchSymbol':
         """Parse from (symbol (lib_id "...") (at X Y A) ...)."""
@@ -252,9 +272,27 @@ class SchSymbol:
         mirror = mirror_elem[1] if mirror_elem and len(mirror_elem) > 1 else None
 
         unit = int(reader.take_value('unit', 1))
-        convert = int(reader.take_value('convert', 1))
-        body_style_val = reader.take_value('body_style')
-        body_style = int(body_style_val) if body_style_val is not None else None
+        # Match KiCad's SCH_IO_KICAD_SEXPR_PARSER::parseSchematicSymbol
+        # (sch_io_kicad_sexpr_parser.cpp:3757-3761): both `convert` and
+        # `body_style` call SetBodyStyle in authored order (default 1, last
+        # declaration wins, preserving 0 verbatim).
+        convert = 1
+        body_style: Optional[int] = None
+        body_style_tokens: List[tuple[str, int]] = []
+        for child in sexp[1:]:
+            if isinstance(child, list) and len(child) >= 2:
+                tag = child[0]
+                if tag == 'convert':
+                    val = int(child[1])
+                    convert = val
+                    body_style_tokens.append(('convert', val))
+                elif tag == 'body_style':
+                    val = int(child[1])
+                    body_style = val
+                    convert = val
+                    body_style_tokens.append(('body_style', val))
+        reader.take_all('convert')
+        reader.take_all('body_style')
 
         # Flags
         efs_val = reader.take_value('exclude_from_sim', 'no')
@@ -306,6 +344,9 @@ class SchSymbol:
             lib_id=lib_id, lib_name=lib_name,
             at_x=at_x, at_y=at_y, at_angle=at_angle, mirror=mirror,
             unit=unit, convert=convert, body_style=body_style,
+            _body_style_tokens=body_style_tokens,
+            _parsed_convert=convert,
+            _parsed_body_style=body_style,
             exclude_from_sim=exclude_from_sim,
             in_bom=in_bom, on_board=on_board, in_pos_files=in_pos_files, dnp=dnp,
             fields_autoplaced=fields_autoplaced,
@@ -335,11 +376,42 @@ class SchSymbol:
 
         result.append(['unit', self.unit])
 
-        if self.body_style is not None:
-            result.append(['body_style', self.body_style])
-
-        if self.convert != 1:
-            result.append(['convert', self.convert])
+        if (
+            self._body_style_tokens is not None
+            and self.convert == self._parsed_convert
+            and self.body_style == self._parsed_body_style
+        ):
+            if self._body_style_tokens != [('convert', 1)]:
+                for tag, val in self._body_style_tokens:
+                    result.append([tag, val])
+        elif self._body_style_tokens is not None:
+            # Post-parse mutation: emit updated fields without letting a stale
+            # sibling alias override them on re-parse.
+            body_style_changed = self.body_style != self._parsed_body_style
+            convert_changed = self.convert != self._parsed_convert
+            if body_style_changed and convert_changed:
+                if self.body_style is not None:
+                    result.append(['body_style', self.body_style])
+                    if self.convert != self.body_style:
+                        result.append(['convert', self.convert])
+                elif self.convert != 1:
+                    result.append(['convert', self.convert])
+            elif body_style_changed:
+                if self.body_style is not None:
+                    result.append(['body_style', self.body_style])
+                elif self.convert != 1:
+                    result.append(['convert', self.convert])
+            elif self.body_style is not None:
+                result.append(['body_style', self.convert])
+            elif self.convert != 1:
+                result.append(['convert', self.convert])
+        else:
+            if self.body_style is not None:
+                result.append(['body_style', self.body_style])
+                if self.convert != self.body_style:
+                    result.append(['convert', self.convert])
+            elif self.convert != 1:
+                result.append(['convert', self.convert])
 
         result.append(['exclude_from_sim', 'yes' if self.exclude_from_sim else 'no'])
         result.append(['in_bom', 'yes' if self.in_bom else 'no'])

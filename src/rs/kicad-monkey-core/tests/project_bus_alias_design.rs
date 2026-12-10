@@ -53,12 +53,12 @@ fn project_aliases_override_legacy_and_keep_unrelated_legacy_aliases() {
     assert_eq!(merged_net_count(&unrelated), 2);
 }
 
-/// Two project aliases that refer to each other no longer stop connectivity:
-/// the repeat is one scalar bus member, and every net compiles.
+/// Two project aliases that refer to each other via nested groups no longer
+/// stop connectivity: the repeat is one scalar bus member, and every net compiles.
 #[test]
 fn project_origin_alias_cycle_compiles() {
     let bundle = modified_fixture_bundle(
-        serde_json::json!({"CTRL": ["SECOND"], "SECOND": ["CTRL"]}),
+        serde_json::json!({"CTRL": ["{SECOND}"], "SECOND": ["{CTRL}"]}),
         &[],
     );
     let index =
@@ -67,10 +67,12 @@ fn project_origin_alias_cycle_compiles() {
     assert!(!design.nets.is_empty());
 }
 
-/// `bus_alias/cycle`: `CTRL` lists `CYCLE`, which lists `CTRL`. The
-/// terminal-bearing members keep KiCad's nets (its CLI 10.0.8 netlist in
-/// `reference_output/`), and each bus that chose `{CTRL}` reports one
-/// `bus_alias_cycle` warning on its label.
+/// `bus_alias/cycle`: `CTRL` lists bare `CYCLE`, which lists bare `CTRL`.
+/// Matching KiCad (`eeschema/sch_connection.cpp:184-205`), bare alias members
+/// are plain nets rather than nested aliases, so `{CTRL}` expands to
+/// `CTRL_A`, `CTRL_B`, `CYCLE` with no cycle warning and matches the kicad-cli
+/// oracle. A group-wrapped alias cycle (`{CYCLE}` -> `{CTRL}`) still reports
+/// `bus_alias_cycle` without looping.
 #[test]
 fn bus_alias_cycle_fixture_matches_the_kicad_oracle_and_reports_the_cycle() {
     let compilation = KiCadSchematicCompilation::build(case_bundle(CYCLE, "bus-alias-cycle"))
@@ -110,9 +112,53 @@ fn bus_alias_cycle_fixture_matches_the_kicad_oracle_and_reports_the_cycle() {
         .iter()
         .filter(|row| row.severity() != KiCadDiagnosticSeverity::Info)
         .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 2, "{rows:#?}");
-    for row in &rows {
-        assert_eq!(row.code, KiCadDiagnosticCode::BusAliasCycle);
+    assert!(rows.is_empty(), "bare alias members do not loop: {rows:#?}");
+}
+
+#[test]
+fn group_wrapped_bus_alias_cycle_breaks_cleanly_and_reports_diagnostic() {
+    let group_compilation = KiCadSchematicCompilation::build(modified_fixture_bundle(
+        serde_json::json!({
+            "CTRL": ["CTRL_A", "CTRL_B", "{CYCLE}"],
+            "CYCLE": ["{CTRL}"],
+        }),
+        &[],
+    ))
+    .expect("group-wrapped alias cycle compiles");
+    let mut group_nets = group_compilation
+        .scalar()
+        .nets
+        .iter()
+        .filter(|net| !net.terminals.is_empty())
+        .map(|net| (net.name.as_str(), terminal_refs(net)))
+        .collect::<Vec<_>>();
+    group_nets.sort();
+    assert_eq!(
+        group_nets,
+        [
+            ("/CTRL_A", vec!["TP1.1".to_owned(), "TP101.1".to_owned()]),
+            ("/CTRL_B", vec!["TP102.1".to_owned(), "TP2.1".to_owned()]),
+        ]
+    );
+    let cycle_rows = group_compilation
+        .diagnostics()
+        .iter()
+        .filter(|row| row.code == KiCadDiagnosticCode::BusAliasCycle)
+        .collect::<Vec<_>>();
+    assert_eq!(cycle_rows.len(), 2, "{cycle_rows:#?}");
+    let mut cycle_sources = cycle_rows
+        .iter()
+        .map(|row| row.source_path.as_str())
+        .collect::<Vec<_>>();
+    cycle_sources.sort_unstable();
+    assert_eq!(
+        cycle_sources,
+        [
+            "project-bus-alias/member_sheet.kicad_sch",
+            "project-bus-alias/project_bus_alias_hierarchy.kicad_sch",
+        ]
+    );
+    for row in &cycle_rows {
         assert_eq!(row.severity(), KiCadDiagnosticSeverity::Warning);
         assert_eq!(row.object_kind, "label");
         assert!(row.object_uuid.is_some());
@@ -125,17 +171,6 @@ fn bus_alias_cycle_fixture_matches_the_kicad_oracle_and_reports_the_cycle() {
         );
         assert!(!row.code.concerns_drawing());
     }
-    assert_eq!(
-        rows.iter()
-            .map(|row| row.source_path.as_str())
-            .collect::<std::collections::BTreeSet<_>>(),
-        [
-            "bus-alias-cycle/bus_alias_cycle.kicad_sch",
-            "bus-alias-cycle/member_sheet.kicad_sch",
-        ]
-        .into_iter()
-        .collect()
-    );
 }
 
 fn merged_net_count(bundle: &SourceBundle) -> usize {

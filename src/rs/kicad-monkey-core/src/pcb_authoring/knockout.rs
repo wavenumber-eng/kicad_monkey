@@ -457,6 +457,7 @@ mod tests {
             },
             render_cache: None,
             uuid: "00000000-0000-4000-8000-000000000101".into(),
+            custom_properties: Default::default(),
         }
     }
     fn cache(text: &str, regions: &[Region]) -> TextRenderCache {

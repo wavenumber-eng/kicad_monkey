@@ -28,6 +28,7 @@ from kicad_monkey.fab.virtual import (
     canonical_virtual_layer_key,
     clear_baked_virtual_layers,
     detect_user_layer_collisions,
+    detect_virtual_parameters,
     normalize_vdoc_preset,
     resolve_vdoc_preset_layer_map,
 )
@@ -43,6 +44,7 @@ from kicad_cruncher.kicad_cruncher_pcb_clean import (
     apply_pcb_clean_to_board,
     build_pcb_clean_config,
     is_footprint_library_target,
+    pcb_clean_operations_on_board,
 )
 from kicad_cruncher.kicad_cruncher_vdoc_config import (
     DEFAULT_VDOC_PCB_LAYERS,
@@ -53,6 +55,12 @@ from kicad_cruncher.kicad_cruncher_vdoc_config import (
     write_default_vdoc_config,
 )
 from kicad_cruncher.kicad_cruncher_vdoc_footprint import run_vdoc_footprint_library
+from kicad_cruncher.kicad_cruncher_vdoc_params import (
+    clean_pcb_sexp_in_place,
+    stamp_virtual_params_to_pcb,
+    stamp_virtual_params_to_project_schematics,
+    stamp_virtual_params_to_sexp,
+)
 from kicad_cruncher.kicad_cruncher_virtual_layers_config import (
     VirtualLayerSettings,
     build_virtual_layer_options,
@@ -371,13 +379,15 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
     from kicad_cruncher.kicad_cruncher_cache import PersistentAssemblyHlrCache, command_cache
     from kicad_cruncher.kicad_cruncher_live_ipc import (
         LiveIpcError,
+        _retry_while_kicad_busy,
         connect_live_kicad,
+        create_bounded_backup_dir,
         live_json_envelope,
         open_live_board,
     )
     from kicad_cruncher.kicad_cruncher_vdoc_ipc import (
         FAB_OUTLINE_LAYERS,
-        apply_live_vdoc,
+        apply_live_vdoc_detailed,
         plan_live_vdoc,
         render_footprint_vdoc,
     )
@@ -386,7 +396,6 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
     try:
         incompatible = (
             ("init_config", "--init-config"),
-            ("preset", "--preset"),
             ("clean_only", "--clean-only"), ("clear_only", "--clear-only"),
             ("no_clear", "--no-clear"), ("filter", "--filter"),
         )
@@ -394,9 +403,6 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
             if getattr(args, attribute, None):
                 raise ValueError(f"{option} cannot be used with --live")
         reload_board = bool(getattr(args, "reload", False))
-        want_clean = getattr(args, "clean", None) is True
-        if want_clean and not reload_board and not getattr(args, "output", None) and not getattr(args, "dry_run", False):
-            raise ValueError("--clean in --live mode requires --reload, --output, or --dry-run")
         if reload_board and (getattr(args, "dry_run", False) or getattr(args, "output", None)):
             raise ValueError("--reload cannot be combined with --dry-run or --output")
 
@@ -423,6 +429,23 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
                 expected_target=expected_target,
                 socket_path=socket_path,
             )
+            if reload_board and snapshot.is_dirty:
+                # Save unsaved KiCad edits first (after backing up the prior on-disk copy)
+                # so KiCad's save-time normalization (version/render_cache) is captured in
+                # the snapshot before planning and reload verification.
+                if snapshot.disk_bytes:
+                    pre_dir = create_bounded_backup_dir(snapshot.board_path, tag="vdoc-presave")
+                    (pre_dir / f"pre-save__{snapshot.board_path.name}").write_bytes(
+                        snapshot.disk_bytes
+                    )
+                if not as_json:
+                    ui.step_info("Saving open PCB before reload...", snapshot.board_path.name)
+                _retry_while_kicad_busy(snapshot.board.save)
+                snapshot = open_live_board(
+                    session,
+                    expected_target=expected_target,
+                    socket_path=socket_path,
+                )
             board = snapshot.board
             pcb_path = snapshot.board_path
             stem = snapshot.project_path.stem if snapshot.project_path is not None else pcb_path.stem
@@ -434,52 +457,37 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
                 config_arg=getattr(args, "config", None),
                 dry_run=True,
             )
+            clean_flag = getattr(args, "clean", None)
+            want_clean = vdoc_cfg.clean.enabled if clean_flag is None else bool(clean_flag)
+            cli_preset = getattr(args, "preset", None)
             keys = _split_csv(getattr(args, "layers", None))
-            if keys and getattr(args, "outlines_only", False):
+            outlines_only = bool(getattr(args, "outlines_only", False))
+            if keys and outlines_only:
                 raise ValueError("--outlines-only/--fab-only cannot be combined with --layers")
             mappings = _parse_map_args(getattr(args, "map", None))
-            if keys or mappings:
-                layer_map = _resolve_layer_map(
-                    cli_preset=None,
-                    cli_map=mappings,
-                    cli_layers=keys,
-                    config_preset=vdoc_cfg.layer_preset,
-                    config_layers=vdoc_cfg.layers,
-                )
-                bake_layer_map = _expand_pair_layer_map(
-                    layer_map,
-                    cli_map=mappings,
-                    config_layers=vdoc_cfg.layers,
-                    cli_preset=None,
-                    config_preset=vdoc_cfg.layer_preset,
-                )
-            else:
-                layer_map = FAB_OUTLINE_LAYERS
-                bake_layer_map = FAB_OUTLINE_LAYERS
+            if outlines_only:
+                keys = ["ASSEMBLY_OUTLINES_TOP", "ASSEMBLY_OUTLINES_BOTTOM"]
+            layer_map = _resolve_layer_map(
+                cli_preset=cli_preset,
+                cli_map=mappings,
+                cli_layers=keys,
+                config_preset=vdoc_cfg.layer_preset,
+                config_layers=vdoc_cfg.layers,
+            )
+            bake_layer_map = _expand_pair_layer_map(
+                layer_map,
+                cli_map=mappings,
+                config_layers=vdoc_cfg.layers,
+                cli_preset=cli_preset,
+                config_preset=vdoc_cfg.layer_preset,
+            )
 
             is_dry_run = bool(getattr(args, "dry_run", False))
             output_arg = getattr(args, "output", None)
-            if (
-                not is_dry_run
-                and not output_arg
-                and not reload_board
-                and any(key != "CUTOUTS" for key in layer_map)
-            ):
-                raise ValueError(
-                        "This KiCad IPC build does not persist new footprint children. "
-                        "Use --live --reload, --live --output, or --live --dry-run for footprint-owned graphics."
-                    )
             if output_arg:
                 output_preview = Path(output_arg).resolve()
                 if output_preview == pcb_path or output_preview.suffix.lower() != ".kicad_pcb":
                     raise ValueError("--live --output requires a separate .kicad_pcb path")
-            if not is_dry_run and not output_arg and not reload_board:
-                enabled_layers = set(snapshot.enabled_layers)
-                missing = sorted({layer for layer in layer_map.values() if layer not in enabled_layers})
-                if missing:
-                    raise ValueError(
-                        f"Enable {', '.join(missing)} on the open PCB before running live vdoc"
-                    )
 
             kcr_cache, _ = command_cache(
                 getattr(args, "cache_dir", None),
@@ -506,24 +514,77 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
                 )
 
             cleaned_counts: dict[str, int] | None = None
+            hidden_fields_by_fp_uuid: dict[str, set[str]] | None = None
+            stamped_pcb_counts: dict[str, int] | None = None
+            stamped_sch_counts: dict[str, object] | None = None
+            stamped_by_fp_uuid: dict[str, dict[str, str]] | None = None
             revised_override: str | None = None
+            baseline_source: str | None = None
+            clean_ops: list[dict[str, object]] = []
+            want_stamp = bool(getattr(args, "stamp_params", False))
+            sync_sch = want_stamp and not bool(getattr(args, "no_sync_sch", False))
+            detected_params: dict[str, dict[str, str]] = {}
+            if want_stamp:
+                view_for_params = (
+                    snapshot.to_pcb().fab(variant=getattr(args, "variant", None)).view()
+                )
+                detected_params = detect_virtual_parameters(view_for_params, vopts)
+
             if want_clean:
-                cleaned_pcb = snapshot.to_pcb()
-                cleaned_counts = _run_shared_clean(cleaned_pcb, vdoc_cfg.clean, layer_map)
-                cleaned_source = cleaned_pcb.to_string()
+                include_layers = _expand_clean_layers(vdoc_cfg.clean, layer_map)
+                if include_layers:
+                    pcb_clean_cfg = build_pcb_clean_config(
+                        include_layers=include_layers,
+                        exclude_layers=vdoc_cfg.clean.exclude_layers,
+                        user_layers=vdoc_cfg.clean.reset_user_layer_names,
+                        footprint_graphics=vdoc_cfg.clean.footprint_graphics,
+                        board_graphics=vdoc_cfg.clean.board_graphics,
+                        generated_graphics=vdoc_cfg.clean.generated_graphics,
+                        reference_fields=vdoc_cfg.clean.hide_reference_fields,
+                        value_fields=vdoc_cfg.clean.hide_value_fields,
+                    )
+                    clean_ops = pcb_clean_operations_on_board(snapshot.to_pcb(), pcb_clean_cfg)
+
+            is_direct_ipc = not is_dry_run and not output_arg and not reload_board
+            if (want_clean or want_stamp) and not is_direct_ipc:
                 from kicad_cruncher.kicad_cruncher_live_ipc import sha256_text
 
-                cleaned_plan = replace(plan, snapshot_sha256=sha256_text(cleaned_source))
-                revised_override = render_footprint_vdoc(cleaned_source, cleaned_plan)
+                working_source = source
+                if want_clean:
+                    working_source, cleaned_counts, hidden_fields_by_fp_uuid = (
+                        clean_pcb_sexp_in_place(working_source, clean_ops)
+                    )
+                baseline_source = working_source
+
+                if want_stamp:
+                    working_source, stamped_pcb_counts, stamped_by_fp_uuid = (
+                        stamp_virtual_params_to_sexp(working_source, detected_params)
+                    )
+
+                has_cleaned = bool(cleaned_counts and any(cleaned_counts.values()))
+                has_stamped = bool(
+                    stamped_pcb_counts and stamped_pcb_counts["properties_added"] > 0
+                )
+                if has_cleaned or has_stamped:
+                    working_plan = replace(plan, snapshot_sha256=sha256_text(working_source))
+                    revised_override = render_footprint_vdoc(working_source, working_plan)
 
             count = sum(len(group.graphics) for group in plan.groups)
             if not as_json:
+                if cleaned_counts is not None:
+                    ui.step_ok("Cleaned doc layers", _format_clean_summary(cleaned_counts))
                 for layer, name in plan.layer_names.items():
                     ui.step_info(layer, name)
                 for group in plan.groups:
                     ui.step_info(
                         group.name.removeprefix("Virtual_"),
                         f"{len(group.graphics)} graphics on {group.layer}",
+                    )
+                if stamped_pcb_counts is not None:
+                    ui.step_info(
+                        "PCB virtual params",
+                        f"+{stamped_pcb_counts['properties_added']} hidden property(s) "
+                        f"across {stamped_pcb_counts['footprints_updated']} footprint(s)",
                     )
             summary: dict[str, object] = {
                 "board": str(pcb_path),
@@ -540,21 +601,42 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
             }
             if cleaned_counts is not None:
                 summary["cleaned"] = cleaned_counts
+            if stamped_pcb_counts is not None:
+                summary["stamped_pcb_params"] = stamped_pcb_counts
             if is_dry_run:
+                if sync_sch:
+                    stamped_sch_counts = stamp_virtual_params_to_project_schematics(
+                        pcb_path, detected_params, dry_run=True
+                    )
+                    summary["stamped_schematic_params"] = stamped_sch_counts
                 summary["mode"] = "dry_run"
                 if as_json:
-                    print(json.dumps(live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary), indent=2))
+                    print(
+                        json.dumps(
+                            live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary),
+                            indent=2,
+                        )
+                    )
                 else:
                     ui.step_ok("Live vdoc preview", f"{count} Fab graphics")
             elif output_arg:
                 output = Path(output_arg).resolve()
-                rendered = revised_override if revised_override is not None else render_footprint_vdoc(source, plan)
+                rendered = (
+                    revised_override
+                    if revised_override is not None
+                    else render_footprint_vdoc(source, plan)
+                )
                 with output.open("x", encoding="utf-8", newline="\n") as file:
                     file.write(rendered)
                 summary["mode"] = "output"
                 summary["output"] = str(output)
                 if as_json:
-                    print(json.dumps(live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary), indent=2))
+                    print(
+                        json.dumps(
+                            live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary),
+                            indent=2,
+                        )
+                    )
                 else:
                     ui.step_ok("Footprint-owned vdoc copy", str(output))
             elif reload_board:
@@ -568,23 +650,121 @@ def _cmd_live_vdoc(args: argparse.Namespace, ui: CruncherUI) -> int:
                     timeout_ms=timeout_ms,
                     snapshot=snapshot,
                     revised_override=revised_override,
+                    baseline_source=baseline_source,
+                    stamped_properties=stamped_by_fp_uuid or None,
+                    hidden_fields=hidden_fields_by_fp_uuid or None,
                 )
+                if sync_sch:
+                    stamped_sch_counts = stamp_virtual_params_to_project_schematics(
+                        pcb_path, detected_params, dry_run=False
+                    )
+                    summary["stamped_schematic_params"] = stamped_sch_counts
                 summary["mode"] = "reload"
                 summary["written_graphics"] = written
                 summary["backup"] = str(backup)
                 if as_json:
-                    print(json.dumps(live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary), indent=2))
+                    print(
+                        json.dumps(
+                            live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary),
+                            indent=2,
+                        )
+                    )
                 else:
                     ui.step_ok("Footprint-owned vdoc reloaded", f"{written} graphics")
+                    if stamped_sch_counts is not None:
+                        sch_added = stamped_sch_counts.get("properties_added", 0)
+                        sch_syms = stamped_sch_counts.get("symbols_updated", 0)
+                        locked = stamped_sch_counts.get("locked_sheets", [])
+                        if sch_added:
+                            ui.step_ok(
+                                "Schematic params synced",
+                                f"+{sch_added} hidden property(s) across {sch_syms} symbol(s)",
+                            )
+                        if isinstance(locked, list) and locked:
+                            ui.step_warn(
+                                "Schematic sheets locked in Eeschema (skipped):",
+                                ", ".join(str(s) for s in locked),
+                            )
                     ui.step_info("PCB undo history cleared. Backup", str(backup))
             else:
-                written = apply_live_vdoc(board, plan)
+                live_source = source
+                live_plan = plan
+                if want_clean and clean_ops:
+                    from kicad_cruncher.kicad_cruncher_live_ipc import sha256_text
+                    from kicad_cruncher.kicad_cruncher_pcb_clean_ipc import clean_live_pcb
+
+                    clean_res = clean_live_pcb(board, live_source, clean_ops, apply=True)
+                    summary["cleaned_live"] = clean_res
+                    live_source = str(board.get_as_string())
+                    live_plan = replace(plan, snapshot_sha256=sha256_text(live_source))
+                    if not as_json:
+                        ui.step_ok("Cleaned doc layers", str(clean_res.get("status", "applied")))
+                ipc_res = apply_live_vdoc_detailed(
+                    board,
+                    live_plan,
+                    source=live_source,
+                    detected_params=detected_params if want_stamp else None,
+                )
+                if want_stamp:
+                    summary["stamped_pcb_params"] = {
+                        "footprints_updated": ipc_res.stamped_footprints,
+                        "properties_added": ipc_res.stamped_properties,
+                    }
+                    if ipc_res.params_note:
+                        summary["stamped_pcb_params_note"] = ipc_res.params_note
+                if sync_sch:
+                    stamped_sch_counts = stamp_virtual_params_to_project_schematics(
+                        pcb_path, detected_params, dry_run=False
+                    )
+                    summary["stamped_schematic_params"] = stamped_sch_counts
                 summary["mode"] = "ipc"
-                summary["written_graphics"] = written
+                summary["written_graphics"] = ipc_res.graphics_written
+                summary["removed_groups"] = ipc_res.removed_groups
+                summary["removed_graphics"] = ipc_res.removed_graphics
+                if ipc_res.enabled_layers:
+                    summary["enabled_layers"] = list(ipc_res.enabled_layers)
                 if as_json:
-                    print(json.dumps(live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary), indent=2))
+                    print(
+                        json.dumps(
+                            live_json_envelope("kicad_cruncher.vdoc.live.a0", payload=summary),
+                            indent=2,
+                        )
+                    )
                 else:
-                    ui.step_ok("Live vdoc applied", f"{written} graphics in the open editor")
+                    if ipc_res.enabled_layers:
+                        ui.step_ok(
+                            "Enabled KiCad layers",
+                            ", ".join(ipc_res.enabled_layers),
+                        )
+                    ui.step_ok(
+                        "Live vdoc applied",
+                        f"{ipc_res.graphics_written} graphics in the open editor (Ctrl+Z to undo)",
+                    )
+                    if want_stamp:
+                        if ipc_res.stamped_properties:
+                            ui.step_ok(
+                                "PCB virtual params",
+                                f"+{ipc_res.stamped_properties} hidden property(s) "
+                                f"across {ipc_res.stamped_footprints} footprint(s)",
+                            )
+                        elif ipc_res.params_note:
+                            ui.step_warn("PCB virtual params", ipc_res.params_note)
+                        else:
+                            ui.step_info("PCB virtual params", "already stamped")
+                    if stamped_sch_counts is not None:
+                        sch_added = stamped_sch_counts.get("properties_added", 0)
+                        sch_syms = stamped_sch_counts.get("symbols_updated", 0)
+                        locked = stamped_sch_counts.get("locked_sheets", [])
+                        if sch_added:
+                            ui.step_ok(
+                                "Schematic params synced",
+                                f"+{sch_added} hidden property(s) across {sch_syms} symbol(s)",
+                            )
+                        if isinstance(locked, list) and locked:
+                            ui.step_warn(
+                                "Schematic sheets locked in Eeschema (skipped):",
+                                ", ".join(str(s) for s in locked),
+                            )
     except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
         if as_json:
             print(json.dumps(live_json_envelope("kicad_cruncher.vdoc.live.a0", status="error", error=str(exc)), indent=2))
@@ -818,6 +998,18 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
             target=lr.kicad_layer,
         )
 
+    want_stamp_file = bool(getattr(args, "stamp_params", False))
+    sync_sch_file = want_stamp_file and not bool(getattr(args, "no_sync_sch", False))
+    detected_file_params: dict[str, dict[str, str]] = {}
+    if want_stamp_file:
+        detected_file_params = detect_virtual_parameters(fab_view, vopts)
+        stamped_pcb = stamp_virtual_params_to_pcb(pcb, detected_file_params)
+        ui.step_ok(
+            "PCB virtual params",
+            f"+{stamped_pcb['properties_added']} hidden property(s) "
+            f"across {stamped_pcb['footprints_updated']} footprint(s)",
+        )
+
     if dry_run:
         log.info("Dry run complete (%d total item(s)); board not modified.", total_written)
         ui.summary_banner(
@@ -832,6 +1024,23 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
     _save_pcb_with_optional_backup(
         pcb, pcb_path=pcb_path, out_path=out_path, backup=do_backup, ui=ui
     )
+    if sync_sch_file:
+        sch_res = stamp_virtual_params_to_project_schematics(
+            pcb_path, detected_file_params, dry_run=False
+        )
+        sch_added = sch_res.get("properties_added", 0)
+        sch_syms = sch_res.get("symbols_updated", 0)
+        locked = sch_res.get("locked_sheets", [])
+        if sch_added:
+            ui.step_ok(
+                "Schematic params synced",
+                f"+{sch_added} hidden property(s) across {sch_syms} symbol(s)",
+            )
+        if isinstance(locked, list) and locked:
+            ui.step_warn(
+                "Schematic sheets locked in Eeschema (skipped):",
+                ", ".join(str(s) for s in locked),
+            )
     log.info("Wrote baked KiCad PCB (%d item(s)): %s", total_written, out_path)
     ui.summary_banner(
         "Virtual Doc",
@@ -876,7 +1085,7 @@ def register_parser(
     add_live_arguments(
         parser,
         include_reload=True,
-        live_help="Refresh generated Fab layers on the open PCB through KiCad IPC",
+        live_help="Refresh virtual documentation layers on the open PCB through KiCad IPC",
         reload_help="Save, apply the verified footprint-owned bake, and reload the PCB (clears undo)",
     )
     add_cache_arguments(parser)
@@ -896,9 +1105,10 @@ def register_parser(
         choices=["fab", "fab-outlines", "fab_outlines", "user-only", "user_only"],
         default=None,
         help=(
-            "Target layer layout preset: fab (default: F.Fab/B.Fab get outlines+designators), "
-            "fab-outlines (F.Fab/B.Fab get outlines only, designators on User.6/7), "
-            "or user-only (all virtual layers on User.1..User.9)"
+            "Target layer layout preset: user-only (board default: all virtual layers on "
+            "named User.1..User.9), fab-outlines (F.Fab/B.Fab get outlines only, "
+            "designators on User.6/7), or fab (standalone footprint default: "
+            "F.Fab/B.Fab get outlines+designators)"
         ),
     )
     parser.add_argument(
@@ -912,7 +1122,8 @@ def register_parser(
         dest="outlines_only",
         action="store_true",
         help=(
-            "Bake only assembly outlines (F.Fab / B.Fab) without diodes, passives, "
+            "Bake only assembly outlines (User.6/User.7 under default board preset, or "
+            "F.Fab/B.Fab under fab/fab-outlines/footprint mode) without diodes, passives, "
             "Pin 1 markers, cutouts, or designators"
         ),
     )
@@ -941,6 +1152,20 @@ def register_parser(
         "--clean-only",
         action="store_true",
         help="Run the shared PCB doc-layer cleanup without baking new virtual layers",
+    )
+    parser.add_argument(
+        "--stamp-params",
+        action="store_true",
+        help=(
+            "Auto-stamp missing detected virtual-layer parameters (ASSEMBLY_OUTLINE, PIN1_PAD, "
+            "PIN1_STYLE, DIODE_TYPE, RESISTOR_STYLE, etc.) as hidden properties on PCB footprints "
+            "and sibling schematic symbols"
+        ),
+    )
+    parser.add_argument(
+        "--no-sync-sch",
+        action="store_true",
+        help="With --stamp-params, stamp PCB footprints only without updating .kicad_sch symbols",
     )
     parser.add_argument(
         "--no-rename-layers",
@@ -1024,7 +1249,7 @@ def register_parser(
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit machine-readable JSON report (footprint library mode)",
+        help="Emit machine-readable JSON report (footprint library mode and --live board mode)",
     )
     parser.add_argument(
         "--no-color",

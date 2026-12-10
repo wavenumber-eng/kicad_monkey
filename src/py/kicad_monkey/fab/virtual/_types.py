@@ -298,6 +298,7 @@ class Pin1LayerOptions:
     """Options for ``PIN1_TOP`` and ``PIN1_BOTTOM``."""
 
     pad_parameter: str = "PIN1_PAD"
+    style_parameter: str = "PIN1_STYLE"
     exclude_designator_prefixes: tuple[str, ...] = ("R", "C", "L", "F", "FB", "FU", "SW")
     exclude_two_pin_prefixes: tuple[str, ...] = ("X", "Y")
     exclude_single_pin: bool = True

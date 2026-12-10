@@ -357,9 +357,9 @@ pub(super) fn attach_native_cache_mapped(
 /// The text frame KiCad builds a knockout box in, in the cache's coordinate
 /// space: the text's `GetDrawPos` (nm) and `GetDrawRotation` (degrees).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct KnockoutFrame {
-    pub(crate) origin: [i64; 2],
-    pub(crate) angle_deg: f64,
+pub struct KnockoutFrame {
+    pub origin: [i64; 2],
+    pub angle_deg: f64,
 }
 
 /// Python `_apply_knockout_to_text_op`: coalesce every glyph contour under
@@ -458,7 +458,7 @@ fn kicad_rotate_point(
 /// box grown by the margin in the text's own frame, and its four corners
 /// turned back by the draw rotation. At 0 degrees it is the board-axis box.
 /// `None` without points.
-pub(crate) fn knockout_hull(
+pub fn knockout_hull(
     points: impl IntoIterator<Item = [i64; 2]>,
     frame: KnockoutFrame,
     margin_nm: i64,

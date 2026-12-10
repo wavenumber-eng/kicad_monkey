@@ -416,8 +416,7 @@ fn placed_pin_uuids<'a>(
 
 fn selected_subsymbol(unit: u32, style: u32, requested_unit: u32, requested_style: u32) -> bool {
     let unit_matches = unit == 0 || unit == requested_unit;
-    let style_matches =
-        style == 0 || style == requested_style || (requested_style == 0 && style == 1);
+    let style_matches = style == 0 || requested_style == 0 || style == requested_style;
     unit_matches && style_matches
 }
 
@@ -471,7 +470,7 @@ fn parse_placed_symbol(form: &Sexp) -> Result<PlacedSymbol, Error> {
         angle,
         mirror,
         unit: child_u32(form, "unit", 1)?,
-        convert: child_u32(form, "convert", 1)?,
+        convert: child_body_style(form, 1)?,
         in_bom: child_yes(form, "in_bom", true),
         on_board: child_yes(form, "on_board", true),
         dnp: child_yes(form, "dnp", false),
@@ -495,6 +494,21 @@ fn child_u32(form: &Sexp, head: &str, default: u32) -> Result<u32, Error> {
     scalar_at(value, 1)
         .and_then(|value| value.parse().ok())
         .ok_or_else(|| model_error("Expected schematic symbol integer"))
+}
+
+fn child_body_style(form: &Sexp, default: u32) -> Result<u32, Error> {
+    let mut style = default;
+    for item in list(form).into_iter().flatten().skip(1) {
+        if matches!(
+            list(item).and_then(|values| values.first()).and_then(text),
+            Some("convert" | "body_style")
+        ) {
+            style = scalar_at(item, 1)
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| model_error("Expected schematic symbol integer"))?;
+        }
+    }
+    Ok(style)
 }
 
 fn child_yes(form: &Sexp, head: &str, default: bool) -> bool {
@@ -1724,6 +1738,39 @@ fn rotate_screen(x: i64, y: i64, angle: f64) -> Result<[i64; 2], Error> {
                 ki_round(y as f64 * radians.sin() + x as f64 * radians.cos())?,
                 ki_round(y as f64 * radians.cos() - x as f64 * radians.sin())?,
             )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{child_body_style, selected_subsymbol};
+    use crate::sexpr::parse;
+
+    #[test]
+    fn selected_subsymbol_treats_body_style_zero_as_unfiltered() {
+        assert!(selected_subsymbol(1, 0, 1, 0));
+        assert!(selected_subsymbol(1, 1, 1, 0));
+        assert!(selected_subsymbol(1, 2, 1, 0));
+        assert!(!selected_subsymbol(2, 1, 1, 0));
+        assert!(selected_subsymbol(1, 0, 1, 1));
+        assert!(selected_subsymbol(1, 1, 1, 1));
+        assert!(!selected_subsymbol(1, 2, 1, 1));
+    }
+
+    #[test]
+    fn child_body_style_respects_authored_order_and_zero() {
+        for (src, expected) in [
+            ("(symbol (unit 1))", 1),
+            ("(symbol (body_style 0))", 0),
+            ("(symbol (convert 0))", 0),
+            ("(symbol (convert 2) (body_style 3))", 3),
+            ("(symbol (body_style 2) (convert 3))", 3),
+            ("(symbol (body_style 0) (convert 1))", 1),
+            ("(symbol (convert 1) (body_style 0))", 0),
+        ] {
+            let parsed = parse(src).expect("valid sexp");
+            assert_eq!(child_body_style(&parsed, 1).unwrap(), expected, "{src}");
         }
     }
 }

@@ -74,9 +74,21 @@ impl Validation {
             }
         }
         require_unique_strings(&footprint.component_classes, "footprint component classes")?;
+        if footprint.extruded_models.len() > 1 {
+            return Err(invalid(
+                "KiCad 11 loads at most one procedural extruded 3D body per footprint",
+            ));
+        }
+        for model in &footprint.extruded_models {
+            self.extruded_model(model, board_layers)?;
+        }
         for model in &footprint.models {
             self.model(model)?;
         }
+        for constraint in &footprint.constraints {
+            self.constraint(constraint)?;
+        }
+        self.custom_properties(&footprint.custom_properties)?;
         self.resources(&footprint.embedded_files)
     }
 
@@ -91,6 +103,7 @@ impl Validation {
         require_footprint_root_layer(&occurrence.layer, board_layers)?;
         self.point(occurrence.at)?;
         finite(occurrence.angle_degrees, "footprint occurrence angle")?;
+        self.occurrence_scale(occurrence)?;
         for (label, value) in [
             ("path", &occurrence.placement_path),
             ("sheetname", &occurrence.placement_sheet_name),
@@ -115,7 +128,8 @@ impl Validation {
                 ));
             }
         }
-        if occurrence.angle_degrees.rem_euclid(360.0) != 0.0
+        if self.version < KICAD_SOURCE_VERSION_2026_10_31
+            && occurrence.angle_degrees.rem_euclid(360.0) != 0.0
             && !occurrence.footprint.text_boxes.is_empty()
         {
             return Err(invalid(
@@ -151,12 +165,26 @@ impl Validation {
         {
             self.text(value)?;
         }
+        if let Some(height) = footprint.height_mm {
+            self.require_min_version(KICAD_SOURCE_VERSION_2026_10_31, "footprint height")?;
+            positive(height, "footprint height")?;
+        }
         for attribute in &footprint.attributes {
             self.object()?;
             self.text(attribute)?;
-            supported_token(
-                attribute,
-                "footprint attribute",
+            let allowed: &[&str] = if self.version >= KICAD_SOURCE_VERSION_2026_10_31 {
+                &[
+                    "through_hole",
+                    "smd",
+                    "board_only",
+                    "exclude_from_pos_files",
+                    "exclude_from_bom",
+                    "exclude_from_sim",
+                    "dnp",
+                    "allow_missing_courtyard",
+                    "allow_soldermask_bridges",
+                ]
+            } else if self.version >= KICAD_SOURCE_VERSION_2026_02_06 {
                 &[
                     "through_hole",
                     "smd",
@@ -164,8 +192,20 @@ impl Validation {
                     "exclude_from_pos_files",
                     "exclude_from_bom",
                     "dnp",
-                ],
-            )?;
+                    "allow_missing_courtyard",
+                    "allow_soldermask_bridges",
+                ]
+            } else {
+                &[
+                    "through_hole",
+                    "smd",
+                    "board_only",
+                    "exclude_from_pos_files",
+                    "exclude_from_bom",
+                    "dnp",
+                ]
+            };
+            supported_token(attribute, "footprint attribute", allowed)?;
         }
         optional_finite(
             footprint.solder_mask_margin_mm,

@@ -190,6 +190,53 @@ def test_npth_mask_layer_uses_pad_aperture_when_pad_exceeds_drill():
     assert mask_radii == [0.6, 1.05]
 
 
+def test_tht_pad_drill_knockout_appears_on_mask_layers():
+    """Plated through-hole pad drill knockouts plot on open mask sides only (#781)."""
+    pcb = KiCadPcb.from_string(
+        """(kicad_pcb
+\t(version 20240108)
+\t(generator "pcbnew")
+\t(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.Mask" user) (37 "F.Mask" user))
+\t(setup (pad_to_mask_clearance 0.05))
+\t(footprint "Test:THT"
+\t\t(layer "F.Cu")
+\t\t(at 0 0 0)
+\t\t(pad "1" thru_hole circle
+\t\t\t(at 10 10)
+\t\t\t(size 2.0 2.0)
+\t\t\t(drill 0.8)
+\t\t\t(layers "*.Cu" "*.Mask")
+\t\t)
+\t\t(pad "2" thru_hole oval
+\t\t\t(at 15 10)
+\t\t\t(size 2.0 3.0)
+\t\t\t(drill oval 0.8 1.6)
+\t\t\t(layers "*.Cu" "*.Mask")
+\t\t)
+\t\t(pad "3" thru_hole circle
+\t\t\t(at 20 10)
+\t\t\t(size 2.0 2.0)
+\t\t\t(drill 0.6)
+\t\t\t(layers "*.Cu" "F.Mask")
+\t\t)
+\t)
+)
+"""
+    )
+
+    f_mask_svg = render_pcb_ir_to_svg(pcb, layers=["F.Mask"])
+    b_mask_svg = render_pcb_ir_to_svg(pcb, layers=["B.Mask"])
+    # Pad 1 (r=1.05 mask, r=0.4 drill) + Pad 3 (r=1.05 mask, r=0.3 drill) on F.Mask;
+    # Pad 3 is tented on B.Mask so only Pad 1's mask+drill circles appear on B.Mask.
+    assert sorted(round(r, 4) for r in _circle_radii(f_mask_svg)) == [0.3, 0.4, 1.05, 1.05]
+    assert sorted(round(r, 4) for r in _circle_radii(b_mask_svg)) == [0.4, 1.05]
+    # White knockout fill/stroke on both round drill and oval slot drill, drawn after black mask pads.
+    for svg in (f_mask_svg, b_mask_svg):
+        assert "fill:#ffffff" in svg.lower()
+        assert "stroke:#ffffff" in svg.lower()
+        assert svg.lower().index("fill:#000000") < svg.lower().index("fill:#ffffff")
+
+
 def test_embedded_footprint_pad_angle_is_relative_to_placement():
     pcb = KiCadPcb.from_string(
         """(kicad_pcb

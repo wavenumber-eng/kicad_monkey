@@ -161,7 +161,7 @@ def test_project_origin_alias_cycle_compiles() -> None:
     assert design.project is not None
     design.project.set_path(
         "schematic.bus_aliases",
-        {"CTRL": ["SECOND"], "SECOND": ["CTRL"]},
+        {"CTRL": ["{SECOND}"], "SECOND": ["{CTRL}"]},
     )
 
     assert design.refresh_netlist().nets
@@ -181,12 +181,24 @@ def test_bus_alias_cycle_matches_the_kicad_oracle_and_reports_the_cycle() -> Non
     rows = [
         row for row in design.netlist_diagnostics() if row.severity.value != "info"
     ]
-    assert [row.code for row in rows] == ["bus_alias_cycle", "bus_alias_cycle"]
-    assert {Path(row.source_path).name for row in rows} == {
+    assert rows == []
+
+    # Group-wrapped alias cycle (`{CYCLE}` <-> `{CTRL}`) still breaks cleanly with `bus_alias_cycle`.
+    design.project.set_path(
+        "schematic.bus_aliases",
+        {"CTRL": ["CTRL_A", "CTRL_B", "{CYCLE}"], "CYCLE": ["{CTRL}"]},
+    )
+    design.refresh_netlist()
+    assert _json_terminal_map(design.to_netlist_json()) == EXPECTED
+    cycle_rows = [
+        row for row in design.netlist_diagnostics() if row.code == "bus_alias_cycle"
+    ]
+    assert len(cycle_rows) == 2
+    assert {Path(row.source_path).name for row in cycle_rows} == {
         "bus_alias_cycle.kicad_sch",
         "member_sheet.kicad_sch",
     }
-    for row in rows:
+    for row in cycle_rows:
         assert row.severity.value == "warning"
         assert row.object_kind == "label"
         assert row.object_uuid

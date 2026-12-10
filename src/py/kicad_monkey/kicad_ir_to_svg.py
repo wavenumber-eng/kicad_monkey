@@ -1904,21 +1904,99 @@ def _layers_visible(
     )
 
 
+def _pad_drill_visible_on_layers(
+    layers: object,
+    visible_layers: tuple[str, ...],
+    *,
+    owner_pad_layers: Optional[set[str]] = None,
+) -> bool:
+    if _visible_layers_have_non_mask(visible_layers):
+        return True
+    if isinstance(layers, IterableABC) and not isinstance(layers, (str, bytes)):
+        if _layers_visible(layers, visible_layers):
+            return True
+        # Pad drill ops and pad_hole blocks carry the physical copper drill span
+        # (e.g. F.Cu..B.Cu) per the Board IR contract; a drill reaching F.Cu / B.Cu
+        # also punches through the corresponding outer solder mask layer when its
+        # owning pad has a solder-mask opening on that side (#781).
+        layer_names = {str(layer) for layer in layers if layer}
+        front_mask_open = (
+            True
+            if owner_pad_layers is None
+            else ("F.Mask" in owner_pad_layers or "*.Mask" in owner_pad_layers)
+        )
+        back_mask_open = (
+            True
+            if owner_pad_layers is None
+            else ("B.Mask" in owner_pad_layers or "*.Mask" in owner_pad_layers)
+        )
+        if (
+            "F.Mask" in visible_layers
+            and front_mask_open
+            and ("F.Cu" in layer_names or "*.Cu" in layer_names or "F&B.Cu" in layer_names)
+        ):
+            return True
+        if (
+            "B.Mask" in visible_layers
+            and back_mask_open
+            and ("B.Cu" in layer_names or "*.Cu" in layer_names or "F&B.Cu" in layer_names)
+        ):
+            return True
+        return False
+    return bool(visible_layers)
+
+
+def _footprint_pad_owner_layers(ops: Sequence[KiCadPlotterOp]) -> dict[str, set[str]]:
+    """Map each ``pad`` StartBlock label to its full declared layer set."""
+    owners: dict[str, set[str]] = {}
+    for index, op in enumerate(ops):
+        if _is_block_start_op(op) and str(op.payload.get("data_ref", "")) == "pad":
+            label = str(op.payload.get("label", "") or "")
+            if not label:
+                continue
+            layer_names: set[str] = set()
+            depth = 1
+            candidates: list[KiCadPlotterOp] = [op]
+            for j in range(index + 1, len(ops)):
+                inner = ops[j]
+                if _is_block_start_op(inner):
+                    depth += 1
+                elif _is_block_end_op(inner):
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif depth == 1:
+                    candidates.append(inner)
+            for candidate in candidates:
+                layer = candidate.payload.get("layer")
+                if layer:
+                    layer_names.add(str(layer))
+                layers = candidate.payload.get("layers")
+                if isinstance(layers, IterableABC) and not isinstance(layers, (str, bytes)):
+                    layer_names.update(str(item) for item in layers if item)
+            owners[label] = layer_names
+    return owners
+
+
 def _op_visible_on_layers(
     op: KiCadPlotterOp,
     visible_layers: tuple[str, ...],
+    *,
+    owner_pad_layers: Optional[set[str]] = None,
 ) -> bool:
     role = str(op.payload.get("role", ""))
     if role == "npth_hole":
         return bool(visible_layers)
 
     layers = op.payload.get("layers")
-    if role == "pad_drill":
-        if _visible_layers_have_non_mask(visible_layers):
-            return True
-        if isinstance(layers, IterableABC) and not isinstance(layers, (str, bytes)):
-            return _layers_visible(layers, visible_layers)
-        return bool(visible_layers)
+    if role == "pad_drill" or (
+        _is_block_start_op(op) and str(op.payload.get("data_ref", "")) == "pad_hole"
+    ):
+        return _pad_drill_visible_on_layers(
+            layers,
+            visible_layers,
+            owner_pad_layers=owner_pad_layers,
+        )
 
     if role in {"via_aperture", "via_drill"}:
         if isinstance(layers, IterableABC) and not isinstance(layers, (str, bytes)):
@@ -1954,10 +2032,37 @@ def _record_ops_for_visible_layers(
         return ops or None
 
     if record.kind == "footprint":
-        ops = [
-            op for op in record.operations
-            if _op_visible_on_layers(op, visible_layers)
-        ]
+        pad_owners = _footprint_pad_owner_layers(record.operations)
+        ops: list[KiCadPlotterOp] = []
+        active_hole_owner_layers: Optional[set[str]] = None
+        for op in record.operations:
+            if _is_block_start_op(op) and str(op.payload.get("data_ref", "")) == "pad_hole":
+                extra_attrs = op.payload.get("extra_attrs") or {}
+                hole_owner = (
+                    str(extra_attrs.get("hole_owner", "") or "")
+                    if isinstance(extra_attrs, dict)
+                    else ""
+                )
+                active_hole_owner_layers = (
+                    pad_owners.get(hole_owner) if hole_owner else None
+                )
+                if _op_visible_on_layers(
+                    op,
+                    visible_layers,
+                    owner_pad_layers=active_hole_owner_layers,
+                ):
+                    ops.append(op)
+                continue
+            if _is_block_end_op(op):
+                active_hole_owner_layers = None
+                ops.append(op)
+                continue
+            if _op_visible_on_layers(
+                op,
+                visible_layers,
+                owner_pad_layers=active_hole_owner_layers,
+            ):
+                ops.append(op)
         return ops or None
 
     layer = extras.get("layer")

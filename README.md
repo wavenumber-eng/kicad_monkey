@@ -5,7 +5,7 @@
 ## Install
 
 ```sh
-# Python library (Python 3.11–3.14) — pin ==YYYY.M.D (e.g. ==2026.12.4) for CI/production
+# Python library (Python 3.11–3.14) — pin ==YYYY.M.D (e.g. ==2026.12.9) for CI/production
 uv add kicad-monkey
 # or: pip install kicad-monkey
 
@@ -26,7 +26,7 @@ See the [Installation Guide](https://wavenumber-eng.github.io/kicad_monkey/guide
 
 | Pipeline | Scope | Primary Outputs |
 | --- | --- | --- |
-| **Analytic `KiCadFabView` / `FabViewData`** (`kicad_monkey.fab` & Rust `kicad-monkey-fab`) | Normalized whole-nanometre (`+Y` up) board view shared across manufacturing and board rendering | Gerber X2/X1, Excellon NC Drill, IPC-2581B, PnP/BOM, Micro-STEP, all **17 virtual fab layers**, `kcr vdoc` baking (boards & `.pretty` libraries), and **`kcr pcb-svg` / `kcr toon`** with Geometer 3D STEP rendering and circular arcs |
+| **Analytic `KiCadFabView` / `FabViewData`** (`kicad_monkey.fab` & Rust `kicad-monkey-fab`) | Normalized whole-nanometre (`+Y` up) board view shared across manufacturing and board rendering | Gerber X2/X1, Excellon NC Drill, IPC-2581B, PnP/BOM, Micro-STEP, whole-board **`kcr step` / `kcr glb`** 3D assemblies, all **17 virtual fab layers**, `kcr vdoc` baking (boards & `.pretty` libraries), and **`kcr pcb-svg` / `kcr toon`** with Geometer 3D STEP rendering and circular arcs |
 | **KiCad Plotter IR** (`kicad_monkey.kicad_plotter_ir`) | Strives for faithful KiCad plotting rules | Schematic & symbol SVG, footprint previews, visual comparison against `kicad-cli` |
 
 ### Quick Start
@@ -52,6 +52,8 @@ kcr vdoc MyParts.pretty --fab-only -o MyParts_fab.pretty
 kcr pcb embed-models board.kicad_pcb --dry-run
 kcr pcb-svg board.kicad_pcb -o out/pcb-svg
 kcr toon board.kicad_pcb -o out/toon
+kcr step board.kicad_pcb -o out/step
+kcr glb board.kicad_pcb --compression draco --html -o out/glb
 ```
 
 ### Explore the Documentation
@@ -61,6 +63,7 @@ Full documentation site: **[wavenumber-eng.github.io/kicad_monkey](https://waven
 - [High-Level Architecture & Quick Start](https://wavenumber-eng.github.io/kicad_monkey/guides/index.html)
 - [Fab & `KiCadFabView` Guide](https://wavenumber-eng.github.io/kicad_monkey/guides/fab.html)
 - [Virtual Fab Layers (All 17 Layers)](https://wavenumber-eng.github.io/kicad_monkey/guides/virtual_layers.html)
+- [KiCad IPC Plugin & Control Panel](https://wavenumber-eng.github.io/kicad_monkey/guides/plugin.html)
 - [Schematics, Hierarchy & Variants](https://wavenumber-eng.github.io/kicad_monkey/guides/schematic.html)
 - [CLI Guide (`kicad-cruncher` / `kcr`)](https://wavenumber-eng.github.io/kicad_monkey/cli/index.html)
 - [Rust Workspace](https://wavenumber-eng.github.io/kicad_monkey/rust/index.html)

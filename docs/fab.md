@@ -253,12 +253,19 @@ gerbers = fab.to_gerbers(
   arcs), circles, rectangles, polygons, and cubic Bezier curves (`gr_curve` /
   `fp_curve`) into closed rings and strokes interior cutouts accurately on
   `.GM1`.
-- **Zero drift with `pcb-svg` & `toon`**: `kcr pcb-svg` and `kcr toon` render
-  physical layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`,
-  `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), and all 17 virtual
-  layers directly from `KiCadFabView` / `FabViewData`.
+- **Knockout text & solid-region punch-through**: Knockout silkscreen/copper
+  text and text placed on top of filled zones or solid regions punch cleanly
+  through underlying solids and strokes across Gerber (`%LPC*%` clear polarity),
+  IPC-2581B, `pcb-svg`, `toon`, `pcb-layer-step`, `step`, and `glb` in both
+  Python and Rust.
+- **Zero drift with `pcb-svg`, `toon`, `step`, & `glb`**: `kcr pcb-svg`,
+  `kcr toon`, `kcr step`, and `kcr glb` render physical layers, board domain
+  (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`,
+  `DRILLS`, `SLOTS`), and all 17 virtual layers directly from `KiCadFabView` /
+  `FabViewData`.
 - **3D STEP model resolution (`kicad-embed://` + external libraries)**: `kcr toon`,
-  `kcr pcb-svg`, `kcr fab`, `kcr vdoc`, and Python `KiCadFabView` prefer
+  `kcr pcb-svg`, `kcr step`, `kcr glb`, `kcr fab`, `kcr vdoc`, and Python
+  `KiCadFabView` prefer
   embedded `kicad-embed://` STEP/STP payloads first and automatically fall back
   to external STEP/STP files (plus `.wrl` → `.step`/`.stp` siblings) resolved
   from KiCad `kicad_common.json` path variables and environment variables (pass

@@ -26,11 +26,13 @@ from kicad_monkey._version import __version__
 from kicad_monkey.fab.geometry.placed import dot_disk
 from kicad_monkey.fab.view.queries import PROFILE_KEY, FabView
 from kicad_monkey.fab_view_contracts.generated import (
+    FabAppearance,
     FabArea,
     FabBoard,
     FabBody,
     FabBodyPose,
     FabBomLine,
+    FabColour,
     FabComponent,
     FabComponentPin,
     FabCutout,
@@ -128,6 +130,41 @@ _KICAD_DOC_TO_MECH: dict[str, str] = {
 }
 for _u_idx in range(1, 10):
     _KICAD_DOC_TO_MECH[f"User.{_u_idx}"] = f"MECHANICAL{11 + _u_idx}"
+
+_KICAD_STACKUP_NAMED_COLOURS: dict[str, str] = {
+    "black": "#000000",
+    "blue": "#1D4F91",
+    "green": "#176B3A",
+    "purple": "#6F3C8A",
+    "red": "#A62A2A",
+    "white": "#EEEEEE",
+    "yellow": "#D6A600",
+}
+
+
+def _normalize_kicad_stackup_colour(raw: object) -> str | None:
+    """Normalize a KiCad stackup colour name or hex string into ``#RRGGBB``."""
+    if not raw or not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    named = _KICAD_STACKUP_NAMED_COLOURS.get(text.lower())
+    if named is not None:
+        return named
+    if text.startswith("#") and len(text) == 7:
+        try:
+            int(text[1:], 16)
+            return text.upper()
+        except ValueError:
+            return None
+    if text.startswith("#") and len(text) == 4:
+        try:
+            int(text[1:], 16)
+            return f"#{text[1]*2}{text[2]*2}{text[3]*2}".upper()
+        except ValueError:
+            return None
+    return None
 
 
 def _flatten_cubic_bezier_nm(
@@ -675,6 +712,7 @@ class KiCadFabView(FabView):
         self._lands: dict[str, list[FabLand]] = defaultdict(list)
         self._strokes: dict[str, list[FabStroke]] = defaultdict(list)
         self._areas: dict[str, list[FabArea]] = defaultdict(list)
+        self._knockout_glyphs: dict[str, list[Any]] = defaultdict(list)
 
     def context(self) -> FabViewContext:
         return FabViewContext(
@@ -1033,29 +1071,7 @@ class KiCadFabView(FabView):
 
         # 4. Filled zones
         for zone in pcb.zones or ():
-            if getattr(zone, "keepout", None) is not None:
-                continue
-            net = self._resolve_net_name(getattr(zone, "net", None))
-            zone_uid = str(getattr(zone, "uuid", "") or "") or UNSET
-            for fp_poly in getattr(zone, "filled_polygons", ()) or ():
-                klayer = str(getattr(fp_poly, "layer", "") or getattr(zone, "layer", "") or "").strip()
-                fab_key = k2f.get(klayer)
-                if fab_key is None:
-                    continue
-                pts = [_pt_up(pt[0], pt[1]) for pt in (getattr(fp_poly, "points", ()) or ())]
-                ring = _ring_from_points_nm_oriented(pts, ccw=True)
-                if ring is None:
-                    continue
-                is_cu = klayer.endswith(".Cu")
-                self._areas[fab_key].append(
-                    FabArea(
-                        kind="polygon_copper" if is_cu else "region",
-                        net=net if (net and is_cu) else UNSET,
-                        source=zone_uid,
-                        shape=GeomPlanarRegion(outer=ring, holes=[]),
-                        placement=id_affine,
-                    )
-                )
+            self._emit_zone(zone, k2f=k2f, id_affine=id_affine, comp_id=None)
 
         # 5. Board-level graphics + text
         self._emit_graphics(
@@ -1405,6 +1421,56 @@ class KiCadFabView(FabView):
                 comp_id=comp_id,
             )
             self._emit_footprint_effective_texts(fp=fp, comp_id=comp_id)
+            for fp_zone in getattr(fp, "zones", None) or ():
+                self._emit_zone(fp_zone, k2f=k2f, id_affine=id_affine, comp_id=comp_id)
+
+        if self._knockout_glyphs:
+            from ._knockout import apply_knockout_glyph_subtractions
+
+            apply_knockout_glyph_subtractions(
+                self._areas,
+                self._strokes,
+                self._knockout_glyphs,
+                lambda pts, ccw: _ring_from_points_nm_oriented(pts, ccw=ccw),
+            )
+
+    def _emit_zone(
+        self,
+        zone: Any,
+        *,
+        k2f: dict[str, str],
+        id_affine: GeomAffine2D,
+        comp_id: str | None,
+    ) -> None:
+        if getattr(zone, "keepout", None) is not None:
+            return
+        net = self._resolve_net_name(getattr(zone, "net", None))
+        zone_uid = str(getattr(zone, "uuid", "") or "") or UNSET
+        fallback_layer = str(getattr(zone, "layer", "") or "").strip()
+        if not fallback_layer:
+            zone_layers = getattr(zone, "layers", None) or ()
+            if zone_layers:
+                fallback_layer = str(zone_layers[0] or "").strip()
+        for fp_poly in getattr(zone, "filled_polygons", ()) or ():
+            klayer = str(getattr(fp_poly, "layer", "") or fallback_layer).strip()
+            fab_key = k2f.get(klayer)
+            if fab_key is None:
+                continue
+            pts = [_pt_up(pt[0], pt[1]) for pt in (getattr(fp_poly, "points", ()) or ())]
+            ring = _ring_from_points_nm_oriented(pts, ccw=True)
+            if ring is None:
+                continue
+            is_cu = klayer.endswith(".Cu")
+            self._areas[fab_key].append(
+                FabArea(
+                    kind="polygon_copper" if is_cu else "region",
+                    net=net if (net and is_cu) else UNSET,
+                    component=comp_id if comp_id else UNSET,
+                    source=zone_uid,
+                    shape=GeomPlanarRegion(outer=ring, holes=[]),
+                    placement=id_affine,
+                )
+            )
 
     def _emit_footprint_effective_texts(self, *, fp: Footprint, comp_id: str) -> None:
         """Emit visible footprint properties and ``fp_text`` using source-owned primary field resolution."""
@@ -1642,61 +1708,21 @@ class KiCadFabView(FabView):
                 self._designator_sources.add(src_uid)
             else:
                 src_uid = raw_uid or UNSET
-            # If KiCad stored a TrueType render_cache, emit its outline polygons directly
-            render_cache = getattr(item, "render_cache", None)
-            cache_polys = getattr(render_cache, "polygons", None) if render_cache is not None else None
-            if cache_polys:
-                area_kind: Literal["text_outline", "solder_mask_text", "paste_text"] = (
-                    "solder_mask_text"
-                    if fab_key in ("TOPSOLDER", "BOTTOMSOLDER")
-                    else ("paste_text" if fab_key in ("TOPPASTE", "BOTTOMPASTE") else "text_outline")
-                )
-                for poly in cache_polys:
-                    raw_pts = getattr(poly, "points", ()) or ()
-                    if fp is not None:
-                        pts = [
-                            _pt_up(*_fp_local_to_board_mm(fp, float(p[0]), float(p[1])))
-                            for p in raw_pts
-                        ]
-                    else:
-                        pts = [_pt_up(float(p[0]), float(p[1])) for p in raw_pts]
-                    ring = _ring_from_points_nm_oriented(pts, ccw=True)
-                    if ring is not None:
-                        self._areas[fab_key].append(
-                            FabArea(
-                                kind=area_kind,
-                                component=comp_val,
-                                source=src_uid,
-                                shape=GeomPlanarRegion(outer=ring, holes=[]),
-                                placement=id_affine,
-                            )
-                        )
-                continue
-
             from ...kicad_ellipse_math import effective_stroke_thickness_mm
+            from ._knockout import (
+                KnockoutEntry,
+                build_knockout_hull_up_nm,
+                build_stroke_glyph_union_nm,
+                emit_knockout_regions,
+                extract_polygons,
+                is_builtin_stroke_font_face,
+                normalize_polygon_nm,
+                scaled_knockout_font,
+            )
 
+            is_knockout = bool(getattr(item, "knockout", False))
             font = getattr(effects, "font", None)
-            size_x = float(getattr(font, "size_x", 1.27) or 0.0)
-            size_y = float(getattr(font, "size_y", 1.27) or 0.0)
-            if size_x <= 0.0 or size_y <= 0.0:
-                continue
-            if font is not None and hasattr(font, "thickness"):
-                eff_thick = effective_stroke_thickness_mm(
-                    font.thickness,
-                    size_x,
-                    size_y,
-                    bold=bool(getattr(font, "bold", False)),
-                    face=getattr(font, "face", None),
-                    file_version=getattr(self._pcb, "version", None),
-                )
-            else:
-                eff_thick = max(0.15, min(size_x, size_y) / 8.0)
-            if fp is not None and not fp.transform.is_unit_scale:
-                size_x *= abs(fp.transform.scale_x)
-                size_y *= abs(fp.transform.scale_y)
-                eff_thick *= fp.transform.linear_scale
-            stroke_w_nm = max(1, _nm(eff_thick))
-
+            face = getattr(font, "face", None)
             at_x = float(getattr(item, "at_x", 0.0) or 0.0)
             at_y = float(getattr(item, "at_y", 0.0) or 0.0)
             angle = float(getattr(item, "at_angle", 0.0) or 0.0)
@@ -1706,6 +1732,140 @@ class KiCadFabView(FabView):
                     angle = keep_upright_draw_angle(angle)
             else:
                 pos_x, pos_y = at_x, at_y
+
+            # KiCad uses render_cache only for non-builtin (TrueType/system) font faces.
+            render_cache = getattr(item, "render_cache", None)
+            cache_polys = (
+                getattr(render_cache, "polygons", None)
+                if (render_cache is not None and not is_builtin_stroke_font_face(face))
+                else None
+            )
+            if cache_polys:
+                rc_text = getattr(render_cache, "text", None)
+                rc_angle = float(getattr(render_cache, "angle", angle) or 0.0)
+                ang_diff = (rc_angle - angle) % 360.0
+                cache_valid = (
+                    ("${" in text_str or rc_text is None or rc_text == text_str)
+                    and min(ang_diff, 360.0 - ang_diff) <= 1e-3
+                )
+                if not cache_valid:
+                    cache_polys = None
+            if cache_polys:
+                area_kind: Literal["text_outline", "solder_mask_text", "paste_text"] = (
+                    "solder_mask_text"
+                    if fab_key in ("TOPSOLDER", "BOTTOMSOLDER")
+                    else ("paste_text" if fab_key in ("TOPPASTE", "BOTTOMPASTE") else "text_outline")
+                )
+                if is_knockout:
+                    from shapely import unary_union as _shapely_union
+
+                    pts_down: list[tuple[int, int]] = []
+                    glyph_geoms: list[Any] = []
+                    for poly in cache_polys:
+                        raw_pts = getattr(poly, "points", ()) or ()
+                        raw_holes = getattr(poly, "hole_contours", ()) or ()
+                        if len(raw_pts) < 3:
+                            continue
+                        for p in raw_pts:
+                            pts_down.append((_nm(float(p[0])), _nm(float(p[1]))))
+                        for h in raw_holes:
+                            if len(h) < 3:
+                                continue
+                            for p in h:
+                                pts_down.append((_nm(float(p[0])), _nm(float(p[1]))))
+                        outer_up = [_pt_up(float(p[0]), float(p[1])) for p in raw_pts]
+                        holes_up = [
+                            [_pt_up(float(p[0]), float(p[1])) for p in h]
+                            for h in raw_holes
+                            if len(h) >= 3
+                        ]
+                        g = normalize_polygon_nm(outer_up, holes_up)
+                        if not g.is_empty:
+                            glyph_geoms.append(g)
+                    if glyph_geoms:
+                        glyph_union = _shapely_union(glyph_geoms)
+                        hull = build_knockout_hull_up_nm(
+                            pts_down,
+                            (_nm(pos_x), _nm(pos_y)),
+                            angle,
+                            scaled_knockout_font(font, fp),
+                            file_version=getattr(self._pcb, "version", None),
+                        )
+                        emitted_span = (
+                            emit_knockout_regions(
+                                hull,
+                                glyph_union,
+                                area_kind=area_kind,
+                                component=comp_val,
+                                source=src_uid,
+                                ring_builder=lambda pts, ccw: _ring_from_points_nm_oriented(
+                                    pts, ccw=ccw
+                                ),
+                                target_areas=self._areas[fab_key],
+                            )
+                            if hull is not None
+                            else None
+                        )
+                        if emitted_span is not None:
+                            self._knockout_glyphs[fab_key].append(
+                                KnockoutEntry(
+                                    glyph=glyph_union,
+                                    own_start=emitted_span[0],
+                                    own_end=emitted_span[1],
+                                )
+                            )
+                            continue
+                    # Fall through to stroke realization if render_cache produced no geometry.
+                else:
+                    emitted_rc = False
+                    for poly in cache_polys:
+                        # KiCad stores both board and footprint render_cache points in board mm.
+                        raw_pts = getattr(poly, "points", ()) or ()
+                        raw_holes = getattr(poly, "hole_contours", ()) or ()
+                        pts = [_pt_up(float(p[0]), float(p[1])) for p in raw_pts]
+                        ring = _ring_from_points_nm_oriented(pts, ccw=True)
+                        if ring is not None:
+                            hole_rings: list[GeomRing2D] = []
+                            for h in raw_holes:
+                                h_pts = [_pt_up(float(p[0]), float(p[1])) for p in h]
+                                h_ring = _ring_from_points_nm_oriented(h_pts, ccw=False)
+                                if h_ring is not None:
+                                    hole_rings.append(h_ring)
+                            self._areas[fab_key].append(
+                                FabArea(
+                                    kind=area_kind,
+                                    component=comp_val,
+                                    source=src_uid,
+                                    shape=GeomPlanarRegion(outer=ring, holes=hole_rings),
+                                    placement=id_affine,
+                                )
+                            )
+                            emitted_rc = True
+                    if emitted_rc:
+                        continue
+
+            size_x = float(getattr(font, "size_x", 1.27) or 0.0)
+            size_y = float(getattr(font, "size_y", 1.27) or 0.0)
+            if size_x <= 0.0 or size_y <= 0.0:
+                continue
+            raw_thick = getattr(font, "thickness", None) if font is not None else None
+            if fp is not None and not fp.transform.is_unit_scale:
+                size_x *= abs(fp.transform.scale_x)
+                size_y *= abs(fp.transform.scale_y)
+                if raw_thick is not None:
+                    raw_thick = float(raw_thick) * fp.transform.linear_scale
+            if font is not None and hasattr(font, "thickness"):
+                eff_thick = effective_stroke_thickness_mm(
+                    raw_thick,
+                    size_x,
+                    size_y,
+                    bold=bool(getattr(font, "bold", False)),
+                    face=getattr(font, "face", None),
+                    file_version=getattr(self._pcb, "version", None),
+                )
+            else:
+                eff_thick = max(0.15, min(size_x, size_y) / 8.0)
+            stroke_w_nm = max(1, _nm(eff_thick))
 
             justify = getattr(effects, "justify", None) or ()
             h_align = "left" if "left" in justify else ("right" if "right" in justify else "center")
@@ -1735,8 +1895,8 @@ class KiCadFabView(FabView):
                     italic=italic,
                 )
             else:
-                # KiCad interline pitch in Y-down space rotated by -angle
-                pitch = size_y * 1.5 * line_spacing
+                # KiCad interline pitch in Y-down space rotated by -angle (matching Rust multiline.rs)
+                pitch = size_y * 1.68 * 0.9583 * line_spacing
                 n_lines = len(lines_text)
                 if v_align == "top":
                     y0_off = 0.0
@@ -1767,6 +1927,52 @@ class KiCadFabView(FabView):
                             italic=italic,
                         )
                     )
+
+            if is_knockout:
+                stroke_area_kind: Literal["text_outline", "solder_mask_text", "paste_text"] = (
+                    "solder_mask_text"
+                    if fab_key in ("TOPSOLDER", "BOTTOMSOLDER")
+                    else ("paste_text" if fab_key in ("TOPPASTE", "BOTTOMPASTE") else "text_outline")
+                )
+                pls_up = [[_pt_up(p[0], p[1]) for p in pl] for pl in polylines if pl]
+                glyph_union = build_stroke_glyph_union_nm(pls_up, stroke_w_nm * 0.5)
+                if not glyph_union.is_empty:
+                    pts_down = [
+                        (round(x), -round(y))
+                        for g in extract_polygons(glyph_union)
+                        for x, y in g.exterior.coords
+                    ]
+                    hull = build_knockout_hull_up_nm(
+                        pts_down,
+                        (_nm(pos_x), _nm(pos_y)),
+                        angle,
+                        scaled_knockout_font(font, fp),
+                        file_version=getattr(self._pcb, "version", None),
+                    )
+                    emitted_span = (
+                        emit_knockout_regions(
+                            hull,
+                            glyph_union,
+                            area_kind=stroke_area_kind,
+                            component=comp_val,
+                            source=src_uid,
+                            ring_builder=lambda pts, ccw: _ring_from_points_nm_oriented(
+                                pts, ccw=ccw
+                            ),
+                            target_areas=self._areas[fab_key],
+                        )
+                        if hull is not None
+                        else None
+                    )
+                    if emitted_span is not None:
+                        self._knockout_glyphs[fab_key].append(
+                            KnockoutEntry(
+                                glyph=glyph_union,
+                                own_start=emitted_span[0],
+                                own_end=emitted_span[1],
+                            )
+                        )
+                continue
 
             for pl in polylines:
                 if len(pl) < 2:
@@ -3153,6 +3359,7 @@ class KiCadFabView(FabView):
                         )
 
                 mat = getattr(sl, "material", None)
+                row_colour = _normalize_kicad_stackup_colour(getattr(sl, "color", None))
                 rows.append(
                     FabStackRow(
                         id=f"row-{idx}",
@@ -3162,6 +3369,7 @@ class KiCadFabView(FabView):
                         thickness=th_nm,
                         material=str(mat) if mat else UNSET,
                         dielectric=dielectric,
+                        colour=row_colour if row_colour is not None else UNSET,
                     )
                 )
         else:
@@ -3182,6 +3390,46 @@ class KiCadFabView(FabView):
         if total_mm <= 0.0:
             total_mm = 1.6
         return FabStackup(thickness=_nm(total_mm), rows=tuple(rows), substacks=())
+
+    def appearance(self) -> FabAppearance:
+        """Return board surface/material colours parsed from KiCad's stackup."""
+        top_mask: FabColour | UnsetType = UNSET
+        bot_mask: FabColour | UnsetType = UNSET
+        top_silk: FabColour | UnsetType = UNSET
+        bot_silk: FabColour | UnsetType = UNSET
+        core_col: FabColour | UnsetType = UNSET
+        prepreg_col: FabColour | UnsetType = UNSET
+        for row in self.stackup().rows:
+            if isinstance(row.colour, UnsetType) or not row.colour:
+                continue
+            key = "" if isinstance(row.layer_key, UnsetType) else str(row.layer_key)
+            if row.kind == "solder_mask":
+                fc = FabColour(colour=row.colour, opacity=0.85)
+                if key == "TOPSOLDER" or "f.mask" in row.name.lower():
+                    top_mask = fc
+                elif key == "BOTTOMSOLDER" or "b.mask" in row.name.lower():
+                    bot_mask = fc
+            elif row.kind == "overlay":
+                fc = FabColour(colour=row.colour, opacity=1.0)
+                if key == "TOPOVERLAY" or "f.silk" in row.name.lower():
+                    top_silk = fc
+                elif key == "BOTTOMOVERLAY" or "b.silk" in row.name.lower():
+                    bot_silk = fc
+            elif row.kind == "dielectric":
+                fc = FabColour(colour=row.colour, opacity=1.0)
+                if not isinstance(row.dielectric, UnsetType) and row.dielectric.type == "prepreg":
+                    if isinstance(prepreg_col, UnsetType):
+                        prepreg_col = fc
+                elif isinstance(core_col, UnsetType):
+                    core_col = fc
+        return FabAppearance(
+            core=core_col,
+            prepreg=prepreg_col,
+            top_solder_mask=top_mask,
+            bottom_solder_mask=bot_mask,
+            top_silkscreen=top_silk,
+            bottom_silkscreen=bot_silk,
+        )
 
     def bom(self) -> tuple[FabBomLine, ...]:
         grouped: dict[tuple[str, str, str], list[str]] = defaultdict(list)

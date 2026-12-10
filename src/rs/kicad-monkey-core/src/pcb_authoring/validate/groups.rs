@@ -11,6 +11,7 @@ impl Validation {
             self.object()?;
             self.identity(&group.uuid, "group")?;
             self.text(&group.name)?;
+            self.custom_properties(&group.custom_properties)?;
             if group.members.is_empty() {
                 return Err(invalid("KiCad discards empty editor groups"));
             }

@@ -501,7 +501,8 @@ def backup_kicad_preferences(
 
     for kicad_config_loc in config_paths:
         version = kicad_config_loc.name  # e.g., "9.0"
-        backup_path = backup_base / f"kicad_{version}_{timestamp}"
+        prefix = "kicad-x" if kicad_config_loc.parent.name.casefold() == "kicad-x" else "kicad"
+        backup_path = backup_base / f"{prefix}_{version}_{timestamp}"
 
         try:
             shutil.copytree(kicad_config_loc, backup_path, dirs_exist_ok=False)

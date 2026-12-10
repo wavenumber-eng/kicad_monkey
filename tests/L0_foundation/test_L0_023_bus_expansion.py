@@ -242,36 +242,54 @@ def test_expand_group_member_is_alias():
     assert expand_bus_label("{MEM,CLK}", aliases) == ["A0", "A1", "CLK"]
 
 
-def test_expand_alias_chain_recursion():
-    """Alias referencing another alias recurses."""
+def test_expand_alias_bare_member_naming_another_alias_is_plain_net():
+    """Bare alias member naming another alias stays a plain net (KiCad sch_connection.cpp:184-205)."""
     aliases = {
         "INNER": ["X0", "X1"],
         "OUTER": ["INNER", "Y"],
+        "OUTER_GROUP": ["{INNER}", "Y"],
     }
-    assert expand_bus_label("OUTER", aliases) == ["X0", "X1", "Y"]
+    assert expand_bus_label("OUTER", aliases) == ["INNER", "Y"]
+    assert expand_bus_label("TOP{OUTER,CLK}", aliases) == ["TOP.INNER", "TOP.Y", "TOP.CLK"]
+    assert expand_bus_label("OUTER_GROUP", aliases) == ["X0", "X1", "Y"]
 
 
 def test_expand_alias_cycle_keeps_the_repeat_as_one_scalar_member():
-    """An alias met again inside its own expansion is one scalar member.
+    """Bare alias members do not loop; a group-wrapped cycle keeps the repeat as one scalar member.
 
     Twin of the Rust ``an_alias_met_again_in_its_own_expansion_is_one_scalar_member``.
     """
-    aliases = {
-        "A": ["B"],
-        "B": ["C"],
-        "C": ["A"],
+    bare_aliases = {"CTRL": ["CTRL_A", "CTRL_B", "CYCLE"], "CYCLE": ["CTRL"]}
+    repeated_bare: list[str] = []
+    assert expand_bus_label("{CTRL}", bare_aliases, repeated_aliases=repeated_bare) == [
+        "CTRL_A",
+        "CTRL_B",
+        "CYCLE",
+    ]
+    assert repeated_bare == []
+    assert expand_bus_label("BUS{CTRL}", bare_aliases) == [
+        "BUS.CTRL_A",
+        "BUS.CTRL_B",
+        "BUS.CYCLE",
+    ]
+    assert expand_bus_label("CYCLE", bare_aliases) == ["CTRL"]
+
+    group_aliases = {
+        "A": ["{B}"],
+        "B": ["{C}"],
+        "C": ["{A}"],
     }
     repeated: list[str] = []
-    assert expand_bus_label("A", aliases, repeated_aliases=repeated) == ["A"]
+    assert expand_bus_label("A", group_aliases, repeated_aliases=repeated) == ["A"]
     assert repeated == ["A"]
-    aliases = {"CTRL": ["CTRL_A", "CTRL_B", "CYCLE"], "CYCLE": ["CTRL"]}
-    assert expand_bus_label("{CTRL}", aliases) == ["CTRL_A", "CTRL_B", "CTRL"]
-    assert expand_bus_label("BUS{CTRL}", aliases) == [
+    group_cycle = {"CTRL": ["CTRL_A", "CTRL_B", "{CYCLE}"], "CYCLE": ["{CTRL}"]}
+    assert expand_bus_label("{CTRL}", group_cycle) == ["CTRL_A", "CTRL_B", "CTRL"]
+    assert expand_bus_label("BUS{CTRL}", group_cycle) == [
         "BUS.CTRL_A",
         "BUS.CTRL_B",
         "BUS.CTRL",
     ]
-    assert expand_bus_label("CYCLE", aliases) == ["CTRL_A", "CTRL_B", "CYCLE"]
+    assert expand_bus_label("CYCLE", group_cycle) == ["CTRL_A", "CTRL_B", "CYCLE"]
 
 
 def test_expand_no_aliases_falls_through_for_unknown_name():

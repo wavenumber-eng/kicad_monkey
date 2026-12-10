@@ -243,10 +243,13 @@ def test_iter_symbol_pins_style_zero_shared_across_body_styles():
     lib = _libsym("Gate", shared, base, demorgan)
     sym_normal = _placed("Gate:Foo", unit=1, convert=1)
     sym_demorgan = _placed("Gate:Foo", unit=1, convert=2)
+    sym_all = _placed("Gate:Foo", unit=1, convert=0)
     n0 = {p[0] for p in iter_symbol_pins(sym_normal, lib)}
     n1 = {p[0] for p in iter_symbol_pins(sym_demorgan, lib)}
+    n_all = {p[0] for p in iter_symbol_pins(sym_all, lib)}
     assert n0 == {"0", "1"}  # shared + base body
     assert n1 == {"0", "2"}  # shared + De Morgan body
+    assert n_all == {"0", "1", "2"}  # body_style 0 (ALL_BODY_STYLES) matches all styles
 
 
 # ---------------------------------------------------------------------------

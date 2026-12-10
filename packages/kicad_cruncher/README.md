@@ -37,7 +37,7 @@ uv sync --all-packages --group dev
 uv run --package kicad-cruncher kcr --help
 ```
 
-Python `kcr` commands run pure Python on every platform (plus `wn-geometer` for 3D STEP projection in `pcb-svg`, `toon`, and `vdoc`). A separate pure-Rust native binary (`k3`, implementing the 10 core workflows `bom`, `design`, `fab`, `jlc`, `pcb-layer-step`, `pcb-svg`, `pnp`, `toon`, `vdoc`, and `version`) is built and packaged separately.
+Python `kcr` commands run pure Python on every platform (plus `wn-geometer` for 3D STEP/GLB assembly and projection in `step`, `glb`, `pcb-svg`, `toon`, and `vdoc`). A separate pure-Rust native binary (`k3`, implementing the 12 core workflows `bom`, `design`, `fab`, `glb`, `jlc`, `pcb-layer-step`, `pcb-svg`, `pnp`, `step`, `toon`, `vdoc`, and `version`) is built and packaged separately.
 
 ## Commands
 
@@ -51,8 +51,10 @@ Run `kcr <command> --help` for full options.
 | `pnp` | Generate KiCad pick-and-place JSON, CSV, XLSX, and JLC CPL outputs using component-center coordinates relative to the aux axis / drill-place origin. |
 | `jlc` | Generate paired JLCPCB BOM and CPL upload files (CSV/XLSX) and optional Gerbers + NC Drill. |
 | `pcb-layer-step` | Generate self-contained ISO 10303-21 Micro-STEP alignment models directly from `KiCadFabView` (zero Geometer/OCCT dependency). |
-| `pcb-svg` | Render configured physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), Geometer `2026.12.4` C0 3D wireframe HLR, and all 17 virtual fab layers. |
-| `toon` | Render shaded top/bottom PCB illustrations with 8 solder-mask themes, Geometer `2026.12.4` C0 3D circular-arc rendering, physical clipping, assembly labels, and variant filtering. |
+| `step` | Export a populated KiCad PCB (board stack, copper, mask, silkscreen, and placed 3D models with scale support) to an AP242 or AP214 STEP assembly via `wn-geometer` (`board-3d.jsonc`). |
+| `glb` | Export a populated KiCad PCB to binary glTF 2.0 (`.glb`) via `wn-geometer` with embedded PNG face textures or 3D geometry surfaces, optional Google Draco mesh compression, and component `extras`. |
+| `pcb-svg` | Render configured physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), Geometer `2026.12.9` C0 3D wireframe HLR, and all 17 virtual fab layers. |
+| `toon` | Render shaded top/bottom PCB illustrations with 8 solder-mask themes, Geometer `2026.12.9` C0 3D circular-arc rendering, physical clipping, assembly labels, and variant filtering. |
 | `design` | Generate a structured design-review bundle with compiled schematic graph, schematic SVGs, PCB copper SVGs, netlists, manifest, and README. Aliases: `design-review`, `dr`. |
 | `pcb` | PCB maintenance & co-design: `clean`, `embed-models` (native KiCad STEP embedding), `inspect`, `props`, `rules`, `focus`, and `place-silk`. |
 | `sch` | Schematic co-design: preview and apply batch symbol property and visibility edits (`props`). |
@@ -93,16 +95,18 @@ kcr pnp project.kicad_pro --format xlsx -o output/pnp
 kcr jlc project.kicad_pro --variant Proto -o output/jlc
 kcr dr project.kicad_pro -o output/design_review
 
-# Fixture-alignment Micro-STEP model
+# Fixture-alignment Micro-STEP & full populated 3D STEP / GLB (+ optional HTML viewer)
 kcr pcb-layer-step board.kicad_pcb -o output/pcb-layer-step
+kcr step board.kicad_pcb -o output/step
+kcr glb board.kicad_pcb --compression draco --html -o output/glb
 ```
 
 ## Key Workflow Highlights
 
-- **Shared `.kcr/cache` & Geometer `2026.12.4` C0 arcs**: Both `kcr toon` and `kcr pcb-svg` (in Python `kcr` and Rust `k3`) emit grouped SVG `<path>` elements with true circular arcs by default (`line_mode: "arcs"`, `arc_tolerance_mm: 0.005` under `styles.illustration` and `styles.assembly_hlr`, configurable to `"arcs"`, `"lines"`, or `"curves"`). Warm runs reuse `.kcr/cache/<product>/c0/` beside your project without launching Geometer. See the [PCB SVG & Toon Guide](https://wavenumber-eng.github.io/kicad_monkey/cli/rendering.html).
+- **Shared `.kcr/cache` & Geometer `2026.12.9` C0 arcs**: Both `kcr toon` and `kcr pcb-svg` (in Python `kcr` and Rust `k3`) emit grouped SVG `<path>` elements with true circular arcs by default (`line_mode: "arcs"`, `arc_tolerance_mm: 0.005` under `styles.illustration` and `styles.assembly_hlr`, configurable to `"arcs"`, `"lines"`, or `"curves"`). Warm runs reuse `.kcr/cache/<product>/c0/` beside your project without launching Geometer. See the [PCB SVG & Toon Guide](https://wavenumber-eng.github.io/kicad_monkey/cli/rendering.html).
 - **3D STEP resolution**: Embedded `kicad-embed://` STEP/STP models are always preferred; external STEP/STP files (and `.wrl` → `.step`/`.stp` siblings) resolve automatically via KiCad's `kicad_common.json` path variables and environment variables. Pass `--embedded-only` (or set `KCR_EMBEDDED_MODELS_ONLY=1`) for strict portable CI runs, or run `kcr pcb embed-models` to embed models directly in your board or footprint library.
 - **Transactional output directories**: Output-producing commands write to `./output/<command>/` when `-o/--output` is omitted (or directly to `-o`), replacing an existing output directory only after rendering succeeds.
-- **Variants**: `bom`, `pnp`, `jlc`, `design`, `fab`, `toon`, and `pcb-svg` support `--variant NAME` (and `--all-variants` where applicable) for KiCad 10/11 assembly variants and DNP filtering.
+- **Variants**: `bom`, `pnp`, `jlc`, `design`, `fab`, `toon`, `pcb-svg`, `step`, and `glb` support `--variant NAME` (and `--all-variants` where applicable) for KiCad 10/11 assembly variants and DNP filtering.
 
 See the full per-command guides for complete config schemas and options:
 
@@ -121,4 +125,4 @@ uv run --package kicad-cruncher pytest packages/kicad_cruncher/tests/L0_public_c
 
 ## Release Policy
 
-Public PyPI releases for `kicad-monkey` and `kicad-cruncher` are published together from `wavenumber-eng/kicad_monkey` on `vYYYY.M.D` tags (for example `v2026.12.4`) via GitHub Actions Trusted Publishing, and the documentation site publishes automatically to GitHub Pages.
+Public PyPI releases for `kicad-monkey` and `kicad-cruncher` are published together from `wavenumber-eng/kicad_monkey` on `vYYYY.M.D` tags (for example `v2026.12.9`) via GitHub Actions Trusted Publishing, and the documentation site publishes automatically to GitHub Pages.

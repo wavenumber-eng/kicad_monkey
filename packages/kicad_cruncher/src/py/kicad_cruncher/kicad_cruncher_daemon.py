@@ -1,15 +1,45 @@
-"""Local KiCad Cruncher daemon application."""
+"""Local KiCad Cruncher daemon application, KiCad IPC relay, and streaming job runner."""
 
 from __future__ import annotations
 
+import json
+import time
+from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib.metadata import version as distribution_version
 from pathlib import Path
 
 from kicad_cruncher._version import __version__
+from kicad_cruncher.kicad_cruncher_daemon_jobs import (
+    ANSI_BOLD,
+    ANSI_BRIGHT_CYAN,
+    ANSI_DIM,
+    ANSI_GREEN,
+    ANSI_RESET,
+    ANSI_YELLOW,
+    DaemonJobManager,
+    JobEmitter,
+    kcr_python_argv,
+)
+from kicad_cruncher.kicad_cruncher_daemon_ui import tool_center_html as _tool_center_html
+from kicad_cruncher.kicad_cruncher_live_ipc import (
+    LiveIpcError,
+    connect_live_kicad,
+    open_live_board,
+)
 from kicad_cruncher.kicad_cruncher_pcb_clean import (
     apply_pcb_clean,
     build_pcb_clean_mutation_request,
+    default_pcb_clean_config,
+    load_pcb_clean_config,
+    pcb_clean_operations_on_board,
     plan_pcb_clean,
+)
+from kicad_cruncher.kicad_cruncher_pcb_clean_ipc import clean_live_pcb
+from kicad_cruncher.kicad_cruncher_plugin_installer import (
+    DEFAULT_KICAD_VERSIONS,
+    kicad_common_path,
 )
 
 DAEMON_API_SCHEMA = "kicad_cruncher.daemon.health.a0"
@@ -19,6 +49,89 @@ DAEMON_PCB_LAYER_CLEANUP_REQUEST_SCHEMA = "kicad_cruncher.daemon.pcb.layer_clean
 DAEMON_PCB_LAYER_CLEANUP_RESPONSE_SCHEMA = "kicad_cruncher.daemon.pcb.layer_cleanup.response.a0"
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 8765
+_SESSION_PROBE_TIMEOUT_MS = 3_000
+
+
+@dataclass
+class _RegisteredKiCadSession:
+    socket_path: str | None = None
+    kicad_token: str | None = None
+    source: str | None = None
+    registered_at: str | None = None
+
+
+_ACTIVE_SESSION = _RegisteredKiCadSession()
+_JOB_MANAGER = DaemonJobManager()
+
+
+def _daemon_font_path(filename: str) -> Path | None:
+    if filename not in {"kicad-stroke.woff2", "kicad-stroke-bold.woff2"}:
+        return None
+    path = Path(__file__).resolve().parent / "daemon_assets" / filename
+    return path if path.is_file() else None
+
+
+def _monkey_icon_path(*, light: bool = False) -> Path:
+    filename = "monkey-light-48.png" if light else "monkey-48.png"
+    return (
+        Path(__file__).resolve().parent
+        / "kicad_plugins"
+        / "kicad-cruncher-tools"
+        / "resources"
+        / filename
+    )
+
+
+def _detect_kicad_theme(kicad_version: str | None = None) -> str:
+    """Read KiCad's appearance.app_theme (0=light, 1=dark, 2=auto) from kicad_common.json."""
+    versions: list[str] = []
+    if kicad_version:
+        parts = kicad_version.strip().split(".")
+        if len(parts) >= 2:
+            versions.append(f"{parts[0]}.{parts[1].split('-')[0]}")
+    for ver in DEFAULT_KICAD_VERSIONS:
+        if ver not in versions:
+            versions.append(ver)
+    for ver in versions:
+        cfg_path = kicad_common_path(ver)
+        if not cfg_path.is_file():
+            continue
+        try:
+            payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        appearance = payload.get("appearance") if isinstance(payload, dict) else None
+        if not isinstance(appearance, dict):
+            continue
+        raw = appearance.get("app_theme")
+        if raw == 0:
+            return "light"
+        if raw == 1:
+            return "dark"
+        if raw == 2:
+            return "auto"
+    return "auto"
+
+
+def register_kicad_session(payload: dict[str, object]) -> dict[str, object]:
+    """Store KiCad's injected IPC socket/token from a plugin action and probe status."""
+    if bool(payload.get("disconnect", False)):
+        _ACTIVE_SESSION.socket_path = None
+        _ACTIVE_SESSION.kicad_token = None
+        _ACTIVE_SESSION.source = None
+        _ACTIVE_SESSION.registered_at = None
+        return daemon_kicad_session_payload(probe_live=False)
+
+    socket_raw = str(payload.get("socket_path") or "").strip()
+    token_raw = str(payload.get("kicad_token") or "").strip()
+    source_raw = str(payload.get("source") or "kicad-ipc-plugin").strip()
+    if socket_raw:
+        _ACTIVE_SESSION.socket_path = socket_raw
+    if token_raw:
+        _ACTIVE_SESSION.kicad_token = token_raw
+    _ACTIVE_SESSION.source = source_raw or "kicad-ipc-plugin"
+    _ACTIVE_SESSION.registered_at = datetime.now(UTC).isoformat()
+    return daemon_kicad_session_payload(probe_live=True)
 
 
 def daemon_health_payload() -> dict[str, object]:
@@ -46,48 +159,81 @@ def daemon_command_inventory_payload() -> dict[str, object]:
                 "id": "pcb.clean",
                 "name": "PCB Clean",
                 "status": "available",
-                "adapters": ["cli:file", "daemon:file", "daemon:kicad-ipc-plan"],
+                "adapters": ["cli:file", "daemon:file", "daemon:live", "daemon:kicad-ipc-plan"],
                 "endpoint": "/api/v1/pcb/layer-cleanup",
+                "job_endpoint": "/api/v1/jobs/pcb-clean",
                 "config_schema": "kicad_cruncher.pcb.clean.config.a0",
                 "description": (
-                    "Plan or apply safe documentation-layer cleanup for KiCad PCB files. "
-                    "KiCad IPC plugins request mutation operations and apply them under "
-                    "KiCad's commit/undo model."
+                    "Plan or apply safe documentation-layer cleanup for KiCad PCB files "
+                    "or live open KiCad boards under KiCad's commit/undo model."
                 ),
             },
             {
-                "id": "pcb.hlr",
-                "name": "PCB HLR",
-                "status": "planned",
-                "adapters": [],
-                "endpoint": None,
-            },
-            {
-                "id": "schematic.clean",
-                "name": "Schematic Clean",
-                "status": "planned",
-                "adapters": [],
-                "endpoint": None,
+                "id": "pcb.vdoc",
+                "name": "Virtual Layer Refresh",
+                "status": "available",
+                "adapters": ["cli:live", "daemon:live"],
+                "job_endpoint": "/api/v1/jobs/vdoc-refresh",
+                "description": (
+                    "Refresh baked virtual documentation layers on the live open KiCad board "
+                    "using verified safe reload."
+                ),
             },
         ],
     }
 
 
-def daemon_kicad_session_payload() -> dict[str, object]:
-    """Return daemon-visible KiCad session state."""
-    return {
+def daemon_kicad_session_payload(*, probe_live: bool = True) -> dict[str, object]:
+    """Return daemon-visible KiCad session state, probing the live IPC socket when available."""
+    base: dict[str, object] = {
         "schema": DAEMON_KICAD_SESSION_SCHEMA,
         "connected": False,
-        "reason": "no KiCad IPC plugin session has registered with this daemon",
+        "socket_path": _ACTIVE_SESSION.socket_path,
+        "source": _ACTIVE_SESSION.source,
+        "registered_at": _ACTIVE_SESSION.registered_at,
+        "kicad_version": None,
+        "kicad_theme": _detect_kicad_theme(None),
+        "board_path": None,
+        "board_name": None,
+        "is_dirty": None,
     }
+    if not probe_live:
+        base["reason"] = "disconnected"
+        return base
+
+    try:
+        with connect_live_kicad(
+            socket_path=_ACTIVE_SESSION.socket_path,
+            kicad_token=_ACTIVE_SESSION.kicad_token,
+            timeout_ms=_SESSION_PROBE_TIMEOUT_MS,
+            client_name="kcr-daemon-probe",
+        ) as session:
+            snapshot = open_live_board(session, socket_path=_ACTIVE_SESSION.socket_path)
+            base.update(
+                {
+                    "connected": True,
+                    "kicad_version": snapshot.kicad_version,
+                    "kicad_theme": _detect_kicad_theme(snapshot.kicad_version),
+                    "board_path": str(snapshot.board_path),
+                    "board_name": snapshot.board_path.name,
+                    "is_dirty": snapshot.is_dirty,
+                    "reason": None,
+                }
+            )
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        base["reason"] = str(exc)
+    return base
 
 
 def daemon_pcb_layer_cleanup(payload: dict[str, object]) -> dict[str, object]:
-    """Plan or apply PCB layer cleanup through the daemon contract."""
+    """Plan or apply PCB layer cleanup synchronously through the daemon contract."""
     mode = str(payload.get("mode", "kicad-ipc") or "kicad-ipc").strip()
     board_path = _payload_path(payload, "board_path")
     config_path = _payload_path(payload, "config_path")
     apply = bool(payload.get("apply", False))
+
+    if mode in {"live", "kicad-live"}:
+        return _daemon_pcb_clean_live(config_path=config_path, apply=apply)
 
     if mode in {"file", "direct-file"}:
         result = (
@@ -118,16 +264,232 @@ def daemon_pcb_layer_cleanup(payload: dict[str, object]) -> dict[str, object]:
         applied=False,
         result={
             "status": "unsupported_mode",
-            "supported_modes": ["file", "kicad-ipc"],
+            "supported_modes": ["live", "file", "kicad-ipc"],
         },
         ok=False,
     )
 
 
+def _daemon_pcb_clean_live(*, config_path: Path | None, apply: bool) -> dict[str, object]:
+    try:
+        config = load_pcb_clean_config(config_path) if config_path else default_pcb_clean_config()
+        with connect_live_kicad(
+            socket_path=_ACTIVE_SESSION.socket_path,
+            kicad_token=_ACTIVE_SESSION.kicad_token,
+            client_name="kcr-daemon-pcb-clean",
+        ) as session:
+            snapshot = open_live_board(session, socket_path=_ACTIVE_SESSION.socket_path)
+            operations = pcb_clean_operations_on_board(snapshot.to_pcb(), config)
+            result = clean_live_pcb(
+                snapshot.board,
+                snapshot.source_text,
+                operations,
+                apply=apply,
+            )
+            return _daemon_pcb_layer_cleanup_response(
+                mode="live",
+                applied=apply and result.get("status") == "applied",
+                result={"board": str(snapshot.board_path), **result},
+            )
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        return _daemon_pcb_layer_cleanup_response(
+            mode="live",
+            applied=False,
+            result={"status": "error", "error": str(exc)},
+            ok=False,
+            message=str(exc),
+        )
+
+
+def start_pcb_clean_job(payload: dict[str, object]) -> dict[str, object]:
+    """Launch PCB Clean as a background streaming job with live ANSI terminal updates."""
+    mode = str(payload.get("mode", "live") or "live").strip()
+    board_path = _payload_path(payload, "board_path")
+    config_path = _payload_path(payload, "config_path")
+    apply = bool(payload.get("apply", False))
+
+    cmd_parts = ["kcr", "pcb", "clean"]
+    if mode in {"live", "kicad-live"}:
+        cmd_parts.append("--live")
+    elif board_path is not None:
+        cmd_parts.append(str(board_path))
+    if config_path is not None:
+        cmd_parts.extend(["--config", str(config_path)])
+    if not apply:
+        cmd_parts.append("--dry-run")
+    command_display = " ".join(cmd_parts)
+    title = "PCB Clean (Apply)" if apply else "PCB Clean (Preview)"
+
+    def _runner(emitter: JobEmitter) -> int:
+        t0 = time.monotonic()
+        if mode in {"live", "kicad-live"}:
+            return _run_live_pcb_clean_streaming(
+                emitter,
+                config_path=config_path,
+                apply=apply,
+                t0=t0,
+            )
+
+        emitter.stage("Running PCB Clean...", progress=0.35)
+        emitter.step_info("Mode", f"{mode} ({'apply' if apply else 'dry-run'})")
+        if board_path is not None:
+            emitter.step_info("Board", str(board_path))
+        response = daemon_pcb_layer_cleanup(payload)
+        emitter.result(response)
+        if response.get("ok") is False:
+            emitter.step_err("PCB Clean failed", str(response.get("message") or ""))
+            return 1
+        elapsed = time.monotonic() - t0
+        emitter.step_ok("PCB Clean", f"{mode} completed in {elapsed:.2f}s")
+        return 0
+
+    job = _JOB_MANAGER.start_python_job(title=title, command=command_display, runner=_runner)
+    return {"ok": True, **job.to_summary()}
+
+
+def _run_live_pcb_clean_streaming(
+    emitter: JobEmitter,
+    *,
+    config_path: Path | None,
+    apply: bool,
+    t0: float,
+) -> int:
+    emitter.stage("Loading cleanup configuration...", progress=0.10)
+    config = load_pcb_clean_config(config_path) if config_path else default_pcb_clean_config()
+    if config_path is not None:
+        emitter.step_info("Config", str(config_path))
+
+    emitter.stage("Connecting to KiCad IPC...", progress=0.22)
+    emitter.step_info("Connecting to KiCad IPC...", _ACTIVE_SESSION.socket_path or "default pipe")
+    try:
+        with connect_live_kicad(
+            socket_path=_ACTIVE_SESSION.socket_path,
+            kicad_token=_ACTIVE_SESSION.kicad_token,
+            client_name="kcr-daemon-pcb-clean",
+        ) as session:
+            emitter.stage("Reading live PCB snapshot...", progress=0.38)
+            snapshot = open_live_board(session, socket_path=_ACTIVE_SESSION.socket_path)
+            ver = snapshot.kicad_version or "KiCad"
+            dirty_note = " (unsaved edits)" if snapshot.is_dirty else ""
+            emitter.step_ok(
+                f"Connected ({ver})",
+                dirty_note.strip(),
+                target=snapshot.board_path.name,
+            )
+
+            emitter.stage("Scanning footprints & documentation layers...", progress=0.58)
+            pcb = snapshot.to_pcb()
+            operations = pcb_clean_operations_on_board(pcb, config)
+            counts = Counter(str(op.get("op", "unknown")) for op in operations)
+            if not operations:
+                emitter.step_ok("Board is already clean", "0 operations needed")
+            else:
+                emitter.step_info(
+                    f"Planned {len(operations)} operation(s)",
+                    f"across {len(pcb.footprints)} footprints",
+                )
+                for op_name, count in sorted(counts.items()):
+                    emitter.line(
+                        f"    {ANSI_DIM}•{ANSI_RESET} {ANSI_BRIGHT_CYAN}{op_name:<34}{ANSI_RESET} "
+                        f"{ANSI_BOLD}{count}{ANSI_RESET}"
+                    )
+
+            if apply:
+                emitter.stage("Committing cleanup to KiCad (Ctrl+Z undoable)...", progress=0.80)
+                emitter.step_info("Committing changes to KiCad IPC...")
+            else:
+                emitter.stage("Building live preview...", progress=0.82)
+
+            result = clean_live_pcb(
+                snapshot.board,
+                snapshot.source_text,
+                operations,
+                apply=apply,
+            )
+            response = _daemon_pcb_layer_cleanup_response(
+                mode="live",
+                applied=apply and result.get("status") == "applied",
+                result={"board": str(snapshot.board_path), **result},
+            )
+            emitter.result(response)
+
+            elapsed = time.monotonic() - t0
+            removed = result.get("removed_items", 0)
+            hidden = result.get("hidden_fields", 0)
+            skipped = result.get("skipped_operations")
+            if isinstance(skipped, dict) and skipped:
+                skipped_str = ", ".join(f"{k}={v}" for k, v in sorted(skipped.items()))
+                emitter.step_warn("Skipped (not supported over direct IPC):", skipped_str)
+
+            if apply and response.get("applied"):
+                emitter.line()
+                summary = f"({removed} removed, {hidden} fields hidden in {elapsed:.2f}s)"
+                emitter.line(
+                    f"{ANSI_GREEN}{ANSI_BOLD}✓ PCB Clean applied{ANSI_RESET} "
+                    f"{ANSI_DIM}{summary}{ANSI_RESET}"
+                )
+                emitter.line(
+                    f"  {ANSI_YELLOW}Undo:{ANSI_RESET} Press {ANSI_BOLD}Ctrl+Z{ANSI_RESET} "
+                    "in KiCad PCB Editor to revert."
+                )
+            elif apply:
+                emitter.step_ok("PCB Clean", f"no changes applied ({elapsed:.2f}s)")
+            else:
+                emitter.line()
+                summary = f"({removed} removable, {hidden} fields to hide in {elapsed:.2f}s)"
+                emitter.line(
+                    f"{ANSI_BRIGHT_CYAN}{ANSI_BOLD}✓ Preview ready{ANSI_RESET} "
+                    f"{ANSI_DIM}{summary}{ANSI_RESET}"
+                )
+            return 0
+    except (OSError, ValueError, RuntimeError, LiveIpcError) as exc:
+        err_resp = _daemon_pcb_layer_cleanup_response(
+            mode="live",
+            applied=False,
+            result={"status": "error", "error": str(exc)},
+            ok=False,
+            message=str(exc),
+        )
+        emitter.result(err_resp)
+        emitter.step_err("PCB Clean failed:", str(exc))
+        return 1
+
+
+def start_vdoc_refresh_job(payload: dict[str, object] | None = None) -> dict[str, object]:
+    """Launch ``kcr vdoc --live --reload --stamp-params`` as a streaming subprocess job.
+
+    Saves the open PCB first (with pre-save/pre-reload backups), runs shared doc
+    cleanup + full ``User.1``..``User.9`` virtual layer bake with custom KiCad
+    layer names and native front/back flip pairs, stamps missing virtual params,
+    and reloads the verified board into KiCad.
+    """
+    opts = payload or {}
+    subargs = ["vdoc", "--live", "--reload", "--stamp-params"]
+    config_path = _payload_path(opts, "config_path")
+    if config_path is not None:
+        subargs.extend(["--config", str(config_path)])
+
+    extra_env: dict[str, str] = {}
+    if _ACTIVE_SESSION.socket_path:
+        extra_env["KICAD_API_SOCKET"] = _ACTIVE_SESSION.socket_path
+    if _ACTIVE_SESSION.kicad_token:
+        extra_env["KICAD_API_TOKEN"] = _ACTIVE_SESSION.kicad_token
+
+    argv = kcr_python_argv(*subargs)
+    display = " ".join(["kcr", *subargs])
+    job = _JOB_MANAGER.start_subprocess_job(
+        title="Virtual Layer Refresh",
+        argv=argv,
+        command_display=display,
+        extra_env=extra_env,
+    )
+    return {"ok": True, **job.to_summary()}
+
+
 def create_app() -> object:
     """Create the FastAPI app for the local daemon."""
     from fastapi import FastAPI
-    from fastapi.responses import HTMLResponse
+    from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
     app = FastAPI(title="KiCad Cruncher Daemon", version=__version__)
 
@@ -139,6 +501,31 @@ def create_app() -> object:
     def version() -> dict[str, object]:
         return daemon_health_payload()
 
+    @app.get("/icon.png")
+    def icon_png() -> Response:
+        path = _monkey_icon_path(light=False)
+        if path.is_file():
+            return Response(content=path.read_bytes(), media_type="image/png")
+        return Response(status_code=404)
+
+    @app.get("/icon-light.png")
+    def icon_light_png() -> Response:
+        path = _monkey_icon_path(light=True)
+        if path.is_file():
+            return Response(content=path.read_bytes(), media_type="image/png")
+        return Response(status_code=404)
+
+    @app.get("/fonts/{filename}")
+    def font_asset(filename: str) -> Response:
+        path = _daemon_font_path(filename)
+        if path is not None:
+            return Response(
+                content=path.read_bytes(),
+                media_type="font/woff2",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=404)
+
     @app.get("/api/v1/commands")
     def commands() -> dict[str, object]:
         return daemon_command_inventory_payload()
@@ -147,9 +534,47 @@ def create_app() -> object:
     def kicad_session() -> dict[str, object]:
         return daemon_kicad_session_payload()
 
+    @app.post("/api/v1/kicad/session")
+    def set_kicad_session(payload: dict[str, object]) -> dict[str, object]:
+        return register_kicad_session(payload)
+
     @app.post("/api/v1/pcb/layer-cleanup")
     def pcb_layer_cleanup(payload: dict[str, object]) -> dict[str, object]:
         return daemon_pcb_layer_cleanup(payload)
+
+    @app.get("/api/v1/jobs")
+    def list_jobs() -> dict[str, object]:
+        return {"ok": True, "jobs": _JOB_MANAGER.list_jobs()}
+
+    @app.get("/api/v1/jobs/{job_id}")
+    def get_job(job_id: str) -> Response:
+        job = _JOB_MANAGER.get(job_id)
+        if job is None:
+            return JSONResponse(
+                {"ok": False, "error": f"Unknown job id: {job_id}"},
+                status_code=404,
+            )
+        return JSONResponse({"ok": True, **job.to_summary(), "result": job.result})
+
+    @app.get("/api/v1/jobs/{job_id}/events")
+    def stream_job_events(job_id: str, since: int = 0) -> StreamingResponse:
+        return StreamingResponse(
+            _JOB_MANAGER.iter_sse(job_id, start_seq=since),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.post("/api/v1/jobs/pcb-clean")
+    def job_pcb_clean(payload: dict[str, object]) -> dict[str, object]:
+        return start_pcb_clean_job(payload)
+
+    @app.post("/api/v1/jobs/vdoc-refresh")
+    def job_vdoc_refresh(payload: dict[str, object] | None = None) -> dict[str, object]:
+        return start_vdoc_refresh_job(payload)
 
     @app.get("/")
     def root() -> HTMLResponse:
@@ -191,505 +616,3 @@ def _safe_distribution_version(distribution_name: str) -> str | None:
         return distribution_version(distribution_name)
     except Exception:
         return None
-
-
-def _tool_center_html() -> str:
-    return """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>KiCad Cruncher</title>
-  <style>
-    :root {
-      --bg: #050505;
-      --surface: #101214;
-      --surface-2: #171a1d;
-      --surface-3: #20252a;
-      --panel-bg: rgba(16, 18, 20, 0.96);
-      --panel-border: rgba(255, 255, 255, 0.14);
-      --text: rgb(231, 221, 221);
-      --muted: rgb(150, 150, 150);
-      --accent: rgb(180, 135, 0);
-      --accent-2: rgb(74, 144, 226);
-      --ok: rgb(100, 255, 100);
-      --warn: rgb(255, 189, 89);
-      --danger: rgb(255, 106, 106);
-      --gap: 12px;
-      --font: "Consolas", "Monaco", monospace;
-      --radius: 6px;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--font);
-      letter-spacing: 0;
-    }
-    header {
-      display: flex;
-      gap: var(--gap);
-      align-items: center;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--panel-border);
-      background: var(--panel-bg);
-    }
-    h1 { margin: 0; font-size: 18px; }
-    h2 { margin: 0; font-size: 16px; }
-    h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
-    nav { display: flex; gap: 6px; }
-    nav button {
-      background: transparent;
-      color: var(--text);
-      border: 1px solid var(--panel-border);
-      padding: 6px 10px;
-      min-height: 32px;
-    }
-    nav button[aria-selected="true"] {
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-    button {
-      border: 1px solid var(--panel-border);
-      border-radius: var(--radius);
-      color: var(--text);
-      background: var(--surface-3);
-      min-height: 34px;
-      padding: 7px 10px;
-      font: inherit;
-      cursor: pointer;
-    }
-    button.primary {
-      border-color: var(--accent);
-      color: #111;
-      background: var(--accent);
-    }
-    button.danger {
-      border-color: var(--danger);
-      color: var(--danger);
-      background: transparent;
-    }
-    button:disabled {
-      cursor: not-allowed;
-      color: var(--muted);
-      background: transparent;
-      border-color: rgba(255, 255, 255, 0.08);
-    }
-    input,
-    select {
-      width: 100%;
-      min-height: 34px;
-      border: 1px solid var(--panel-border);
-      border-radius: var(--radius);
-      background: #070808;
-      color: var(--text);
-      font: inherit;
-      padding: 7px 9px;
-    }
-    label {
-      display: grid;
-      gap: 5px;
-      color: var(--muted);
-      font-size: 12px;
-    }
-    main {
-      display: grid;
-      grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
-      gap: var(--gap);
-      padding: 14px;
-    }
-    .panel {
-      background: var(--panel-bg);
-      border: 1px solid var(--panel-border);
-      border-radius: var(--radius);
-      padding: 14px;
-    }
-    .status { color: var(--ok); margin-left: auto; }
-    .muted { color: var(--muted); }
-    .stack { display: grid; gap: var(--gap); }
-    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .toolbar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .toolbar button:last-child { grid-column: 1 / -1; }
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      border: 1px solid var(--panel-border);
-      border-radius: 999px;
-      min-height: 24px;
-      padding: 2px 8px;
-      color: var(--muted);
-      background: rgba(255, 255, 255, 0.04);
-      white-space: nowrap;
-    }
-    .badge.ok { color: var(--ok); border-color: rgba(100, 255, 100, 0.35); }
-    .badge.warn { color: var(--warn); border-color: rgba(255, 189, 89, 0.35); }
-    .summary-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(130px, 1fr));
-      gap: var(--gap);
-    }
-    .metric {
-      background: var(--surface);
-      border: 1px solid var(--panel-border);
-      border-radius: var(--radius);
-      padding: 11px;
-      min-height: 74px;
-    }
-    .metric strong {
-      display: block;
-      font-size: 24px;
-      line-height: 1.1;
-      color: var(--accent-2);
-    }
-    .metric span {
-      display: block;
-      margin-top: 5px;
-      color: var(--muted);
-      font-size: 12px;
-    }
-    .table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }
-    .table th,
-    .table td {
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      padding: 7px 6px;
-      text-align: left;
-      vertical-align: top;
-    }
-    .table th {
-      color: var(--muted);
-      font-weight: 400;
-    }
-    pre {
-      margin: 0;
-      max-height: 42vh;
-      overflow: auto;
-      padding: 12px;
-      border: 1px solid var(--panel-border);
-      border-radius: var(--radius);
-      background: #050607;
-      color: var(--text);
-      font-size: 12px;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-    dialog {
-      width: min(520px, calc(100vw - 28px));
-      border: 1px solid var(--panel-border);
-      border-radius: var(--radius);
-      background: var(--surface-2);
-      color: var(--text);
-      padding: 0;
-    }
-    dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
-    .dialog-body { display: grid; gap: var(--gap); padding: 14px; }
-    @media (max-width: 920px) {
-      main { grid-template-columns: 1fr; }
-      .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-    @media (max-width: 520px) {
-      header { align-items: flex-start; flex-direction: column; }
-      .status { margin-left: 0; }
-      .summary-grid { grid-template-columns: 1fr; }
-      .toolbar { grid-template-columns: 1fr; }
-    }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>KiCad Cruncher</h1>
-    <nav aria-label="Tools">
-      <button aria-selected="true">PCB Clean</button>
-      <button disabled>Footprint HLR</button>
-      <button disabled>Viewer</button>
-      <button disabled>Config</button>
-    </nav>
-    <span class="status" id="daemon-status">daemon online</span>
-  </header>
-  <main>
-    <section class="panel stack">
-      <div class="row">
-        <h2>PCB Clean</h2>
-        <span class="badge" id="mode-badge">file mode</span>
-      </div>
-      <label>
-        Board
-        <input id="board-path" type="text" autocomplete="off" spellcheck="false"
-               placeholder="C:\\work\\board\\board.kicad_pcb">
-      </label>
-      <label>
-        Config
-        <input id="config-path" type="text" autocomplete="off" spellcheck="false"
-               placeholder="pcb.clean.config">
-      </label>
-      <label>
-        Mode
-        <select id="cleanup-mode">
-          <option value="file">File</option>
-          <option value="kicad-ipc">KiCad IPC Plan</option>
-        </select>
-      </label>
-      <div class="toolbar">
-        <button class="primary" id="plan-button" type="button">Plan</button>
-        <button id="ipc-button" type="button">IPC Plan</button>
-        <button class="danger" id="apply-button" type="button">Apply To File</button>
-      </div>
-      <div class="row">
-        <span class="badge" id="result-status">idle</span>
-        <span class="badge" id="result-board">no board</span>
-      </div>
-    </section>
-    <section class="stack">
-      <div class="panel stack">
-        <div class="row">
-          <h2>Plan Summary</h2>
-          <span class="badge" id="result-mode">not run</span>
-        </div>
-        <div class="summary-grid">
-          <div class="metric">
-            <strong id="metric-layer-resets">0</strong><span>Layer Names</span>
-          </div>
-          <div class="metric">
-            <strong id="metric-footprint-graphics">0</strong><span>Footprint Graphics</span>
-          </div>
-          <div class="metric">
-            <strong id="metric-board-graphics">0</strong><span>Board Graphics</span>
-          </div>
-          <div class="metric"><strong id="metric-values">0</strong><span>Value Fields</span></div>
-        </div>
-        <table class="table" aria-label="Cleanup layer totals">
-          <thead><tr><th>Layer</th><th>Items</th></tr></thead>
-          <tbody id="layer-table"><tr><td class="muted" colspan="2">No plan loaded</td></tr></tbody>
-        </table>
-      </div>
-      <div class="panel stack">
-        <div class="row">
-          <h2>Response</h2>
-          <span class="badge" id="response-schema">none</span>
-        </div>
-        <pre id="raw-json">{}</pre>
-      </div>
-    </section>
-  </main>
-  <dialog id="apply-dialog">
-    <form method="dialog" class="dialog-body">
-      <h2>Apply PCB Clean</h2>
-      <p class="muted" id="apply-dialog-board"></p>
-      <div class="row">
-        <button value="cancel" type="submit">Cancel</button>
-        <button class="danger" id="confirm-apply-button" value="apply" type="submit">Apply</button>
-      </div>
-    </form>
-  </dialog>
-  <script>
-    // @ts-check
-    const endpoint = "/api/v1/pcb/layer-cleanup";
-    const $ = (id) => document.getElementById(id);
-    const boardInput = $("board-path");
-    const configInput = $("config-path");
-    const modeSelect = $("cleanup-mode");
-    const planButton = $("plan-button");
-    const ipcButton = $("ipc-button");
-    const applyButton = $("apply-button");
-    const applyDialog = $("apply-dialog");
-    const confirmApplyButton = $("confirm-apply-button");
-
-    function textInputValue(element) {
-      return element instanceof HTMLInputElement ? element.value.trim() : "";
-    }
-
-    function selectedMode() {
-      return modeSelect instanceof HTMLSelectElement ? modeSelect.value : "file";
-    }
-
-    function setText(id, value) {
-      const element = $(id);
-      if (element) {
-        element.textContent = value;
-      }
-    }
-
-    function setBusy(isBusy) {
-      for (const button of [planButton, ipcButton, applyButton]) {
-        if (button instanceof HTMLButtonElement) {
-          button.disabled = isBusy;
-        }
-      }
-      setText("daemon-status", isBusy ? "daemon busy" : "daemon online");
-    }
-
-    function payload(mode, apply) {
-      const body = {
-        schema: "kicad_cruncher.daemon.pcb.layer_cleanup.request.a0",
-        mode,
-        apply
-      };
-      const boardPath = textInputValue(boardInput);
-      const configPath = textInputValue(configInput);
-      if (boardPath) {
-        body.board_path = boardPath;
-      }
-      if (configPath) {
-        body.config_path = configPath;
-      }
-      return body;
-    }
-
-    async function postCleanup(mode, apply) {
-      setBusy(true);
-      try {
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify(payload(mode, apply))
-        });
-        const decoded = await response.json();
-        render(decoded);
-      } catch (error) {
-        render({
-          ok: false,
-          mode,
-          applied: false,
-          result: {status: "request_failed", error: String(error)}
-        });
-      } finally {
-        setBusy(false);
-      }
-    }
-
-    function render(payloadValue) {
-      const result = objectValue(payloadValue.result);
-      const report = objectValue(result.board_report);
-      const mutation = objectValue(result.mutation_report);
-      const source = Object.keys(mutation).length ? mutation : report;
-      const inventory = objectValue(report.inventory);
-      const operationCounts = objectValue(result.operation_counts);
-
-      setText("raw-json", JSON.stringify(payloadValue, null, 2));
-      setText("response-schema", String(payloadValue.schema || result.schema || "none"));
-      setText("result-mode", String(payloadValue.mode || "unknown"));
-      setText("result-status", String(result.status || "unknown"));
-      setText("result-board", boardLabel(result, report));
-      setText("mode-badge", selectedMode() === "file" ? "file mode" : "ipc plan");
-
-      const layerResets = numberValue(
-        result.operation_counts ? operationCounts.reset_layer_user_name :
-        mutation.layer_user_names_reset ?? arrayValue(report.layer_user_name_resets).length
-      );
-      const footprintGraphics = tallyTotal(
-        source.footprint_graphics_removed ?? report.footprint_graphics,
-        operationCounts.remove_footprint_item
-      );
-      const boardGraphics = tallyTotal(
-        source.board_graphics_removed ?? report.board_graphics,
-        operationCounts.remove_board_item
-      );
-      const values = tallyTotal(
-        source.value_fields_hidden ?? report.value_fields,
-        operationCounts.hide_footprint_value_field
-      );
-
-      setText("metric-layer-resets", String(layerResets));
-      setText("metric-footprint-graphics", String(footprintGraphics));
-      setText("metric-board-graphics", String(boardGraphics));
-      setText("metric-values", String(values));
-      renderLayerTable(source, report);
-    }
-
-    function renderLayerTable(source, report) {
-      const rows = new Map();
-      collectLayerRows(
-        rows,
-        objectValue(source.footprint_graphics_removed ?? report.footprint_graphics)
-      );
-      collectLayerRows(rows, objectValue(source.board_graphics_removed ?? report.board_graphics));
-      collectLayerRows(rows, objectValue(source.generated_items_removed ?? report.generated_items));
-      collectLayerRows(rows, objectValue(source.value_fields_hidden ?? report.value_fields));
-      const body = $("layer-table");
-      if (!body) {
-        return;
-      }
-      body.textContent = "";
-      if (rows.size === 0) {
-        const row = document.createElement("tr");
-        const cell = document.createElement("td");
-        cell.colSpan = 2;
-        cell.className = "muted";
-        cell.textContent = "No layer items";
-        row.append(cell);
-        body.append(row);
-        return;
-      }
-      for (const [layer, total] of [...rows.entries()].sort()) {
-        const row = document.createElement("tr");
-        const name = document.createElement("td");
-        const count = document.createElement("td");
-        name.textContent = layer;
-        count.textContent = String(total);
-        row.append(name, count);
-        body.append(row);
-      }
-    }
-
-    function collectLayerRows(rows, tally) {
-      const byLayer = objectValue(tally.by_layer);
-      for (const [layer, value] of Object.entries(byLayer)) {
-        rows.set(layer, (rows.get(layer) || 0) + numberValue(value));
-      }
-    }
-
-    function boardLabel(result, report) {
-      const board = result.board || report.resolved_board || report.input;
-      return board ? String(board) : "no board";
-    }
-
-    function tallyTotal(tally, fallback) {
-      const value = objectValue(tally).total;
-      return numberValue(value ?? fallback);
-    }
-
-    function objectValue(value) {
-      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
-    }
-
-    function arrayValue(value) {
-      return Array.isArray(value) ? value : [];
-    }
-
-    function numberValue(value) {
-      return typeof value === "number" && Number.isFinite(value) ? value : 0;
-    }
-
-    if (planButton instanceof HTMLButtonElement) {
-      planButton.addEventListener("click", () => postCleanup(selectedMode(), false));
-    }
-    if (ipcButton instanceof HTMLButtonElement) {
-      ipcButton.addEventListener("click", () => postCleanup("kicad-ipc", false));
-    }
-    if (applyButton instanceof HTMLButtonElement) {
-      applyButton.addEventListener("click", () => {
-        const boardPath = textInputValue(boardInput);
-        setText("apply-dialog-board", boardPath || "No board path supplied.");
-        if (applyDialog instanceof HTMLDialogElement) {
-          applyDialog.showModal();
-        }
-      });
-    }
-    if (confirmApplyButton instanceof HTMLButtonElement) {
-      confirmApplyButton.addEventListener("click", () => {
-        window.setTimeout(() => postCleanup("file", true), 0);
-      });
-    }
-    if (modeSelect instanceof HTMLSelectElement) {
-      modeSelect.addEventListener("change", () => {
-        setText("mode-badge", selectedMode() === "file" ? "file mode" : "ipc plan");
-      });
-    }
-  </script>
-</body>
-</html>"""

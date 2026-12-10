@@ -1,6 +1,6 @@
 ## How It Works
 
-`kcr pcb-svg` is a config-driven PCB SVG renderer that draws physical KiCad layers, board domain layers, Geometer `2026.12.4` C0 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also draws all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
+`kcr pcb-svg` is a config-driven PCB SVG renderer that draws physical KiCad layers, board domain layers, Geometer `2026.12.9` C0 3D STEP HLR outlines, and translucent 3D illustrations in exact draw order. It also draws all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) alongside `BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, and `SLOTS`.
 
 Outputs are staged into a temporary sibling directory and published atomically into `-o <dir>` (default `./output/pcb-svg`), with a persistent disk cache (`.kcr/cache/<product>/c0/` beside the input) shared across Python `kcr`, Rust `k3`, runs, and variants.
 

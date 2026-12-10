@@ -4,7 +4,7 @@
   "case": "cycle",
   "origin": "generated_synthetic_project",
   "root_project": "bus_alias_cycle.kicad_pro",
-  "purpose": "Two project bus aliases that refer to each other on the bus_alias/project_hierarchy sheets: connectivity compiles, the repeated alias is a scalar bus member and a bus_alias_cycle diagnostic is reported.",
+  "purpose": "Two project bus aliases that name each other as bare members on the bus_alias/project_hierarchy sheets: bare alias members are plain nets matching KiCad (eeschema/sch_connection.cpp:184-205), so connectivity compiles cleanly with no bus_alias_cycle warning.",
   "generator": "scripts/generate_bus_alias_cycle_fixture.py",
   "license": "Project-authored test fixture",
   "notes": [

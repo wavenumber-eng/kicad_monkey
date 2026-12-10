@@ -145,23 +145,23 @@ VDOC_LAYER_PRESETS: dict[str, dict[str, str]] = {
     },
 }
 
-DEFAULT_VDOC_LAYER_PRESET = "fab"
+DEFAULT_VDOC_LAYER_PRESET = "user_only"
 
-# Default KiCad layer assignments (mirrors the "fab" preset).
+# Default KiCad layer assignments (mirrors the "user_only" preset: User.1..User.9).
 DEFAULT_KICAD_VIRTUAL_LAYER_MAP: dict[str, str] = dict(VDOC_LAYER_PRESETS[DEFAULT_VDOC_LAYER_PRESET])
 
 
 def normalize_vdoc_preset(name: str | None) -> str:
-    """Normalize a preset token (``fab``, ``fab_outlines``/``fab-outlines``, ``user_only``/``user-only``)."""
+    """Normalize a preset token (``user_only``/``user-only``, ``fab``, ``fab_outlines``/``fab-outlines``)."""
     if name is None:
         return DEFAULT_VDOC_LAYER_PRESET
     token = name.strip().lower().replace("-", "_")
-    if token in ("", "default", "fab", "fab_combined"):
+    if token in ("", "default", "user_only", "user", "users", "all_user", "all_users"):
+        return "user_only"
+    if token in ("fab", "fab_combined"):
         return "fab"
     if token in ("fab_outlines", "fab_outline", "outlines_on_fab"):
         return "fab_outlines"
-    if token in ("user_only", "user", "users", "all_user", "all_users"):
-        return "user_only"
     valid = ", ".join(sorted(VDOC_LAYER_PRESETS))
     raise ValueError(f"Unknown vdoc layer_preset {name!r}; expected one of: {valid}")
 

@@ -693,6 +693,7 @@ def render_cache_request_for_board_text(
     text_object: Any,
     board: Any = None,
     *,
+    footprint: Any = None,
     object_type: str = "",
     object_path: str = "",
     include_text_params: bool = False,
@@ -719,7 +720,7 @@ def render_cache_request_for_board_text(
         object_path=object_path,
         font_face=_font_face_for(text_object),
         text_params=text_params,
-        embedded_fonts=_embedded_font_payloads(board),
+        embedded_fonts=_embedded_font_payloads(board, footprint),
     )
 
 
@@ -736,6 +737,7 @@ def _resolve_fp_text_value(fp_text: Any, variables: Mapping[str, str]) -> str:
 def render_cache_request_for_footprint_text(
     fp_text: Any,
     footprint: Any = None,
+    board: Any = None,
     *,
     object_path: str = "",
     include_text_params: bool = False,
@@ -768,13 +770,14 @@ def render_cache_request_for_footprint_text(
         object_path=object_path,
         font_face=_font_face_for(fp_text),
         text_params=text_params,
-        embedded_fonts=_embedded_font_payloads(footprint),
+        embedded_fonts=_embedded_font_payloads(board, footprint),
     )
 
 
 def render_cache_request_for_footprint_property(
     prop: Any,
     footprint: Any = None,
+    board: Any = None,
     *,
     object_path: str = "",
     include_text_params: bool = False,
@@ -798,13 +801,14 @@ def render_cache_request_for_footprint_property(
         object_path=object_path,
         font_face=_font_face_for(prop),
         text_params=text_params,
-        embedded_fonts=_embedded_font_payloads(footprint),
+        embedded_fonts=_embedded_font_payloads(board, footprint),
     )
 
 
 def render_cache_request_for_footprint_text_box(
     text_box: Any,
     footprint: Any = None,
+    board: Any = None,
     *,
     object_path: str = "",
     include_text_params: bool = False,
@@ -833,7 +837,7 @@ def render_cache_request_for_footprint_text_box(
         object_path=object_path,
         font_face=_font_face_for(text_box),
         text_params=text_params,
-        embedded_fonts=_embedded_font_payloads(footprint),
+        embedded_fonts=_embedded_font_payloads(board, footprint),
     )
 
 
@@ -881,6 +885,7 @@ def render_cache_request_for_dimension_text(
     dimension: Any,
     board: Any = None,
     *,
+    footprint: Any = None,
     object_path: str = "",
     include_text_params: bool = False,
 ) -> RenderCacheRequest:
@@ -900,6 +905,7 @@ def render_cache_request_for_dimension_text(
     return render_cache_request_for_board_text(
         text_object,
         board,
+        footprint=footprint,
         object_type="dimension",
         object_path=object_path,
         include_text_params=include_text_params,

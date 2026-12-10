@@ -42,7 +42,8 @@ impl Validation {
         }
         self.identity(&value.uuid, "via")?;
         self.via_treatments(value)?;
-        self.via_land_presence(value, layers)
+        self.via_land_presence(value, layers)?;
+        self.custom_properties(&value.custom_properties)
     }
 
     fn via_span(
@@ -68,18 +69,26 @@ impl Validation {
                 "via layer spans must run from front toward back across distinct copper layers",
             ));
         }
+        let start_outer = matches!(value.start_layer.as_str(), "F.Cu" | "B.Cu");
+        let end_outer = matches!(value.end_layer.as_str(), "F.Cu" | "B.Cu");
         match value.kind {
             AuthoredViaKind::Through
                 if value.start_layer != "F.Cu" || value.end_layer != "B.Cu" =>
             {
                 return Err(invalid("through vias must span F.Cu to B.Cu"));
             }
-            AuthoredViaKind::BlindBuried
-                if value.start_layer == "F.Cu" && value.end_layer == "B.Cu" =>
-            {
+            AuthoredViaKind::BlindBuried if start_outer && end_outer => {
                 return Err(invalid(
                     "blind/buried vias must not span the complete copper stack",
                 ));
+            }
+            AuthoredViaKind::Blind if start_outer == end_outer => {
+                return Err(invalid(
+                    "blind vias must connect one outer copper layer to an inner copper layer",
+                ));
+            }
+            AuthoredViaKind::Buried if start_outer || end_outer => {
+                return Err(invalid("buried vias must connect two inner copper layers"));
             }
             // KiCad 10.0.6 parses and serializes the micro token independently
             // of the selected pair. Layer adjacency is an editor/DRC policy,
@@ -173,7 +182,8 @@ impl Validation {
         if value.net_code != 0 {
             require_net(value.net_code, nets)?;
         }
-        self.identity(&value.uuid, "segment")
+        self.identity(&value.uuid, "segment")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     pub(super) fn routing_arc(
@@ -198,7 +208,8 @@ impl Validation {
         if value.net_code != 0 {
             require_net(value.net_code, nets)?;
         }
-        self.identity(&value.uuid, "arc")
+        self.identity(&value.uuid, "arc")?;
+        self.custom_properties(&value.custom_properties)
     }
 
     fn route_mask_policy(

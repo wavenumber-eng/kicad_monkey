@@ -167,6 +167,73 @@ def _layer_set_matches_wanted(
     )
 
 
+def _pad_drill_layer_set_matches_wanted(
+    op_layers: set[str],
+    wanted: set[str],
+    owner_pad_layers: Optional[set[str]] = None,
+) -> bool:
+    if not op_layers or _layer_set_matches_wanted(op_layers, wanted):
+        return True
+    # Pad drill ops carry the physical copper drill span (e.g. F.Cu..B.Cu)
+    # per the Board IR contract; a drill reaching F.Cu / B.Cu also punches
+    # through the corresponding outer solder mask layer when its owning pad
+    # has a solder-mask opening on that side (#781).
+    front_mask_open = (
+        True
+        if owner_pad_layers is None
+        else ("F.Mask" in owner_pad_layers or "*.Mask" in owner_pad_layers)
+    )
+    back_mask_open = (
+        True
+        if owner_pad_layers is None
+        else ("B.Mask" in owner_pad_layers or "*.Mask" in owner_pad_layers)
+    )
+    if (
+        "F.Mask" in wanted
+        and front_mask_open
+        and ("F.Cu" in op_layers or "*.Cu" in op_layers or "F&B.Cu" in op_layers)
+    ):
+        return True
+    if (
+        "B.Mask" in wanted
+        and back_mask_open
+        and ("B.Cu" in op_layers or "*.Cu" in op_layers or "F&B.Cu" in op_layers)
+    ):
+        return True
+    return False
+
+
+def _pad_owner_layers_by_label(ops: Sequence[object]) -> dict[str, set[str]]:
+    """Map each ``pad`` StartBlock label to its full declared layer set."""
+    owners: dict[str, set[str]] = {}
+    i = 0
+    while i < len(ops):
+        op = ops[i]
+        if _plotter_operation_kind(op) == "StartBlock":
+            payload = getattr(op, "payload", None) or {}
+            if str(payload.get("data_ref", "")) == "pad":
+                label = str(payload.get("label", "") or "")
+                if label:
+                    layer_set = _op_layer_set(op)
+                    depth = 1
+                    j = i + 1
+                    while j < len(ops) and depth > 0:
+                        inner = ops[j]
+                        inner_kind = _plotter_operation_kind(inner)
+                        if inner_kind == "StartBlock":
+                            depth += 1
+                        elif inner_kind == "EndBlock":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        elif depth == 1:
+                            layer_set = layer_set | _op_layer_set(inner)
+                        j += 1
+                    owners[label] = layer_set
+        i += 1
+    return owners
+
+
 def _filter_record_ops_by_layer(
     record: "KiCadPlotterRecord", wanted: set[str]
 ) -> "KiCadPlotterRecord":
@@ -212,6 +279,7 @@ def _filter_record_ops_by_layer(
             operations=[ops[index] for index in kept_indexes] + list(tail),
             extras=new_extras,
         )
+    pad_owners = _pad_owner_layers_by_label(ops)
     new_ops = []
     changed = False
     operation_index = 0
@@ -226,12 +294,28 @@ def _filter_record_ops_by_layer(
                 inner = ops[operation_index + 1]
                 inner_layers = _op_layer_set(inner)
                 role = str((getattr(inner, "payload", None) or {}).get("role", ""))
+                start_payload = getattr(op, "payload", None) or {}
+                extra_attrs = start_payload.get("extra_attrs") or {}
+                hole_owner = (
+                    str(extra_attrs.get("hole_owner", "") or "")
+                    if isinstance(extra_attrs, dict)
+                    else ""
+                )
+                owner_layers = pad_owners.get(hole_owner) if hole_owner else None
                 # Via aperture layers are already resolved by pcb_to_ir;
                 # only the physical drill still uses its authored end-point span.
                 allow_copper_span = role == "via_drill"
                 if (
                     role == "npth_hole"
                     or not inner_layers
+                    or (
+                        role == "pad_drill"
+                        and _pad_drill_layer_set_matches_wanted(
+                            inner_layers,
+                            wanted,
+                            owner_pad_layers=owner_layers,
+                        )
+                    )
                     or _layer_set_matches_wanted(
                         inner_layers,
                         wanted,
@@ -257,10 +341,17 @@ def _filter_record_ops_by_layer(
             operation_index += 1
             continue
         allow_copper_span = role == "via_drill"
-        if not op_layers or _layer_set_matches_wanted(
-            op_layers,
-            wanted,
-            allow_copper_span=allow_copper_span,
+        if (
+            not op_layers
+            or (
+                role == "pad_drill"
+                and _pad_drill_layer_set_matches_wanted(op_layers, wanted)
+            )
+            or _layer_set_matches_wanted(
+                op_layers,
+                wanted,
+                allow_copper_span=allow_copper_span,
+            )
         ):
             new_ops.append(op)
         else:

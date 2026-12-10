@@ -9,11 +9,9 @@ name and the alias map differ from the source fixture.
 KiCad looks a name up as an alias only where it is a bus group member
 (`eeschema/sch_connection.cpp:184-205`). Each alias member is then configured
 as a label, so a bare member name is a plain net and the aliases cannot loop;
-KiCad's bus members here are `CTRL_A`, `CTRL_B` and `CYCLE`. KiCad Monkey also
-expands a bare alias member as an alias. It meets `CTRL` again inside its own
-expansion, keeps that repeated name as a scalar member and reports
-`bus_alias_cycle`. The terminal-bearing nets `CTRL_A` and `CTRL_B` match
-KiCad's across the `MEMBER_SHEET` boundary.
+both KiCad and KiCad Monkey expand `{CTRL}` here to `CTRL_A`, `CTRL_B` and
+`CYCLE` with no `bus_alias_cycle` warning. The terminal-bearing nets `CTRL_A`
+and `CTRL_B` match KiCad's across the `MEMBER_SHEET` boundary.
 
 The board is a shell: KiCad's default board plus an
 Edge.Cuts rectangle. The XML netlist in `reference_output/` is kicad-cli

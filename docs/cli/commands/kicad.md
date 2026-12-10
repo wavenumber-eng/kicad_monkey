@@ -4,7 +4,7 @@ Discover installed KiCad versions, inspect running processes and live IPC sessio
 
 | Command | Aliases | Category | Runtime | Config | Guide |
 | --- | --- | --- | --- | --- | --- |
-| `kcr kicad` | — | KiCad Environment & Utilities | Python `kcr` | None (CLI flags only) | — |
+| `kcr kicad` | — | KiCad Environment, Plugin & Utilities | Python `kcr` | None (CLI flags only) | — |
 
 ## Usage
 
@@ -35,7 +35,7 @@ kcr kicad installs [-h] [--version VERSION] [--json]
 
 | Flag | Description |
 | --- | --- |
-| `--version` `VERSION` | Filter installs to a specific KiCad major.minor version (e.g., 10.0) |
+| `--version` `VERSION` | Filter installs by KiCad major.minor version or <flavor>:<version> (e.g., 10.0, kicad-x:10.99) |
 | `--json` | Emit machine-readable JSON (kicad_cruncher.kicad.installs.a0) |
 
 ### `kcr kicad launch`
@@ -60,7 +60,7 @@ kcr kicad launch [-h] [--version VERSION]
 
 | Flag | Description |
 | --- | --- |
-| `--version` `VERSION` | Select a specific installed KiCad version |
+| `--version` `VERSION` | Select a specific installed KiCad version or <flavor>:<version> (e.g., 10.0, kicad-x:10.99) |
 | `--app` `APP` | KiCad application executable to launch (default: kicad). Choices: `kicad`, `pcbnew`, `eeschema`, `kicad-cli`. |
 | `--exe` `EXE` | Explicit executable path (overrides --version/--app discovery) |
 | `--project` `PROJECT` | Path to a .kicad_pro project or design file to open |
@@ -98,7 +98,7 @@ kcr kicad prefs [-h] [--version VERSION]
 
 | Flag | Description |
 | --- | --- |
-| `--version` `VERSION` | Filter preference roots to a specific KiCad version |
+| `--version` `VERSION` | Filter preference roots by KiCad version or <flavor>:<version> (e.g., 10.0, kicad-x:10.99) |
 | `--open` `OPEN_TARGET` | Open the selected KiCad directory in the system file manager. Choices: `config`, `documents`, `plugins`. |
 | `--json` | Emit machine-readable JSON (kicad_cruncher.kicad.prefs.a0) |
 
@@ -116,7 +116,7 @@ kcr kicad running [-h] [--version VERSION]
 
 | Flag | Description |
 | --- | --- |
-| `--version` `VERSION` | Filter processes by KiCad version |
+| `--version` `VERSION` | Filter processes by KiCad version or <flavor>:<version> (e.g., 10.99, kicad-x:10.99) |
 | `--app` `APP` | Filter processes to one KiCad executable. Choices: `kicad`, `pcbnew`, `eeschema`, `kicad-cli`. |
 | `--json` | Emit machine-readable JSON (kicad_cruncher.kicad.running.a0) |
 
@@ -134,7 +134,7 @@ kcr kicad stop [-h] [--version VERSION]
 
 | Flag | Description |
 | --- | --- |
-| `--version` `VERSION` | Filter processes by KiCad version |
+| `--version` `VERSION` | Filter processes by KiCad version or <flavor>:<version> (e.g., 10.99, kicad-x:10.99) |
 | `--app` `APP` | Filter processes to one KiCad executable. Choices: `kicad`, `pcbnew`, `eeschema`, `kicad-cli`. |
 | `--all` | Terminate all matching KiCad processes instead of printing a dry run |
 | `--json` | Emit machine-readable JSON (kicad_cruncher.kicad.stop.a0) |
@@ -189,6 +189,7 @@ kcr kicad stop
 
 ## Related
 
+- [KiCad IPC Plugin & Control Panel](../../plugin.md)
 - [Embedding 3D STEP Models](../../pcb.md#embedding-3d-step-models)
 - [Installation Guide](../../install.md)
 - [kcr version](version.md)

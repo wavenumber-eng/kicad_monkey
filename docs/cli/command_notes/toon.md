@@ -18,7 +18,7 @@ kcr toon virtual_fab_layers.kicad_pcb --side top --theme black --assembly -o out
 
 ## How It Works
 
-`kcr toon` is a ready-to-use illustrated PCB preset built on top of [`kcr pcb-svg`](pcb-svg.md) (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded Geometer `2026.12.4` C0 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), caches 3D projections under `.kcr/cache/geometer-illustration/c0/`, and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
+`kcr toon` is a ready-to-use illustrated PCB preset built on top of [`kcr pcb-svg`](pcb-svg.md) (`kicad_cruncher.pcb_svg.config.a0`). It layers substrate, solder-mask film, copper, drills, slots, silkscreen, and shaded Geometer `2026.12.9` C0 3D STEP component illustrations (`ILLUSTRATION_TOP` / `ILLUSTRATION_BOTTOM`), frames tightly to board bounds (+1 mm margin, or +3 mm in `--footprint` mode), caches 3D projections under `.kcr/cache/geometer-illustration/c0/`, and publishes atomically into `-o <dir>` (default `./output/toon`) alongside `manifest.json`.
 
 By default, 3D illustration linework uses Geometer `C0` chained `<path>` elements with circular arcs (`styles.illustration.line_mode: "arcs"`, `styles.illustration.arc_tolerance_mm: 0.005` in `toon.config`). You can switch `line_mode` to `"lines"` (chained polylines only) or `"curves"` (polylines + circular arcs + cubic Beziers) and tune `arc_tolerance_mm` (`0.000001` to `1.0` mm) globally or per view.
 

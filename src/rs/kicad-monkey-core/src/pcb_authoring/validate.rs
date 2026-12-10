@@ -8,6 +8,7 @@ mod padstacks;
 mod presentation;
 mod routing;
 mod rule_areas;
+mod v11;
 mod zones;
 use crate::board_plotter_ir::BoardTextVariables;
 use crate::sexpr::ErrorKind;
@@ -19,7 +20,7 @@ pub(super) fn board(
     limits: PcbAuthoringLimits,
 ) -> Result<Vec<PcbAuthoringWarning>, Error> {
     supported_version(value.version)?;
-    let mut state = Validation::new(limits);
+    let mut state = Validation::for_version(limits, value.version);
     state.text(&value.generator)?;
     state.text(&value.generator_version)?;
     state.text(&value.paper)?;
@@ -56,6 +57,10 @@ pub(super) fn board(
         state.rule_area(area, Some(&layers))?;
     }
     state.groups(value)?;
+    for constraint in &value.constraints {
+        state.constraint(constraint)?;
+    }
+    state.net_chains(&value.net_chains, &nets)?;
     state.resources(&value.embedded_files)?;
     validate_board_resource_namespace(value)?;
     validate_board_model_resource_associations(value)?;
@@ -69,7 +74,7 @@ pub(super) fn footprint(
     limits: PcbAuthoringLimits,
 ) -> Result<Vec<PcbAuthoringWarning>, Error> {
     supported_version(value.version)?;
-    let mut state = Validation::new(limits);
+    let mut state = Validation::for_version(limits, value.version);
     for text in [&value.generator, &value.generator_version, &value.layer] {
         state.text(text)?;
     }
@@ -92,20 +97,24 @@ pub(super) fn footprint(
 
 pub(super) fn occurrence_fragment(
     value: &AuthoredFootprintOccurrence,
+    version: i64,
     limits: PcbAuthoringLimits,
 ) -> Result<(), Error> {
-    let mut state = Validation::new(limits);
+    supported_version(version)?;
+    let mut state = Validation::for_version(limits, version);
     state.occurrence(value, None, None)?;
     state.finish()
 }
 
 pub(super) fn zone_fragment(
     value: &AuthoredZone,
+    version: i64,
     layers: &[AuthoredLayer],
     nets: &[AuthoredNet],
     limits: PcbAuthoringLimits,
 ) -> Result<(), Error> {
-    let mut state = Validation::new(limits);
+    supported_version(version)?;
+    let mut state = Validation::for_version(limits, version);
     let layers = state.layers(layers)?;
     let nets = state.nets(nets)?;
     state.zone(value, &nets, &layers)?;
@@ -114,10 +123,12 @@ pub(super) fn zone_fragment(
 
 pub(super) fn board_text_fragment(
     value: &AuthoredBoardText,
+    version: i64,
     layers: &[AuthoredLayer],
     limits: PcbAuthoringLimits,
 ) -> Result<(), Error> {
-    let mut state = Validation::new(limits);
+    supported_version(version)?;
+    let mut state = Validation::for_version(limits, version);
     let layers = state.layers(layers)?;
     state.board_text(value, &layers)?;
     state.finish()
@@ -147,9 +158,14 @@ pub(super) fn knockout_input(
 }
 
 fn supported_version(version: i64) -> Result<(), Error> {
-    if version != KICAD_SOURCE_VERSION_2024_12_29 {
+    if !matches!(
+        version,
+        KICAD_SOURCE_VERSION_2024_12_29
+            | KICAD_SOURCE_VERSION_2026_02_06
+            | KICAD_SOURCE_VERSION_2026_10_31
+    ) {
         return Err(invalid(format!(
-            "unsupported authored KiCad source version {version}; supported: {KICAD_SOURCE_VERSION_2024_12_29}"
+            "unsupported authored KiCad source version {version}; supported: {KICAD_SOURCE_VERSION_2024_12_29}, {KICAD_SOURCE_VERSION_2026_02_06}, {KICAD_SOURCE_VERSION_2026_10_31}"
         )));
     }
     Ok(())
@@ -251,6 +267,7 @@ fn validate_board_model_resource_associations(value: &AuthoredPcb) -> Result<(),
 }
 
 struct Validation {
+    version: i64,
     limits: PcbAuthoringLimits,
     objects: usize,
     points: usize,
@@ -308,7 +325,12 @@ impl Validation {
     }
 
     fn new(limits: PcbAuthoringLimits) -> Self {
+        Self::for_version(limits, KICAD_SOURCE_VERSION_2024_12_29)
+    }
+
+    fn for_version(limits: PcbAuthoringLimits, version: i64) -> Self {
         Self {
+            version,
             limits,
             objects: 0,
             points: 0,
@@ -317,6 +339,16 @@ impl Validation {
             identities: BTreeMap::new(),
             warnings: Vec::new(),
         }
+    }
+
+    fn require_min_version(&self, min_version: i64, feature: &str) -> Result<(), Error> {
+        if self.version < min_version {
+            return Err(invalid(format!(
+                "{feature} requires authored KiCad source version >= {min_version} (got {})",
+                self.version
+            )));
+        }
+        Ok(())
     }
 
     fn finish(&self) -> Result<(), Error> {
@@ -534,7 +566,7 @@ fn declared_copper_order(layers: &BTreeMap<String, String>) -> Vec<String> {
 fn validate_layer_slot(layer: &AuthoredLayer) -> Result<(), Error> {
     let Some(expected_name) = canonical_layer_name(layer.ordinal) else {
         return Err(invalid(format!(
-            "unsupported KiCad 20241229 layer ordinal {}",
+            "unsupported KiCad layer ordinal {}",
             layer.ordinal
         )));
     };
@@ -697,6 +729,7 @@ fn optional_finite(value: Option<f64>, label: &str) -> Result<(), Error> {
 fn validate_occurrence_derived_coordinates(
     occurrence: &AuthoredFootprintOccurrence,
 ) -> Result<(), Error> {
+    let [sx, sy] = occurrence.scale.unwrap_or([1.0, 1.0]);
     let (sin, cos) = occurrence.angle_degrees.to_radians().sin_cos();
     for (cache, anchor) in occurrence
         .footprint
@@ -711,8 +744,10 @@ fn validate_occurrence_derived_coordinates(
                 .filter_map(|value| value.render_cache.as_ref().map(|cache| (cache, value.at))),
         )
     {
-        let board_anchor_x = occurrence.at.x_mm + anchor.x_mm * cos + anchor.y_mm * sin;
-        let board_anchor_y = occurrence.at.y_mm - anchor.x_mm * sin + anchor.y_mm * cos;
+        let ax = anchor.x_mm * sx;
+        let ay = anchor.y_mm * sy;
+        let board_anchor_x = occurrence.at.x_mm + ax * cos + ay * sin;
+        let board_anchor_y = occurrence.at.y_mm - ax * sin + ay * cos;
         let delta_x = board_anchor_x - anchor.x_mm;
         let delta_y = board_anchor_y - anchor.y_mm;
         finite(delta_x, "embedded-footprint render-cache anchor delta X")?;
@@ -736,8 +771,10 @@ fn validate_occurrence_derived_coordinates(
         .flat_map(|polygon| &polygon.contours)
         .flat_map(|contour| &contour.points)
     {
-        let board_x = occurrence.at.x_mm + point.x * cos + point.y * sin;
-        let board_y = occurrence.at.y_mm - point.x * sin + point.y * cos;
+        let px = point.x * sx;
+        let py = point.y * sy;
+        let board_x = occurrence.at.x_mm + px * cos + py * sin;
+        let board_y = occurrence.at.y_mm - px * sin + py * cos;
         finite(board_x, "embedded-footprint text-box cache board X")?;
         finite(board_y, "embedded-footprint text-box cache board Y")?;
     }

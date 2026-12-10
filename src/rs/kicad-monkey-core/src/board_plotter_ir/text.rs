@@ -378,7 +378,7 @@ pub(super) fn knockout_margin_nm(
     knockout_margin_nm_with_face(size_x, size_y, thickness, bold, None)
 }
 
-fn knockout_margin_nm_with_face(
+pub fn knockout_margin_nm_with_face(
     size_x: f64,
     size_y: f64,
     thickness: Option<f64>,
@@ -392,7 +392,7 @@ fn knockout_margin_nm_with_face(
     let size_y = mm_to_nm(size_y)?;
     let max_pen = (size_x.abs().min(size_y.abs()) as f64 * 0.25).round() as i64;
     let pen = pen.min(max_pen);
-    Ok(((pen as f64 / 2.0).round() as i64).max((size_y as f64 / 9.0).round() as i64))
+    Ok(((pen as f64 / 2.0).round() as i64).max((size_y.abs() as f64 / 9.0).round() as i64))
 }
 
 fn effective_text_thickness_with_face(

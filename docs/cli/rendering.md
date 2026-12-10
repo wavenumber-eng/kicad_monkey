@@ -6,13 +6,15 @@ These `kcr` and native Rust [`k3`](k3.md) commands generate config-driven PCB SV
 
 | Command | Config File | Purpose | Primary Inputs |
 | --- | --- | --- | --- |
-| [`kcr pcb-svg`](commands/pcb-svg.md) | `<stem>.pcb.svg.config` / `pcb.svg.config` | Configurable multi-view PCB SVG renderer with physical layers, Geometer `2026.12.4` C0 3D HLR outlines, and all 17 virtual layers | `.kicad_pcb`, `.kicad_pro` |
-| [`kcr toon`](commands/toon.md) | `toon.config` | Shaded top/bottom illustrated PCB SVG presets with 8 solder-mask themes, Geometer `2026.12.4` C0 arcs, `--assembly`, `--footprint`, and variants | `.kicad_pcb`, `.kicad_pro` |
+| [`kcr pcb-svg`](commands/pcb-svg.md) | `<stem>.pcb.svg.config` / `pcb.svg.config` | Configurable multi-view PCB SVG renderer with physical layers, Geometer `2026.12.9` C0 3D HLR outlines, and all 17 virtual layers | `.kicad_pcb`, `.kicad_pro` |
+| [`kcr toon`](commands/toon.md) | `toon.config` | Shaded top/bottom illustrated PCB SVG presets with 8 solder-mask themes, Geometer `2026.12.9` C0 arcs, `--assembly`, `--footprint`, and variants | `.kicad_pcb`, `.kicad_pro` |
 | [`kcr design`](commands/design.md) (`design-review`, `dr`) | None | Structured D0 design-review bundle (schematic SVGs + `.layout.json`, compiled graph, BOM, PnP, PCB copper SVGs, manifest) | `.kicad_pro`, `.kicad_sch` |
+
+*(For interactive 3D board exports and standalone browser previews, see [`kcr step`](commands/step.md) and [`kcr glb`](commands/glb.md).)*
 
 ## `kcr pcb-svg`
 
-Composes physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), Geometer `2026.12.4` C0 3D HLR outlines (chained paths with circular arcs by default, configurable via `styles.assembly_hlr.{line_mode, arc_tolerance_mm}`), translucent 3D illustrations (`styles.illustration.{line_mode, arc_tolerance_mm}`), and all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) in exact draw order:
+Composes physical KiCad layers, board domain (`BOARD_SUBSTRATE`, `SOLDERMASK_FILM_*`, `BOARD_OUTLINE`, `BOARD_CUTOUTS`, `DRILLS`, `SLOTS`), Geometer `2026.12.9` C0 3D HLR outlines (chained paths with circular arcs by default, configurable via `styles.assembly_hlr.{line_mode, arc_tolerance_mm}`), translucent 3D illustrations (`styles.illustration.{line_mode, arc_tolerance_mm}`), and all 17 `FabView` virtual layers (`VIRTUAL_CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) in exact draw order:
 
 ```sh
 # Render configured top/bottom assembly & diode views (auto-creates <stem>.pcb.svg.config on first run)
@@ -29,7 +31,7 @@ See [`kcr pcb-svg`](commands/pcb-svg.md) for the complete `pcb.svg.config` schem
 
 ## `kcr toon`
 
-Ready-to-use shaded top/bottom illustrated PCB SVG renderer built on the same `pcb-svg` engine with 8 built-in solder-mask themes (`saved`, `green`, `black`, `white`, `blue`, `red`, `purple`, `yellow`), Geometer `2026.12.4` C0 chained paths and circular arcs (`styles.illustration.{line_mode, arc_tolerance_mm}`), variant DNP filtering, single-footprint isolation (`--footprint <REF>`), and optional fitted assembly designators (`--assembly`).
+Ready-to-use shaded top/bottom illustrated PCB SVG renderer built on the same `pcb-svg` engine with 8 built-in solder-mask themes (`saved`, `green`, `black`, `white`, `blue`, `red`, `purple`, `yellow`), Geometer `2026.12.9` C0 chained paths and circular arcs (`styles.illustration.{line_mode, arc_tolerance_mm}`), variant DNP filtering, single-footprint isolation (`--footprint <REF>`), and optional fitted assembly designators (`--assembly`).
 
 Rendered from the bundled `virtual_fab_layers.kicad_pcb` example board (34 parts, 24 embedded STEP models, 7 cutouts):
 

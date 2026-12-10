@@ -4,7 +4,7 @@ One dedicated page per core `kcr` command, built directly from the live `kcr` CL
 
 ## Fabrication & Manufacturing Outputs
 
-Analytic Gerber X2/X1, Excellon NC drill, IPC-2581B, virtual documentation baking, BOM, PnP, JLCPCB, and 3D alignment STEP.
+Analytic Gerber X2/X1, Excellon NC drill, IPC-2581B, virtual documentation baking, BOM, PnP, JLCPCB, alignment Micro-STEP, and full 3D board STEP/GLB.
 
 | Command | Aliases | Runtime | Config | Summary |
 | --- | --- | --- | --- | --- |
@@ -14,6 +14,8 @@ Analytic Gerber X2/X1, Excellon NC drill, IPC-2581B, virtual documentation bakin
 | [`kcr pnp`](commands/pnp.md) | — | Python + Rust | Optional `./bom.config` in the current working directory | Export variant-aware Pick-and-Place centroid tables (CSV, JSON, JLC CPL) in mm or mils. |
 | [`kcr jlc`](commands/jlc.md) | — | Python + Rust | Optional `./bom.config` in the current working directory | Generate ready-to-upload JLCPCB BOM and CPL workbooks in millimetres. |
 | [`kcr pcb-layer-step`](commands/pcb-layer-step.md) | — | Python + Rust | `<input_dir>/pcb-layer-step.jsonc` | Export self-contained ISO 10303-21 Micro-STEP copper and outline alignment models. |
+| [`kcr step`](commands/step.md) | — | Python + Rust | `board-3d.jsonc` beside the input | Export a populated KiCad PCB to an AP242 or AP214 3D STEP assembly via Geometer. |
+| [`kcr glb`](commands/glb.md) | — | Python + Rust | `board-3d.jsonc` beside the input | Export a populated KiCad PCB to binary glTF 2.0 (plain or Draco, textured or geometry, optional HTML viewer). |
 
 ## PCB Visualization & Design Review
 
@@ -40,11 +42,13 @@ Project scaffolding, health checks, local library relinking, asset extraction, 3
 | [`kcr sch`](commands/sch.md) | — | Python | — | Schematic co-design utilities: plan and apply batch symbol property/visibility edits (`props`). |
 | [`kcr variant`](commands/variant.md) | — | Python | — | Inspect and edit KiCad board DNP/fitted assembly variant states (`edit`) on disk or via live reload. |
 
-## KiCad Environment & Utilities
+## KiCad Environment, Plugin & Utilities
 
-Local KiCad installation inspection, process management, preference discovery, and version reporting.
+Local KiCad installation inspection, IPC plugin installation, floating Control Panel daemon, preference discovery, and version reporting.
 
 | Command | Aliases | Runtime | Config | Summary |
 | --- | --- | --- | --- | --- |
+| [`kcr plugin`](commands/plugin.md) | — | Python | — | Install, inspect, or remove the KiCad IPC toolbar plugin and configure KiCad IPC API settings. |
+| [`kcr daemon`](commands/daemon.md) | — | Python | — | Run the local loopback HTTP/SSE Control Panel daemon for the KiCad IPC plugin. |
 | [`kcr kicad`](commands/kicad.md) | — | Python | — | Inspect local KiCad installs, live IPC sessions (`live`), preferences, and running processes. |
 | [`kcr version`](commands/version.md) | — | Python + Rust | — | Print installed `kicad-cruncher` and `kicad-monkey` versions. |

@@ -2613,13 +2613,52 @@ def text_box_to_ops(
     tb: "SchTextBox",
     *,
     project_vars: Optional[dict] = None,
+    suppress_outline: bool = False,
 ) -> List[KiCadPlotterOp]:
     """Convert a schematic ``text_box`` into outline and per-line text ops."""
     outline = text_box_outline_to_op(tb)
     fill = KiCadFillType(outline.payload["fill"])
     ops: List[KiCadPlotterOp] = []
 
-    if fill not in (KiCadFillType.NO_FILL, KiCadFillType.FILLED_SHAPE):
+    if fill in (
+        KiCadFillType.HATCH,
+        KiCadFillType.REVERSE_HATCH,
+        KiCadFillType.CROSS_HATCH,
+    ):
+        from .kicad_schematic_hatch import (
+            generate_hatch_polygons_nm,
+            rect_boundary_nm,
+        )
+
+        ring = rect_boundary_nm(
+            int(outline.payload["x1"]),
+            int(outline.payload["y1"]),
+            int(outline.payload["x2"]),
+            int(outline.payload["y2"]),
+            int(outline.payload.get("corner_radius_nm", 0) or 0),
+        )
+        effective_width_nm = int(outline.payload.get("width_nm", 0) or 0)
+        hatch_color = outline.payload.get("fill_color") or LAYER_NOTES
+        for strip in generate_hatch_polygons_nm(ring, fill.value, effective_width_nm):
+            ops.append(
+                styled_plotter_op(
+                    KiCadPlotterOp.plot_poly(
+                        points=strip,
+                        fill=KiCadFillType.FILLED_SHAPE,
+                        width_nm=0,
+                    ),
+                    stroke_color=hatch_color,
+                    fill_color=hatch_color,
+                    line_style=KiCadLineStyle.SOLID,
+                )
+            )
+        outline_payload = dict(outline.payload)
+        outline_payload["fill"] = KiCadFillType.NO_FILL.value
+        outline_payload.pop("fill_color", None)
+        if suppress_outline:
+            outline_payload["width_nm"] = 0
+        ops.append(KiCadPlotterOp(kind=outline.kind, payload=outline_payload))
+    elif fill not in (KiCadFillType.NO_FILL, KiCadFillType.FILLED_SHAPE):
         fill_payload = dict(outline.payload)
         fill_payload["width_nm"] = 0
         fill_color = fill_payload.get("fill_color") or fill_payload.get("stroke_color")
@@ -2631,9 +2670,16 @@ def text_box_to_ops(
         outline_payload = dict(outline.payload)
         outline_payload["fill"] = KiCadFillType.NO_FILL.value
         outline_payload.pop("fill_color", None)
+        if suppress_outline:
+            outline_payload["width_nm"] = 0
         ops.append(KiCadPlotterOp(kind=outline.kind, payload=outline_payload))
     else:
-        ops.append(outline)
+        if suppress_outline:
+            outline_payload = dict(outline.payload)
+            outline_payload["width_nm"] = 0
+            ops.append(KiCadPlotterOp(kind=outline.kind, payload=outline_payload))
+        else:
+            ops.append(outline)
 
     kwargs = apply_default_text_style(
         _text_kwargs_with_default_size(tb.effects), LAYER_NOTES
@@ -2706,6 +2752,58 @@ def _split_graphic_fill_outline_op(op: KiCadPlotterOp) -> List[KiCadPlotterOp]:
     fill = str(op.payload.get("fill") or "")
     if fill in (KiCadFillType.NO_FILL.value, KiCadFillType.FILLED_SHAPE.value):
         return [op]
+
+    if fill in (
+        KiCadFillType.HATCH.value,
+        KiCadFillType.REVERSE_HATCH.value,
+        KiCadFillType.CROSS_HATCH.value,
+    ):
+        from .kicad_schematic_hatch import (
+            circle_boundary_nm,
+            generate_hatch_polygons_nm,
+            polyline_boundary_nm,
+            rect_boundary_nm,
+        )
+
+        ring: list[tuple[int, int]] = []
+        if op.kind == KiCadPlotterOpKind.RECT:
+            ring = rect_boundary_nm(
+                int(op.payload["x1"]),
+                int(op.payload["y1"]),
+                int(op.payload["x2"]),
+                int(op.payload["y2"]),
+                int(op.payload.get("corner_radius_nm", 0) or 0),
+            )
+        elif op.kind == KiCadPlotterOpKind.CIRCLE:
+            ring = circle_boundary_nm(
+                int(op.payload["cx"]),
+                int(op.payload["cy"]),
+                int(op.payload["diameter_nm"]),
+            )
+        elif op.kind == KiCadPlotterOpKind.PLOT_POLY:
+            ring = polyline_boundary_nm(op.payload.get("points") or ())
+
+        effective_width_nm = int(op.payload.get("width_nm", 0) or 0)
+        hatch_color = op.payload.get("fill_color") or LAYER_NOTES
+        result: List[KiCadPlotterOp] = []
+        for strip in generate_hatch_polygons_nm(ring, fill, effective_width_nm):
+            result.append(
+                styled_plotter_op(
+                    KiCadPlotterOp.plot_poly(
+                        points=strip,
+                        fill=KiCadFillType.FILLED_SHAPE,
+                        width_nm=0,
+                    ),
+                    stroke_color=hatch_color,
+                    fill_color=hatch_color,
+                    line_style=KiCadLineStyle.SOLID,
+                )
+            )
+        outline_payload = dict(op.payload)
+        outline_payload["fill"] = KiCadFillType.NO_FILL.value
+        outline_payload.pop("fill_color", None)
+        result.append(KiCadPlotterOp(kind=op.kind, payload=outline_payload))
+        return result
 
     fill_payload = dict(op.payload)
     fill_payload["width_nm"] = 0
@@ -2948,6 +3046,14 @@ def schematic_ellipse_arc_to_ops(earc: Any) -> List[KiCadPlotterOp]:
     line_style, width_nm, stroke_color, fill_color = _graphic_shape_style(
         earc.stroke, earc.fill
     )
+    fill_mode = sym_fill_to_kicad_fill(earc.fill.type)
+    if fill_mode in (
+        KiCadFillType.HATCH,
+        KiCadFillType.REVERSE_HATCH,
+        KiCadFillType.CROSS_HATCH,
+    ):
+        fill_mode = KiCadFillType.NO_FILL
+        fill_color = None
     s_sh = getattr(earc, "start_shape", None)
     e_sh = getattr(earc, "end_shape", None)
     if has_active_endings(s_sh, e_sh):
@@ -2960,7 +3066,7 @@ def schematic_ellipse_arc_to_ops(earc: Any) -> List[KiCadPlotterOp]:
                 body_op = styled_plotter_op(
                     KiCadPlotterOp.plot_poly(
                         points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in short],
-                        fill=sym_fill_to_kicad_fill(earc.fill.type),
+                        fill=fill_mode,
                         width_nm=width_nm,
                     ),
                     stroke_color=stroke_color,
@@ -2975,7 +3081,7 @@ def schematic_ellipse_arc_to_ops(earc: Any) -> List[KiCadPlotterOp]:
     op = styled_plotter_op(
         KiCadPlotterOp.plot_poly(
             points=[(mm_to_nm(x), mm_to_nm(y)) for x, y in pts],
-            fill=sym_fill_to_kicad_fill(earc.fill.type),
+            fill=fill_mode,
             width_nm=width_nm,
         ),
         stroke_color=stroke_color,
@@ -4051,6 +4157,7 @@ def _placed_symbol_pin_ops(
         lib_sym.subsymbols,
         unit=int(sym.unit),
         style=int(sym.convert),
+        zero_means_all=True,
     ):
         for pin in sub.pins:
             pin_ops = _placed_pin_to_ops_kicad_plot(
@@ -4158,6 +4265,7 @@ def _compose_symbol_body_and_pin_ops(
         default_polyline_stroke_width_nm=default_polyline_stroke_width_nm,
         pin_block_factory=_pin_block_factory,
         project_vars=project_vars,
+        zero_means_all=True,
     )
     body_ops: List[KiCadPlotterOp] = []
     for r in lib_doc.records:
@@ -4563,6 +4671,7 @@ def _placed_pin_root_bboxes(
         lib_sym.subsymbols,
         unit=int(sym.unit),
         style=int(sym.convert),
+        zero_means_all=True,
     ):
         for pin in sub.pins:
             if getattr(pin, "hide", False):
@@ -5258,15 +5367,180 @@ def _netclass_flag_record(
     )
 
 
+def _table_cell_corners_in_sequence(
+    cell, draw_angle_deg: float
+) -> list[tuple[int, int]]:
+    """Mirror ``EDA_SHAPE::GetCornersInSequence(drawAngle)`` for a table cell."""
+    x1 = mm_to_nm(getattr(cell, "at_x", 0.0))
+    y1 = mm_to_nm(getattr(cell, "at_y", 0.0))
+    x2 = x1 + mm_to_nm(getattr(cell, "size_x", 0.0))
+    y2 = y1 + mm_to_nm(getattr(cell, "size_y", 0.0))
+    left, right = (x1, x2) if x1 <= x2 else (x2, x1)
+    top, bottom = (y1, y2) if y1 <= y2 else (y2, y1)
+
+    norm = float(draw_angle_deg) % 360.0
+    if abs(norm) < 1e-6 or abs(norm - 360.0) < 1e-6:
+        return [(left, top), (right, top), (right, bottom), (left, bottom)]
+    if abs(norm - 90.0) < 1e-6:
+        return [(left, bottom), (left, top), (right, top), (right, bottom)]
+    if abs(norm - 180.0) < 1e-6:
+        return [(right, bottom), (left, bottom), (left, top), (right, top)]
+    if abs(norm - 270.0) < 1e-6:
+        return [(right, top), (right, bottom), (left, bottom), (left, top)]
+
+    cx = (left + right) / 2.0
+    cy = (top + bottom) / 2.0
+    rad = math.radians(norm)
+    cos_a = math.cos(rad)
+    sin_a = math.sin(rad)
+    out: list[tuple[int, int]] = []
+    for px, py in ((left, top), (right, top), (right, bottom), (left, bottom)):
+        dx = px - cx
+        dy = py - cy
+        rx = cx + dx * cos_a + dy * sin_a
+        ry = cy + dy * cos_a - dx * sin_a
+        out.append((_ki_round(rx), _ki_round(ry)))
+    return out
+
+
+def _table_border_stroke(stroke) -> tuple[KiCadLineStyle, int, str, float]:
+    """Resolve table border/separator stroke matching ``SCH_TABLE::Plot``."""
+    raw_width = float(getattr(stroke, "width", 0.0) if stroke is not None else 0.0)
+    line_style, width_nm, color = _resolve_stroke(
+        stroke, DEFAULT_WIRE_WIDTH_MM, LAYER_NOTES
+    )
+    if width_nm < DEFAULT_MIN_PLOT_PEN_WIDTH_NM:
+        width_nm = DEFAULT_MIN_PLOT_PEN_WIDTH_NM
+    if line_style == KiCadLineStyle.DEFAULT:
+        line_style = KiCadLineStyle.SOLID
+    return line_style, width_nm, color or LAYER_NOTES, raw_width
+
+
+def _table_border_ops(table) -> List[KiCadPlotterOp]:
+    """Emit table border/separator ops matching ``SCH_TABLE::DrawBorders``."""
+    all_cells = list(getattr(table, "cells", ()) or ())
+    col_count = int(getattr(table, "column_count", 0) or 0)
+    if not all_cells or col_count <= 0:
+        return []
+    row_count = len(all_cells) // col_count
+    if row_count <= 0:
+        return []
+
+    stroke_external = bool(getattr(table, "border_external", True))
+    stroke_header = bool(getattr(table, "border_header", True))
+    stroke_rows = bool(getattr(table, "separators_rows", True))
+    stroke_cols = bool(getattr(table, "separators_cols", True))
+    border_style, border_width_nm, border_color, border_raw_width = _table_border_stroke(
+        getattr(table, "border_stroke", None)
+    )
+    sep_style, sep_width_nm, sep_color, _sep_raw_width = _table_border_stroke(
+        getattr(table, "separators_stroke", None)
+    )
+
+    draw_angle = float(getattr(all_cells[0], "at_angle", 0.0) or 0.0)
+
+    def _cell(row: int, col: int):
+        return all_cells[row * col_count + col]
+
+    def _emit_segment(
+        pt1: tuple[int, int],
+        pt2: tuple[int, int],
+        style: KiCadLineStyle,
+        width_nm: int,
+        color: str,
+    ) -> KiCadPlotterOp:
+        return styled_plotter_op(
+            KiCadPlotterOp.plot_poly(
+                points=[pt1, pt2],
+                fill=KiCadFillType.NO_FILL,
+                width_nm=width_nm,
+            ),
+            stroke_color=color,
+            line_style=style,
+        )
+
+    ops: List[KiCadPlotterOp] = []
+    # 1. Column separators (sch_table.cpp:506-530)
+    for col in range(col_count - 1):
+        for row in range(row_count):
+            if row == 0 and stroke_header:
+                st, w, c = border_style, border_width_nm, border_color
+            elif stroke_cols:
+                st, w, c = sep_style, sep_width_nm, sep_color
+            else:
+                continue
+            cell = _cell(row, col)
+            col_span = int(getattr(cell, "span", (1, 1))[0])
+            if col_span <= 0 or col + col_span >= col_count:
+                continue
+            corners = _table_cell_corners_in_sequence(cell, draw_angle)
+            ops.append(_emit_segment(corners[1], corners[2], st, w, c))
+
+    # 2. Row separators (sch_table.cpp:532-556)
+    for row in range(row_count - 1):
+        if row == 0 and stroke_header:
+            st, w, c = border_style, border_width_nm, border_color
+        elif stroke_rows:
+            st, w, c = sep_style, sep_width_nm, sep_color
+        else:
+            continue
+        for col in range(col_count):
+            cell = _cell(row, col)
+            row_span = int(getattr(cell, "span", (1, 1))[1])
+            if row_span <= 0 or row + row_span >= row_count:
+                continue
+            corners = _table_cell_corners_in_sequence(cell, draw_angle)
+            ops.append(_emit_segment(corners[2], corners[3], st, w, c))
+
+    # 3. External border (sch_table.cpp:558-564)
+    if stroke_external and border_raw_width >= 0.0:
+        top_left = _table_cell_corners_in_sequence(_cell(0, 0), draw_angle)
+        bottom_left = _table_cell_corners_in_sequence(
+            _cell(row_count - 1, 0), draw_angle
+        )
+        top_right = _table_cell_corners_in_sequence(
+            _cell(0, col_count - 1), draw_angle
+        )
+        bot_right = _table_cell_corners_in_sequence(
+            _cell(row_count - 1, col_count - 1), draw_angle
+        )
+        ops.append(
+            _emit_segment(top_left[0], top_right[1], border_style, border_width_nm, border_color)
+        )
+        ops.append(
+            _emit_segment(top_right[1], bot_right[2], border_style, border_width_nm, border_color)
+        )
+        ops.append(
+            _emit_segment(bot_right[2], bottom_left[3], border_style, border_width_nm, border_color)
+        )
+        ops.append(
+            _emit_segment(bottom_left[3], top_left[0], border_style, border_width_nm, border_color)
+        )
+    return ops
+
+
 def _table_record(
     table,
     *,
     project_vars: Optional[dict] = None,
 ) -> KiCadPlotterRecord:
-    """Composed record for schematic tables."""
+    """Composed record for schematic tables (cells + SCH_TABLE::DrawBorders)."""
     operations: List[KiCadPlotterOp] = []
+    rendered_cells = 0
     for cell in getattr(table, "cells", ()) or ():
-        operations.extend(text_box_to_ops(cell, project_vars=project_vars))
+        span = getattr(cell, "span", (1, 1))
+        if int(span[0]) < 1 or int(span[1]) < 1:
+            continue
+        operations.extend(
+            text_box_to_ops(
+                cell,
+                project_vars=project_vars,
+                suppress_outline=True,
+            )
+        )
+        rendered_cells += 1
+
+    operations.extend(_table_border_ops(table))
 
     return KiCadPlotterRecord(
         uuid=getattr(table, "uuid", "") or "",
@@ -5274,7 +5548,7 @@ def _table_record(
         object_id=getattr(table, "uuid", "") or "",
         bounds=None,
         operations=operations,
-        extras={"cell_count": len(getattr(table, "cells", ()) or ())},
+        extras={"cell_count": rendered_cells},
     )
 
 

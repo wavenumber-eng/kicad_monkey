@@ -32,6 +32,9 @@ from kicad_cruncher.kicad_cruncher_cmd_design import (
 from kicad_cruncher.kicad_cruncher_cmd_fab import (
     register_parser as register_fab_parser,
 )
+from kicad_cruncher.kicad_cruncher_cmd_glb import (
+    register_parser as register_glb_parser,
+)
 from kicad_cruncher.kicad_cruncher_cmd_health import (
     register_parser as register_health_parser,
 )
@@ -70,6 +73,9 @@ from kicad_cruncher.kicad_cruncher_cmd_project_lib import (
 )
 from kicad_cruncher.kicad_cruncher_cmd_sch import (
     register_parser as register_sch_parser,
+)
+from kicad_cruncher.kicad_cruncher_cmd_step import (
+    register_parser as register_step_parser,
 )
 from kicad_cruncher.kicad_cruncher_cmd_toon import register_parser as register_toon_parser
 from kicad_cruncher.kicad_cruncher_cmd_variant import (
@@ -285,6 +291,7 @@ def build_parser() -> CruncherArgumentParser:
     register_daemon_parser(command_subparsers)
     register_design_parser(command_subparsers)
     register_fab_parser(command_subparsers)
+    register_glb_parser(command_subparsers)
     register_health_parser(command_subparsers)
     register_jlc_parser(command_subparsers)
     register_kicad_parser(command_subparsers)
@@ -298,6 +305,7 @@ def build_parser() -> CruncherArgumentParser:
     register_project_parser(command_subparsers)
     register_project_lib_parser(command_subparsers)
     register_sch_parser(command_subparsers)
+    register_step_parser(command_subparsers)
     register_toon_parser(command_subparsers)
     register_variant_parser(command_subparsers)
     register_vdoc_parser(command_subparsers)
@@ -315,12 +323,14 @@ _CRUNCHER_UI_COMMANDS = frozenset(
         "dr",
         "fab",
         "gerbz",
+        "glb",
         "health",
         "ipc2581",
         "jlc",
         "pcb-layer-step",
         "pcb-svg",
         "pnp",
+        "step",
         "toon",
         "vdoc",
         "virtual-doc",
@@ -334,6 +344,7 @@ _CRUNCHER_UI_SUPPRESSED_INFO_LOGGERS: dict[str, frozenset[str]] = {
     "dr": frozenset({"kicad_cruncher.kicad_cruncher_cmd_design"}),
     "fab": frozenset({"kicad_cruncher.kicad_cruncher_cmd_fab"}),
     "gerbz": frozenset({"kicad_cruncher.kicad_cruncher_cmd_fab"}),
+    "glb": frozenset({"kicad_cruncher._board_3d_cli", "kicad_cruncher.kicad_cruncher_board_3d"}),
     "health": frozenset({"kicad_cruncher.kicad_cruncher_cmd_health"}),
     "ipc2581": frozenset({"kicad_cruncher.kicad_cruncher_cmd_fab"}),
     "jlc": frozenset({"kicad_cruncher.kicad_cruncher_cmd_jlc"}),
@@ -352,6 +363,7 @@ _CRUNCHER_UI_SUPPRESSED_INFO_LOGGERS: dict[str, frozenset[str]] = {
         }
     ),
     "pnp": frozenset({"kicad_cruncher.kicad_cruncher_cmd_pnp"}),
+    "step": frozenset({"kicad_cruncher._board_3d_cli", "kicad_cruncher.kicad_cruncher_board_3d"}),
     "toon": frozenset(
         {
             "kicad_cruncher.kicad_cruncher_cmd_toon",

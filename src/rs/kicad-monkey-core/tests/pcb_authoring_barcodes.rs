@@ -44,6 +44,7 @@ fn barcode(kind: AuthoredBarcodeKind, uuid: u64) -> AuthoredBarcode {
             y_mm: 2.0,
         },
         uuid: format!("00000000-0000-4000-8000-{uuid:012x}"),
+        custom_properties: Default::default(),
     }
 }
 

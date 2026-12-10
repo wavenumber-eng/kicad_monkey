@@ -1352,6 +1352,38 @@ def _resolve_auto_labeled_groups(
     return None
 
 
+def normalize_pin1_style(raw: str | None) -> Pin1Style | None:
+    """Normalize a ``PIN1_STYLE`` parameter value into a canonical ``Pin1Style``."""
+    if raw is None:
+        return None
+    tok = raw.strip().lower().replace("-", "_")
+    if not tok:
+        return None
+    if tok in {"dot", "circle"}:
+        return "dot"
+    if tok in {"square", "box"}:
+        return "square"
+    if tok in {"pad", "full", "fill"}:
+        return "pad"
+    if tok in {"pin_label", "label", "text"}:
+        return "pin_label"
+    return None
+
+
+def resolve_effective_pin1_style(
+    comp: FabComponent,
+    options: VirtualLayerOptions,
+    override: Pin1Override | None = None,
+) -> Pin1Style:
+    """Resolve effective Pin 1 style: config override -> PIN1_STYLE param -> global default."""
+    if override is not None and override.style is not None:
+        return override.style
+    param_style = normalize_pin1_style(_comp_param(comp, options.pin1.style_parameter))
+    if param_style is not None:
+        return param_style
+    return options.pin1.style
+
+
 def _resolve_component_pin1_items(
     comp: FabComponent,
     side: Literal["top", "bottom"],
@@ -1384,9 +1416,7 @@ def _resolve_component_pin1_items(
     ):
         return [], {}
 
-    effective_style: Pin1Style = (
-        override.style if override is not None and override.style is not None else cfg.style
-    )
+    effective_style: Pin1Style = resolve_effective_pin1_style(comp, options, override)
     effective_knockout: bool = (
         override.knockout
         if override is not None and override.knockout is not None

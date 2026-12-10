@@ -1,12 +1,45 @@
 //! Explicit-input counterpart of KiCadEnvironment's user configuration discovery.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
     Windows,
     Linux,
     Macos,
+}
+
+/// Known KiCad user configuration directory names in discovery priority order.
+/// Stock KiCad uses `"kicad"`; side-by-side KiCad-X uses `"kicad-x"`.
+pub const CONFIG_DIR_NAMES: &[&str] = &["kicad", "kicad-x"];
+
+fn is_single_normal_dir_name(dir_name: &str) -> bool {
+    if dir_name.is_empty() || dir_name.contains(['/', '\\']) {
+        return false;
+    }
+    let mut components = Path::new(dir_name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+/// APPDATA/<dir_name> on Windows, HOME/.config/<dir_name> on Linux,
+/// HOME/Library/Preferences/<dir_name> on macOS. No additional
+/// environment-variable precedence is introduced.
+pub fn config_base_for(
+    platform: Platform,
+    app_data: Option<&Path>,
+    home: Option<&Path>,
+    dir_name: &str,
+) -> Option<PathBuf> {
+    if !is_single_normal_dir_name(dir_name) {
+        return None;
+    }
+    match platform {
+        Platform::Windows => app_data
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| path.join(dir_name)),
+        Platform::Linux => home.map(|path| path.join(".config").join(dir_name)),
+        Platform::Macos => home.map(|path| path.join("Library/Preferences").join(dir_name)),
+    }
 }
 
 /// APPDATA on Windows, HOME on Linux/macOS. No additional environment-variable
@@ -16,13 +49,19 @@ pub fn config_base(
     app_data: Option<&Path>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    match platform {
-        Platform::Windows => app_data
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(|path| path.join("kicad")),
-        Platform::Linux => home.map(|path| path.join(".config/kicad")),
-        Platform::Macos => home.map(|path| path.join("Library/Preferences/kicad")),
-    }
+    config_base_for(platform, app_data, home, "kicad")
+}
+
+/// Return all known KiCad user configuration base directories (stock KiCad and KiCad-X).
+pub fn config_bases(
+    platform: Platform,
+    app_data: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    CONFIG_DIR_NAMES
+        .iter()
+        .filter_map(|name| config_base_for(platform, app_data, home, name))
+        .collect()
 }
 
 /// A version directory has exactly two nonempty decimal components.

@@ -4,10 +4,11 @@
 
 Each release has its own Markdown file under `docs/releases/`.
 
-Total releases: `42`
+Total releases: `43`
 
 | Version | Notes | Summary |
 | --- | --- | --- |
+| [`2026.12.9`](2026.12.9.md) | - | This release introduces **whole-board 3D STEP and glTF/GLB export** (`kcr step` / `kcr glb` and native Rust `k3 step` / `k3 glb`) powered by **Geometer `2026.12.9`** (including Google Draco compression, baked C++ 2D face textures, and an optional standalone Three.js HTML viewer), fixes **knockout text and solid-region punch-through** across Gerbers, IPC-2581B, SVGs, and 3D exports, and closes seven schematic, netlist, and PCB rendering bugs across Python and Rust. |
 | [`2026.12.4.post1`](2026.12.4.post1.md) | - | This post-release fixes assembly designator fitting regressions on Geometer `C0` arc-bounded outlines and slot-spanning components, updates the documentation example suite (including ThunderScope Rev 5.3 3D HLR assembly previews and an interactive Rust WebAssembly / `wgpu` electromagnetic impedance & FDTD example), and adds PEP 440 `.postN` support to the package version parsers. |
 | [`2026.12.4`](2026.12.4.md) | - | This release brings **KiCad 11 (`10.99.0`) format support** across both Python and Rust, upgrades 3D illustration and assembly HLR rendering to **Geometer `2026.12.4` (`C0` chained paths and circular arcs)** for noticeably smaller, cleaner SVGs, and adds schematic-only design JSON export (`include_pcb=False`). |
 | [`2026.11.30`](2026.11.30.md) | Breaking | This major release introduces the analytic **`KiCadFabView`** and pure-Rust **`kicad-monkey-fab`** fabrication engines with all **17 Virtual Fab Layers**, turnkey **`kcr fab`** and **`kcr vdoc`** commands, pure **Micro-STEP** export, and native KiCad 10.0.8 3D STEP embedding (**`kcr pcb embed-models`**, `#90`). It also unifies the standalone native Rust CLI as **`k3`**, folds **Toon** into `pcb-svg` with a shared project-local **`.kcr/cache`**, accelerates Python S-expression parsing **~4×**, aligns off-board netlists with `kicad-cli 10.0.8`, and ships the **Blue Phosphor** static documentation site. |
