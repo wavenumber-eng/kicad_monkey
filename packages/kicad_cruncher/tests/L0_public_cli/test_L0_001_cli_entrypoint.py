@@ -797,12 +797,15 @@ def test_kicad_x_side_by_side_discovery_prefs_launch_and_ipc_cli(
     from kicad_cruncher import kicad_cruncher_live_ipc as live_ipc
     from kicad_cruncher import kicad_cruncher_plugin_installer as installer
 
+    import os
+
+    cli_name = "kicad-cli.exe" if os.name == "nt" else "kicad-cli"
     stock_install = tmp_path / "Programs" / "KiCad" / "10.99"
     kx_install = tmp_path / "Programs" / "Wavenumber" / "KiCad-X" / "10.99"
     for root in (stock_install, kx_install):
         (root / "bin").mkdir(parents=True)
         (root / "bin" / "kicad.exe").write_text("", encoding="utf-8")
-        (root / "bin" / "kicad-cli.exe").write_text("", encoding="utf-8")
+        (root / "bin" / cli_name).write_text("", encoding="utf-8")
 
     roaming = tmp_path / "roaming"
     stock_cfg = roaming / "kicad" / "10.99" / "kicad_common.json"
@@ -884,21 +887,21 @@ def test_kicad_x_side_by_side_discovery_prefs_launch_and_ipc_cli(
             gui_version="10.99-wn.kicad-x.20261206.bb83c66da0"
         )
         or ""
-    ) == (kx_install / "bin" / "kicad-cli.exe").resolve()
+    ) == (kx_install / "bin" / cli_name).resolve()
     assert Path(
         live_ipc.resolve_matching_kicad_cli(gui_version="10.99.0-nightly") or ""
-    ) == (stock_install / "bin" / "kicad-cli.exe").resolve()
+    ) == (stock_install / "bin" / cli_name).resolve()
 
     flat_kx = tmp_path / "custom" / "KiCad-X"
     (flat_kx / "bin").mkdir(parents=True)
-    (flat_kx / "bin" / "kicad-cli.exe").write_text("", encoding="utf-8")
+    (flat_kx / "bin" / cli_name).write_text("", encoding="utf-8")
     monkeypatch.setattr(live_ipc, "discover_kicad_installs", lambda: [stock_install, flat_kx])
     monkeypatch.setattr(
         live_ipc,
         "_probe_kicad_cli_version",
         lambda path: (
             "10.99-wn.kicad-x.20261206.bb83c66da0"
-            if path == (flat_kx / "bin" / "kicad-cli.exe").resolve()
+            if path == (flat_kx / "bin" / cli_name).resolve()
             else "10.99.0-nightly"
         ),
     )
@@ -907,7 +910,7 @@ def test_kicad_x_side_by_side_discovery_prefs_launch_and_ipc_cli(
             gui_version="10.99-wn.kicad-x.20261206.bb83c66da0"
         )
         or ""
-    ) == (flat_kx / "bin" / "kicad-cli.exe").resolve()
+    ) == (flat_kx / "bin" / cli_name).resolve()
 
     # Running/stop process filtering supports <flavor>:<version> selectors.
     procs = [
