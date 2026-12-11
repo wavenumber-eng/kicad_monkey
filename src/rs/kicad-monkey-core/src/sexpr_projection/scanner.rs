@@ -6,8 +6,14 @@ pub(super) fn scan_form_spans_unsorted(
 ) -> Result<Vec<FormSpan>, Error> {
     selector.validate()?;
     let mut scanner = FormScanner::new(selector);
-    for token in Lexer::new(source) {
+    let mut lexer = Lexer::new(source);
+    while let Some(token) = lexer.next() {
         scanner.consume(token?)?;
+        if scanner.can_fast_skip_current()
+            && let Some(close_position) = lexer.skip_balanced_list_body()
+        {
+            scanner.close(close_position)?;
+        }
     }
     scanner.finish()
 }
@@ -35,6 +41,14 @@ impl<'selector, 'source> FormScanner<'selector, 'source> {
             TokenKind::Right => self.close(token.position),
             _ => self.scalar(token),
         }
+    }
+
+    fn can_fast_skip_current(&self) -> bool {
+        self.stack.last().is_some_and(|frame| {
+            !frame.awaiting_head
+                && !frame.scan_children
+                && frame.head.as_deref() != Some("teardrops")
+        })
     }
 
     fn open(&mut self, position: Position) -> Result<(), Error> {
@@ -209,4 +223,66 @@ fn update_frame_teardrop_state(frame: &mut Frame<Cow<'_, str>>, lexeme: &str) {
         TeardropBareField::AwaitingValue => TeardropBareField::AwaitingClose,
         state => state,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_skip_preserves_positions_across_strings_comments_unicode_and_crlf() {
+        let source = concat!(
+            "(kicad_pcb\r\n",
+            "  (zone\r\n",
+            "    (name \"a \\\" ) ( \\\\\r\n",
+            "      café\")\r\n",
+            "    # comment with unbalanced (((\r\n",
+            "    (filled_polygon (pts (xy 1 2) (xy 3 4))))\r\n",
+            "  (segment (start 0 0) (end 1 1))\r\n",
+            ")\r\n",
+        );
+        let fast = scan_form_spans_unsorted(
+            source,
+            &Selector {
+                min_depth: Some(0),
+                max_depth: Some(1),
+                ..Selector::default()
+            },
+        )
+        .expect("fast scan should succeed");
+        let full: Vec<FormSpan> = scan_form_spans_unsorted(source, &Selector::default())
+            .expect("full scan should succeed")
+            .into_iter()
+            .filter(|span| span.depth <= 1)
+            .collect();
+        assert_eq!(fast, full);
+    }
+
+    #[test]
+    fn fast_skip_falls_back_cleanly_for_teardrops_and_malformed_inputs() {
+        let teardrops = "(kicad_pcb (pad (teardrops 1 2)) (net 0 \"\"))";
+        let spans = scan_form_spans_unsorted(
+            teardrops,
+            &Selector {
+                min_depth: Some(0),
+                max_depth: Some(1),
+                ..Selector::default()
+            },
+        )
+        .expect("teardrops bare field should still scan");
+        assert!(spans.iter().any(|span| span.head.as_deref() == Some("pad")));
+        assert!(spans.iter().any(|span| span.head.as_deref() == Some("net")));
+
+        let unterminated = "(kicad_pcb (zone \"unterminated))";
+        let err = scan_form_spans_unsorted(
+            unterminated,
+            &Selector {
+                min_depth: Some(0),
+                max_depth: Some(1),
+                ..Selector::default()
+            },
+        )
+        .expect_err("unterminated string must error");
+        assert_eq!(err.kind, ErrorKind::UnterminatedString);
+    }
 }
