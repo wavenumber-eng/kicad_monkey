@@ -9,17 +9,16 @@
 //! (`CN_VISITOR`). A via spans its drill's layers, a plated pad every copper
 //! layer, a track and any other pad their own copper layer.
 
-use crate::pcb::{PcbNetRef, PcbPad, PcbRoutingArc, PcbSegment, PcbVia, PcbView};
-use crate::sexpr::Error;
-use std::collections::{HashMap, HashSet};
-use std::f64::consts::{PI, TAU};
+mod index;
 
-const GEOMETRY_TOLERANCE_MM: f64 = 1e-6;
-/// Half of pcbnew's 1 nm unit: shapes collide only when they overlap
-/// (`SHAPE_CIRCLE` and the other collisions test a distance strictly below
-/// the reach), so items that just touch, such as 0.8 mm vias 0.8 mm apart,
-/// are not connected.
-const HALF_IU_MM: f64 = 0.5e-6;
+use crate::pcb::{PcbNetRef, PcbPad, PcbSegment, PcbVia, PcbView};
+use crate::sexpr::Error;
+use index::{
+    BBox, CopperShape, GEOMETRY_TOLERANCE_MM, LayerMask, Point, RoutingLayer, SpatialGrid,
+    arc_shapes, shape_sets_intersect, shapes_bbox,
+};
+use std::collections::{HashMap, HashSet};
+use std::f64::consts::PI;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum NetKey {
@@ -27,37 +26,40 @@ enum NetKey {
     Name(String),
 }
 
-type Point = (f64, f64);
-type RoutingKey = (NetKey, String);
-
-#[derive(Clone, Debug)]
-enum CopperShape {
-    Circle {
-        center: Point,
-        radius: f64,
-    },
-    Capsule {
-        start: Point,
-        end: Point,
-        radius: f64,
-    },
-    Polygon(Vec<Point>),
-}
+type RoutingKey = (NetKey, usize);
 
 /// A via or pad as pcbnew's connectivity sees it.
 #[derive(Clone, Debug)]
 struct ConnectedItem {
     source_start: usize,
+    full_bbox: BBox,
     full_shapes: Vec<CopperShape>,
+    hole_bbox: BBox,
     hole_shapes: Vec<CopperShape>,
     /// The copper layers it is on (`GetLayerSet`).
-    layers: Vec<String>,
+    layers: LayerMask,
     /// The layers it covers as a connection (`CN_ITEM` start to end layer).
-    span_layers: Vec<String>,
-    conditional_layers: HashSet<String>,
+    span_layers: LayerMask,
+    conditional_layers: LayerMask,
     footprint_owner: Option<usize>,
     is_pad: bool,
     conditional_pad: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct NetItems {
+    items: Vec<ConnectedItem>,
+    grid: SpatialGrid,
+}
+
+impl NetItems {
+    fn push(&mut self, item: ConnectedItem) {
+        let mut bbox = item.full_bbox;
+        bbox.merge(item.hole_bbox);
+        let index = self.items.len();
+        self.items.push(item);
+        self.grid.insert(index, bbox);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -93,13 +95,22 @@ impl FootprintPlacement {
 }
 
 impl ConnectedItem {
-    fn from_via(via: &PcbVia, copper_stack: &[String]) -> Self {
-        let layers = copper_span_layers(&via.layers, copper_stack);
+    fn from_via(
+        via: &PcbVia,
+        copper_stack: &[String],
+        layer_index: &HashMap<String, usize>,
+    ) -> Self {
+        let indices = copper_span_indices(&via.layers, copper_stack, layer_index);
+        let layers = LayerMask::from_indices(&indices);
+        let full_shapes = vec![via_shape(via)];
+        let hole_shapes = vec![via_hole_shape(via)];
         Self {
             source_start: via.source_range.start,
-            full_shapes: vec![via_shape(via)],
-            hole_shapes: vec![via_hole_shape(via)],
-            conditional_layers: via_conditional_layers(via, &layers),
+            full_bbox: shapes_bbox(&full_shapes),
+            full_shapes,
+            hole_bbox: shapes_bbox(&hole_shapes),
+            hole_shapes,
+            conditional_layers: via_conditional_mask(via, &indices),
             span_layers: layers.clone(),
             layers,
             footprint_owner: None,
@@ -108,18 +119,28 @@ impl ConnectedItem {
         }
     }
 
-    fn from_pad(pad: &PcbPad, placement: FootprintPlacement, copper_stack: &[String]) -> Self {
-        let layers = pad_copper_layers(&pad.layers, copper_stack);
+    fn from_pad(
+        pad: &PcbPad,
+        placement: FootprintPlacement,
+        copper_stack: &[String],
+        layer_index: &HashMap<String, usize>,
+    ) -> Self {
+        let indices = pad_copper_indices(&pad.layers, copper_stack, layer_index);
+        let layers = LayerMask::from_indices(&indices);
         let span_layers = if pad_policy_applies(pad) {
-            copper_stack.to_vec()
+            LayerMask::from_range(copper_stack.len())
         } else {
-            layers.first().cloned().into_iter().collect()
+            LayerMask::from_indices(indices.first().map_or(&[], std::slice::from_ref))
         };
+        let full_shapes = pad_shapes(pad, placement);
+        let hole_shapes = pad_hole_shapes(pad, placement);
         Self {
             source_start: pad.source_range.start,
-            full_shapes: pad_shapes(pad, placement),
-            hole_shapes: pad_hole_shapes(pad, placement),
-            conditional_layers: pad_conditional_layers(pad, &layers),
+            full_bbox: shapes_bbox(&full_shapes),
+            full_shapes,
+            hole_bbox: shapes_bbox(&hole_shapes),
+            hole_shapes,
+            conditional_layers: pad_conditional_mask(pad, &indices, copper_stack),
             span_layers,
             layers,
             footprint_owner: Some(pad.footprint_index),
@@ -128,20 +149,26 @@ impl ConnectedItem {
         }
     }
 
-    /// Its shape on a layer as the connectivity search draws it.
-    fn shapes_on(&self, layer: &str) -> &[CopperShape] {
-        if self.conditional_layers.contains(layer) {
-            &self.hole_shapes
+    fn merged_bbox(&self) -> BBox {
+        let mut bbox = self.full_bbox;
+        bbox.merge(self.hole_bbox);
+        bbox
+    }
+
+    fn shapes_for(&self, conditional: bool) -> (BBox, &[CopperShape]) {
+        if conditional {
+            (self.hole_bbox, &self.hole_shapes)
         } else {
-            &self.full_shapes
+            (self.full_bbox, &self.full_shapes)
         }
     }
 }
 
 pub(super) struct BoardLayerFlashResolver {
     copper_stack: Vec<String>,
-    routing_shapes: HashMap<RoutingKey, Vec<CopperShape>>,
-    items_by_net: HashMap<NetKey, Vec<ConnectedItem>>,
+    layer_index: HashMap<String, usize>,
+    routing_shapes: HashMap<RoutingKey, RoutingLayer>,
+    items_by_net: HashMap<NetKey, NetItems>,
     footprint_placements: Vec<FootprintPlacement>,
 }
 
@@ -154,72 +181,34 @@ impl BoardLayerFlashResolver {
             .map(|layer| layer.name)
             .filter(|name| name.ends_with(".Cu"))
             .collect::<Vec<_>>();
-        let footprint_placements = view
-            .footprints()
-            .map(|footprint| {
-                footprint.map(|footprint| FootprintPlacement {
-                    x: footprint.at_x.unwrap_or_default(),
-                    y: footprint.at_y.unwrap_or_default(),
-                    angle: footprint.angle.unwrap_or_default(),
-                    scale_x: footprint.effective_scale_x(),
-                    scale_y: footprint.effective_scale_y(),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut routing_shapes: HashMap<RoutingKey, Vec<CopperShape>> = HashMap::new();
-        for segment in view.segments() {
-            let segment = segment?;
-            let (Some(net), Some(layer)) = (net_key(&segment.net), segment.layer.clone()) else {
-                continue;
-            };
-            if !layer.ends_with(".Cu") {
-                continue;
-            }
-            routing_shapes
-                .entry((net, layer))
-                .or_default()
-                .push(segment_shape(&segment));
+        let layer_index: HashMap<String, usize> = copper_stack
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.clone(), index))
+            .collect();
+        let vias = view.vias().collect::<Result<Vec<_>, _>>()?;
+        let pads = view.pads().collect::<Result<Vec<_>, _>>()?;
+        if copper_stack.is_empty() || !needs_connectivity_index(&vias, &pads) {
+            return Ok(Self {
+                copper_stack,
+                layer_index,
+                routing_shapes: HashMap::new(),
+                items_by_net: HashMap::new(),
+                footprint_placements: Vec::new(),
+            });
         }
-        for arc in view.arcs() {
-            let arc = arc?;
-            let (Some(net), Some(layer)) = (net_key(&arc.net), arc.layer.clone()) else {
-                continue;
-            };
-            if !layer.ends_with(".Cu") {
-                continue;
-            }
-            routing_shapes
-                .entry((net, layer))
-                .or_default()
-                .extend(arc_shapes(&arc));
-        }
-
-        let mut items_by_net: HashMap<NetKey, Vec<ConnectedItem>> = HashMap::new();
-        for via in view.vias() {
-            let via = via?;
-            if let Some(net) = net_key(&via.net) {
-                items_by_net
-                    .entry(net)
-                    .or_default()
-                    .push(ConnectedItem::from_via(&via, &copper_stack));
-            }
-        }
-        for pad in view.pads() {
-            let pad = pad?;
-            let Some(&placement) = footprint_placements.get(pad.footprint_index) else {
-                continue;
-            };
-            if let Some(net) = net_key(&pad.net) {
-                items_by_net
-                    .entry(net)
-                    .or_default()
-                    .push(ConnectedItem::from_pad(&pad, placement, &copper_stack));
-            }
-        }
-
+        let footprint_placements = collect_footprint_placements(view)?;
+        let routing_shapes = build_routing_shapes(view, &layer_index)?;
+        let items_by_net = build_net_items(
+            &vias,
+            &pads,
+            &footprint_placements,
+            &copper_stack,
+            &layer_index,
+        );
         Ok(Self {
             copper_stack,
+            layer_index,
             routing_shapes,
             items_by_net,
             footprint_placements,
@@ -232,7 +221,8 @@ impl BoardLayerFlashResolver {
         }
         let connected =
             if via.remove_unused_layers == Some(true) && via.start_end_only != Some(true) {
-                self.connected_layers(&via.net, &ConnectedItem::from_via(via, &self.copper_stack))
+                let target = ConnectedItem::from_via(via, &self.copper_stack, &self.layer_index);
+                self.connected_layers(&via.net, &target)
             } else {
                 HashSet::new()
             };
@@ -247,10 +237,13 @@ impl BoardLayerFlashResolver {
             self.footprint_placements
                 .get(pad.footprint_index)
                 .map_or_else(HashSet::new, |&placement| {
-                    self.connected_layers(
-                        &pad.net,
-                        &ConnectedItem::from_pad(pad, placement, &self.copper_stack),
-                    )
+                    let target = ConnectedItem::from_pad(
+                        pad,
+                        placement,
+                        &self.copper_stack,
+                        &self.layer_index,
+                    );
+                    self.connected_layers(&pad.net, &target)
                 })
         } else {
             HashSet::new()
@@ -274,35 +267,142 @@ impl BoardLayerFlashResolver {
             return HashSet::new();
         };
         let mut connected = self.connected_routing_layers(&net, target);
-        for other in self.items_by_net.get(&net).into_iter().flatten() {
-            if connection_candidate(target, other) && items_connect(target, other) {
-                connected.extend(
-                    other
-                        .span_layers
-                        .iter()
-                        .filter(|layer| target.layers.contains(layer))
-                        .cloned(),
-                );
-            }
+        if !connected.is_superset_of(&target.layers)
+            && let Some(net_items) = self.items_by_net.get(&net)
+        {
+            net_items.grid.for_each_in(target.merged_bbox(), |index| {
+                let other = &net_items.items[index];
+                let gain = other.span_layers.intersection(&target.layers);
+                if !connected.is_superset_of(&gain)
+                    && connection_candidate(target, other)
+                    && items_connect(target, other)
+                {
+                    connected.union_with(&gain);
+                }
+            });
         }
-        connected
+        self.copper_stack
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| connected.contains(*index))
+            .map(|(_, name)| name.clone())
+            .collect()
     }
 
     /// A track or arc spans only its own layer: the target flashes there
     /// when they touch there.
-    fn connected_routing_layers(&self, net: &NetKey, target: &ConnectedItem) -> HashSet<String> {
-        let mut connected = HashSet::new();
-        for layer in &target.layers {
-            if self
-                .routing_shapes
-                .get(&(net.clone(), layer.clone()))
-                .is_some_and(|routes| shape_sets_intersect(target.shapes_on(layer), routes))
-            {
-                connected.insert(layer.clone());
+    fn connected_routing_layers(&self, net: &NetKey, target: &ConnectedItem) -> LayerMask {
+        let mut connected = LayerMask::empty();
+        for index in 0..self.copper_stack.len() {
+            if !target.layers.contains(index) {
+                continue;
+            }
+            let Some(routes) = self.routing_shapes.get(&(net.clone(), index)) else {
+                continue;
+            };
+            let (bbox, shapes) = target.shapes_for(target.conditional_layers.contains(index));
+            if routes.intersects(bbox, shapes) {
+                connected.insert(index);
             }
         }
         connected
     }
+}
+
+fn needs_connectivity_index(vias: &[PcbVia], pads: &[PcbPad]) -> bool {
+    vias.iter()
+        .any(|via| via.remove_unused_layers == Some(true) && via.start_end_only != Some(true))
+        || pads
+            .iter()
+            .any(|pad| pad_policy_applies(pad) && pad.remove_unused_layers == Some(true))
+}
+
+fn collect_footprint_placements(view: &PcbView<'_>) -> Result<Vec<FootprintPlacement>, Error> {
+    view.footprints()
+        .map(|footprint| {
+            footprint.map(|footprint| FootprintPlacement {
+                x: footprint.at_x.unwrap_or_default(),
+                y: footprint.at_y.unwrap_or_default(),
+                angle: footprint.angle.unwrap_or_default(),
+                scale_x: footprint.effective_scale_x(),
+                scale_y: footprint.effective_scale_y(),
+            })
+        })
+        .collect()
+}
+
+fn build_routing_shapes(
+    view: &PcbView<'_>,
+    layer_index: &HashMap<String, usize>,
+) -> Result<HashMap<RoutingKey, RoutingLayer>, Error> {
+    let mut routing_shapes: HashMap<RoutingKey, RoutingLayer> = HashMap::new();
+    for segment in view.segments() {
+        let segment = segment?;
+        let (Some(net), Some(layer)) = (
+            net_key(&segment.net),
+            segment
+                .layer
+                .as_deref()
+                .and_then(|name| layer_index.get(name).copied()),
+        ) else {
+            continue;
+        };
+        routing_shapes
+            .entry((net, layer))
+            .or_default()
+            .push(segment_shape(&segment));
+    }
+    for arc in view.arcs() {
+        let arc = arc?;
+        let (Some(net), Some(layer)) = (
+            net_key(&arc.net),
+            arc.layer
+                .as_deref()
+                .and_then(|name| layer_index.get(name).copied()),
+        ) else {
+            continue;
+        };
+        let entry = routing_shapes.entry((net, layer)).or_default();
+        for shape in arc_shapes(&arc) {
+            entry.push(shape);
+        }
+    }
+    Ok(routing_shapes)
+}
+
+fn build_net_items(
+    vias: &[PcbVia],
+    pads: &[PcbPad],
+    footprint_placements: &[FootprintPlacement],
+    copper_stack: &[String],
+    layer_index: &HashMap<String, usize>,
+) -> HashMap<NetKey, NetItems> {
+    let mut items_by_net: HashMap<NetKey, NetItems> = HashMap::new();
+    for via in vias {
+        if let Some(net) = net_key(&via.net) {
+            items_by_net
+                .entry(net)
+                .or_default()
+                .push(ConnectedItem::from_via(via, copper_stack, layer_index));
+        }
+    }
+    for pad in pads {
+        let Some(&placement) = footprint_placements.get(pad.footprint_index) else {
+            continue;
+        };
+        if let Some(net) = net_key(&pad.net) {
+            items_by_net
+                .entry(net)
+                .or_default()
+                .push(ConnectedItem::from_pad(
+                    pad,
+                    placement,
+                    copper_stack,
+                    layer_index,
+                ));
+        }
+    }
+    items_by_net
 }
 
 /// pcbnew skips the item itself, a pad's own footprint, and a pad pair that
@@ -319,9 +419,27 @@ fn connection_candidate(target: &ConnectedItem, other: &ConnectedItem) -> bool {
 
 /// Two items connect when they collide on any copper layer both are on.
 fn items_connect(target: &ConnectedItem, other: &ConnectedItem) -> bool {
-    target.layers.iter().any(|layer| {
-        other.layers.contains(layer)
-            && shape_sets_intersect(target.shapes_on(layer), other.shapes_on(layer))
+    let shared = target.layers.intersection(&other.layers);
+    if shared.is_empty() {
+        return false;
+    }
+    let t_cond = shared.intersection(&target.conditional_layers);
+    let t_full = shared.difference(&target.conditional_layers);
+    let o_cond = shared.intersection(&other.conditional_layers);
+    let o_full = shared.difference(&other.conditional_layers);
+    let pairs = [
+        (t_full.intersects(&o_full), false, false),
+        (t_full.intersects(&o_cond), false, true),
+        (t_cond.intersects(&o_full), true, false),
+        (t_cond.intersects(&o_cond), true, true),
+    ];
+    pairs.into_iter().any(|(present, t_is_cond, o_is_cond)| {
+        if !present {
+            return false;
+        }
+        let (tb, ts) = target.shapes_for(t_is_cond);
+        let (ob, os) = other.shapes_for(o_is_cond);
+        tb.intersects(&ob) && shape_sets_intersect(ts, os)
     })
 }
 
@@ -552,40 +670,92 @@ fn pad_policy_applies(pad: &PcbPad) -> bool {
     pad.kind == "thru_hole"
 }
 
-fn via_conditional_layers(via: &PcbVia, layers: &[String]) -> HashSet<String> {
-    let ends = layers
-        .first()
-        .into_iter()
-        .chain(layers.last())
-        .collect::<HashSet<_>>();
-    if via.start_end_only == Some(true) {
-        return layers
-            .iter()
-            .filter(|layer| !ends.contains(layer))
-            .cloned()
-            .collect();
+fn copper_span_indices(
+    authored: &[String],
+    copper_stack: &[String],
+    layer_index: &HashMap<String, usize>,
+) -> Vec<usize> {
+    if authored.iter().any(|layer| layer == "*.Cu") {
+        return (0..copper_stack.len()).collect();
     }
-    if via.remove_unused_layers != Some(true) {
-        return HashSet::new();
+    let mut first = None;
+    let mut last = None;
+    for layer in authored {
+        if let Some(&index) = layer_index.get(layer) {
+            first.get_or_insert(index);
+            last = Some(index);
+        }
     }
-    layers
-        .iter()
-        .filter(|layer| !(via.keep_end_layers == Some(true) && ends.contains(layer)))
-        .cloned()
+    match (first, last) {
+        (Some(start), Some(end)) => (start.min(end)..=start.max(end)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn pad_copper_indices(
+    authored: &[String],
+    copper_stack: &[String],
+    layer_index: &HashMap<String, usize>,
+) -> Vec<usize> {
+    if authored.iter().any(|layer| layer == "*.Cu") {
+        return (0..copper_stack.len()).collect();
+    }
+    let has_fb = authored.iter().any(|item| item == "F&B.Cu");
+    let mut mask = LayerMask::empty();
+    for layer in authored {
+        if let Some(&index) = layer_index.get(layer) {
+            mask.insert(index);
+        }
+    }
+    if has_fb {
+        for name in ["F.Cu", "B.Cu"] {
+            if let Some(&index) = layer_index.get(name) {
+                mask.insert(index);
+            }
+        }
+    }
+    (0..copper_stack.len())
+        .filter(|&index| mask.contains(index))
         .collect()
 }
 
-fn pad_conditional_layers(pad: &PcbPad, layers: &[String]) -> HashSet<String> {
-    if !pad_policy_applies(pad) || pad.remove_unused_layers != Some(true) {
-        return HashSet::new();
+fn via_conditional_mask(via: &PcbVia, indices: &[usize]) -> LayerMask {
+    let first = indices.first().copied();
+    let last = indices.last().copied();
+    let is_end = |index: usize| first == Some(index) || last == Some(index);
+    let mut mask = LayerMask::empty();
+    if via.start_end_only == Some(true) {
+        for &index in indices {
+            if !is_end(index) {
+                mask.insert(index);
+            }
+        }
+        return mask;
     }
-    layers
-        .iter()
-        .filter(|layer| {
-            !(pad.keep_end_layers == Some(true) && matches!(layer.as_str(), "F.Cu" | "B.Cu"))
-        })
-        .cloned()
-        .collect()
+    if via.remove_unused_layers != Some(true) {
+        return mask;
+    }
+    for &index in indices {
+        if !(via.keep_end_layers == Some(true) && is_end(index)) {
+            mask.insert(index);
+        }
+    }
+    mask
+}
+
+fn pad_conditional_mask(pad: &PcbPad, indices: &[usize], copper_stack: &[String]) -> LayerMask {
+    let mut mask = LayerMask::empty();
+    if !pad_policy_applies(pad) || pad.remove_unused_layers != Some(true) {
+        return mask;
+    }
+    for &index in indices {
+        if !(pad.keep_end_layers == Some(true)
+            && matches!(copper_stack[index].as_str(), "F.Cu" | "B.Cu"))
+        {
+            mask.insert(index);
+        }
+    }
+    mask
 }
 
 fn pad_shapes(pad: &PcbPad, placement: FootprintPlacement) -> Vec<CopperShape> {
@@ -773,260 +943,4 @@ fn place_local(point: Point, center: Point, angle: f64) -> Point {
         center.0 + point.0 * angle.cos() - point.1 * angle.sin(),
         center.1 + point.0 * angle.sin() + point.1 * angle.cos(),
     )
-}
-
-fn arc_shapes(arc: &PcbRoutingArc) -> Vec<CopperShape> {
-    let start = (arc.start.x, arc.start.y);
-    let mid = (arc.mid.x, arc.mid.y);
-    let end = (arc.end.x, arc.end.y);
-    let radius = arc.width.unwrap_or_default().abs() / 2.0;
-    let Some(center) = circumcenter(start, mid, end) else {
-        return vec![CopperShape::Capsule { start, end, radius }];
-    };
-    let circle_radius = distance(center, start);
-    if circle_radius <= GEOMETRY_TOLERANCE_MM {
-        return vec![CopperShape::Circle {
-            center: start,
-            radius,
-        }];
-    }
-    let start_angle = (start.1 - center.1).atan2(start.0 - center.0);
-    let mid_angle = (mid.1 - center.1).atan2(mid.0 - center.0);
-    let end_angle = (end.1 - center.1).atan2(end.0 - center.0);
-    let ccw_end = positive_angle(end_angle - start_angle);
-    let ccw_mid = positive_angle(mid_angle - start_angle);
-    let sweep = if ccw_mid <= ccw_end + GEOMETRY_TOLERANCE_MM {
-        ccw_end
-    } else {
-        -(TAU - ccw_end)
-    };
-    let steps = ((sweep.abs() / (PI / 72.0)).ceil() as usize).clamp(1, 288);
-    let step_angle = sweep / steps as f64;
-    let sagitta = circle_radius * (1.0 - (step_angle.abs() / 2.0).cos());
-    let mut shapes = Vec::with_capacity(steps);
-    let mut previous = start;
-    for index in 1..=steps {
-        let theta = start_angle + step_angle * index as f64;
-        let current = (
-            center.0 + circle_radius * theta.cos(),
-            center.1 + circle_radius * theta.sin(),
-        );
-        shapes.push(CopperShape::Capsule {
-            start: previous,
-            end: current,
-            radius: radius + sagitta,
-        });
-        previous = current;
-    }
-    shapes
-}
-
-fn positive_angle(value: f64) -> f64 {
-    value.rem_euclid(TAU)
-}
-
-fn circumcenter(a: Point, b: Point, c: Point) -> Option<Point> {
-    let denominator = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
-    if denominator.abs() <= GEOMETRY_TOLERANCE_MM {
-        return None;
-    }
-    let aa = a.0 * a.0 + a.1 * a.1;
-    let bb = b.0 * b.0 + b.1 * b.1;
-    let cc = c.0 * c.0 + c.1 * c.1;
-    Some((
-        (aa * (b.1 - c.1) + bb * (c.1 - a.1) + cc * (a.1 - b.1)) / denominator,
-        (aa * (c.0 - b.0) + bb * (a.0 - c.0) + cc * (b.0 - a.0)) / denominator,
-    ))
-}
-
-fn shape_sets_intersect(left: &[CopperShape], right: &[CopperShape]) -> bool {
-    left.iter().any(|left_shape| {
-        right
-            .iter()
-            .any(|right_shape| shapes_intersect(left_shape, right_shape))
-    })
-}
-
-fn shapes_intersect(left: &CopperShape, right: &CopperShape) -> bool {
-    match (left, right) {
-        (
-            CopperShape::Circle {
-                center: left_center,
-                radius: left_radius,
-            },
-            CopperShape::Circle {
-                center: right_center,
-                radius: right_radius,
-            },
-        ) => circles_intersect(*left_center, *left_radius, *right_center, *right_radius),
-        (
-            CopperShape::Capsule {
-                start: left_start,
-                end: left_end,
-                radius: left_radius,
-            },
-            CopperShape::Capsule {
-                start: right_start,
-                end: right_end,
-                radius: right_radius,
-            },
-        ) => capsules_intersect(
-            (*left_start, *left_end, *left_radius),
-            (*right_start, *right_end, *right_radius),
-        ),
-        (
-            CopperShape::Circle { center, radius },
-            CopperShape::Capsule {
-                start,
-                end,
-                radius: other,
-            },
-        )
-        | (
-            CopperShape::Capsule {
-                start,
-                end,
-                radius: other,
-            },
-            CopperShape::Circle { center, radius },
-        ) => circle_capsule_intersect(*center, *radius, *start, *end, *other),
-        (CopperShape::Circle { center, radius }, CopperShape::Polygon(points))
-        | (CopperShape::Polygon(points), CopperShape::Circle { center, radius }) => {
-            circle_polygon_intersect(*center, *radius, points)
-        }
-        (CopperShape::Capsule { start, end, radius }, CopperShape::Polygon(points))
-        | (CopperShape::Polygon(points), CopperShape::Capsule { start, end, radius }) => {
-            capsule_polygon_intersect(*start, *end, *radius, points)
-        }
-        (CopperShape::Polygon(left_points), CopperShape::Polygon(right_points)) => {
-            polygons_intersect(left_points, right_points)
-        }
-    }
-}
-
-/// A distance strictly inside a reach, as pcbnew's collisions test it; a
-/// zero distance always collides.
-fn overlaps(distance: f64, reach: f64) -> bool {
-    distance == 0.0 || distance < reach - HALF_IU_MM
-}
-
-fn circles_intersect(left: Point, left_radius: f64, right: Point, right_radius: f64) -> bool {
-    overlaps(distance(left, right), left_radius + right_radius)
-}
-
-fn capsules_intersect(left: (Point, Point, f64), right: (Point, Point, f64)) -> bool {
-    overlaps(
-        segment_distance(left.0, left.1, right.0, right.1),
-        left.2 + right.2,
-    )
-}
-
-fn circle_capsule_intersect(
-    center: Point,
-    radius: f64,
-    start: Point,
-    end: Point,
-    capsule_radius: f64,
-) -> bool {
-    overlaps(
-        point_segment_distance(center, start, end),
-        radius + capsule_radius,
-    )
-}
-
-fn circle_polygon_intersect(center: Point, radius: f64, points: &[Point]) -> bool {
-    point_in_polygon(center, points)
-        || polygon_edges(points)
-            .any(|(start, end)| overlaps(point_segment_distance(center, start, end), radius))
-}
-
-fn capsule_polygon_intersect(start: Point, end: Point, radius: f64, points: &[Point]) -> bool {
-    point_in_polygon(start, points)
-        || point_in_polygon(end, points)
-        || polygon_edges(points).any(|(edge_start, edge_end)| {
-            overlaps(segment_distance(start, end, edge_start, edge_end), radius)
-        })
-}
-
-fn polygons_intersect(left: &[Point], right: &[Point]) -> bool {
-    left.first()
-        .is_some_and(|point| point_in_polygon(*point, right))
-        || right
-            .first()
-            .is_some_and(|point| point_in_polygon(*point, left))
-        || polygon_edges(left).any(|(left_start, left_end)| {
-            polygon_edges(right).any(|(right_start, right_end)| {
-                segments_intersect(left_start, left_end, right_start, right_end)
-            })
-        })
-}
-
-fn polygon_edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
-    points
-        .iter()
-        .copied()
-        .zip(points.iter().copied().cycle().skip(1))
-        .take(points.len())
-}
-
-fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
-    if polygon.len() < 3 {
-        return false;
-    }
-    let mut inside = false;
-    for (start, end) in polygon_edges(polygon) {
-        if point_segment_distance(point, start, end) <= GEOMETRY_TOLERANCE_MM {
-            return true;
-        }
-        if (start.1 > point.1) != (end.1 > point.1) {
-            let intersect = start.0 + (point.1 - start.1) * (end.0 - start.0) / (end.1 - start.1);
-            if point.0 < intersect {
-                inside = !inside;
-            }
-        }
-    }
-    inside
-}
-
-fn segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
-    segment_distance(a, b, c, d) <= GEOMETRY_TOLERANCE_MM
-}
-
-fn segment_distance(a: Point, b: Point, c: Point, d: Point) -> f64 {
-    if proper_segments_intersect(a, b, c, d) {
-        return 0.0;
-    }
-    point_segment_distance(a, c, d)
-        .min(point_segment_distance(b, c, d))
-        .min(point_segment_distance(c, a, b))
-        .min(point_segment_distance(d, a, b))
-}
-
-fn proper_segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let orient =
-        |p: Point, q: Point, r: Point| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
-    let o1 = orient(a, b, c);
-    let o2 = orient(a, b, d);
-    let o3 = orient(c, d, a);
-    let o4 = orient(c, d, b);
-    o1 * o2 < 0.0 && o3 * o4 < 0.0
-}
-
-fn point_segment_distance(point: Point, start: Point, end: Point) -> f64 {
-    let dx = end.0 - start.0;
-    let dy = end.1 - start.1;
-    let length_squared = dx * dx + dy * dy;
-    if length_squared <= GEOMETRY_TOLERANCE_MM * GEOMETRY_TOLERANCE_MM {
-        return distance(point, start);
-    }
-    let projection =
-        (((point.0 - start.0) * dx + (point.1 - start.1) * dy) / length_squared).clamp(0.0, 1.0);
-    distance(
-        point,
-        (start.0 + projection * dx, start.1 + projection * dy),
-    )
-}
-
-fn distance(left: Point, right: Point) -> f64 {
-    (right.0 - left.0).hypot(right.1 - left.1)
 }
