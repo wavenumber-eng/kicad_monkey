@@ -270,6 +270,167 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+
+    /// Skip the remaining body of the currently open list through its matching
+    /// `)`, returning the position of that `)` without tokenizing inner forms.
+    ///
+    /// Returns `None` without mutating lexer state when a nested `(teardrops`
+    /// form, unterminated string, or unbalanced EOF is encountered so the caller
+    /// can fall back to the normal token stream with identical diagnostics.
+    pub(crate) fn skip_balanced_list_body(&mut self) -> Option<Position> {
+        let state = scan_balanced_body(self.source, self.position, self.line_start)?;
+        let close_pos = state.close_position(self.source, self.position);
+        self.position = Position {
+            offset: close_pos.offset + 1,
+            line: close_pos.line,
+            column: close_pos.column + 1,
+        };
+        self.line_start = state.line_start;
+        Some(close_pos)
+    }
+}
+
+struct FastSkipState {
+    close_offset: usize,
+    newlines: usize,
+    line_start: usize,
+}
+
+impl FastSkipState {
+    fn close_position(&self, source: &str, start: Position) -> Position {
+        let column = if self.newlines == 0 {
+            start.column + scalar_count(&source[start.offset..self.close_offset])
+        } else {
+            1 + scalar_count(&source[self.line_start..self.close_offset])
+        };
+        Position {
+            offset: self.close_offset,
+            line: start.line + self.newlines,
+            column,
+        }
+    }
+}
+
+fn scalar_count(slice: &str) -> usize {
+    if slice.is_ascii() {
+        slice.len()
+    } else {
+        slice.chars().count()
+    }
+}
+
+fn scan_balanced_body(
+    source: &str,
+    start: Position,
+    mut line_start: usize,
+) -> Option<FastSkipState> {
+    let bytes = source.as_bytes();
+    let mut offset = start.offset;
+    let mut depth = 1usize;
+    let mut newlines = 0usize;
+    while offset < bytes.len() {
+        match bytes[offset] {
+            b'(' => {
+                if starts_teardrops_form(bytes, offset + 1) {
+                    return None;
+                }
+                depth += 1;
+                offset += 1;
+            }
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(FastSkipState {
+                        close_offset: offset,
+                        newlines,
+                        line_start,
+                    });
+                }
+                offset += 1;
+            }
+            b'"' => {
+                offset = skip_quoted_bytes(bytes, offset + 1, &mut newlines, &mut line_start)?;
+            }
+            b'#' if source[line_start..offset].trim().is_empty() => {
+                offset = skip_to_newline(bytes, offset + 1);
+            }
+            b'\n' | b'\r' => {
+                offset = advance_newline(bytes, offset, &mut newlines, &mut line_start);
+            }
+            _ => {
+                offset += 1;
+            }
+        }
+    }
+    None
+}
+
+fn advance_newline(
+    bytes: &[u8],
+    offset: usize,
+    newlines: &mut usize,
+    line_start: &mut usize,
+) -> usize {
+    let step = 1 + usize::from(bytes[offset] == b'\r' && bytes.get(offset + 1) == Some(&b'\n'));
+    let next = offset + step;
+    *newlines += 1;
+    *line_start = next;
+    next
+}
+
+fn starts_teardrops_form(bytes: &[u8], mut offset: usize) -> bool {
+    while offset < bytes.len() && bytes[offset].is_ascii_whitespace() {
+        offset += 1;
+    }
+    bytes
+        .get(offset..)
+        .is_some_and(|rest| rest.starts_with(b"teardrops") || rest.starts_with(b"\"teardrops\""))
+}
+
+fn skip_quoted_bytes(
+    bytes: &[u8],
+    mut offset: usize,
+    newlines: &mut usize,
+    line_start: &mut usize,
+) -> Option<usize> {
+    while offset < bytes.len() {
+        match bytes[offset] {
+            b'"' => return Some(offset + 1),
+            b'\\' => {
+                offset += 1;
+                if offset >= bytes.len() {
+                    return None;
+                }
+                offset = advance_escaped_byte(bytes, offset, newlines, line_start);
+            }
+            b'\n' | b'\r' => {
+                offset = advance_newline(bytes, offset, newlines, line_start);
+            }
+            _ => {
+                offset += 1;
+            }
+        }
+    }
+    None
+}
+
+fn advance_escaped_byte(
+    bytes: &[u8],
+    offset: usize,
+    newlines: &mut usize,
+    line_start: &mut usize,
+) -> usize {
+    match bytes[offset] {
+        b'\n' | b'\r' => advance_newline(bytes, offset, newlines, line_start),
+        _ => offset + 1,
+    }
+}
+
+fn skip_to_newline(bytes: &[u8], mut offset: usize) -> usize {
+    while offset < bytes.len() && !matches!(bytes[offset], b'\r' | b'\n') {
+        offset += 1;
+    }
+    offset
 }
 
 impl<'a> Iterator for Lexer<'a> {
