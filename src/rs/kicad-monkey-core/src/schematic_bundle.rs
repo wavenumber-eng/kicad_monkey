@@ -171,18 +171,22 @@ impl SchematicBundleIndex {
         profile: bool,
     ) -> Result<(Self, SchematicBundleIndexBuildProfile), SourceBundleError> {
         let definitions_started = profile.then(std::time::Instant::now);
-        let mut repairs = IndexRepairs::default();
-        let mut definitions = Vec::new();
-        let mut definition_by_path = HashMap::new();
         let root_path = bundle.root_schematic_path();
-        let root = repairs.parse_or_placeholder(bundle.root_schematic());
-        definition_by_path.insert(root.source_path.clone(), 0);
-        definitions.push(root);
+        let mut ordered_sources = Vec::with_capacity(bundle.sources().len());
+        ordered_sources.push(bundle.root_schematic());
         for source in bundle.sources() {
-            if source.kind() != SourceKind::Schematic || source.path() == root_path {
-                continue;
+            if source.kind() == SourceKind::Schematic && source.path() != root_path {
+                ordered_sources.push(source);
             }
-            let definition = repairs.parse_or_placeholder(source);
+        }
+        let parsed = crate::parallel::map_in_order(&ordered_sources, 4, |source| {
+            repairs::parse_source_file(source)
+        });
+        let mut repairs = IndexRepairs::default();
+        let mut definitions = Vec::with_capacity(ordered_sources.len());
+        let mut definition_by_path = HashMap::with_capacity(ordered_sources.len());
+        for (source, outcome) in ordered_sources.into_iter().zip(parsed) {
+            let definition = repairs.record_parsed(source.path(), outcome);
             definition_by_path.insert(definition.source_path.clone(), definitions.len());
             definitions.push(definition);
         }

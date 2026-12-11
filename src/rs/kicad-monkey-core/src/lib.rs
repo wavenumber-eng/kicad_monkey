@@ -72,6 +72,7 @@ pub mod library_edits;
 pub mod manufacturing_output_observations;
 pub mod model_host;
 pub mod model_resolution;
+pub(crate) mod parallel;
 pub mod pcb;
 pub mod pcb_authoring;
 mod pcb_feature_locators;
