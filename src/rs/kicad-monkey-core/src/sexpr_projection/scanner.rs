@@ -1,4 +1,5 @@
 use super::*;
+use crate::sexpr::lexer::SkipStop;
 
 pub(super) fn scan_form_spans_unsorted(
     source: &str,
@@ -6,10 +7,58 @@ pub(super) fn scan_form_spans_unsorted(
 ) -> Result<Vec<FormSpan>, Error> {
     selector.validate()?;
     let mut scanner = FormScanner::new(selector);
-    for token in Lexer::new(source) {
+    let mut skip = FastSkip::default();
+    let mut lexer = Lexer::new(source);
+    while let Some(token) = lexer.next() {
         scanner.consume(token?)?;
+        if let Some(list_start) = scanner.skippable_list_start()
+            && let Some(close_position) = skip.try_skip(&mut lexer, list_start)
+        {
+            scanner.close(close_position)?;
+        }
     }
     scanner.finish()
+}
+
+/// Remembers where the list-body skip stopped early so that it never scans
+/// the same bytes twice, which keeps the whole scan linear.
+#[derive(Default)]
+struct FastSkip {
+    /// Start offsets of the list whose skip was blocked and of the nested
+    /// lists around the blocking list, in source order.
+    blocked_lists: Vec<usize>,
+    /// Offset of the blocking list. The lists above may skip again once the
+    /// lexer has passed it.
+    blocked_at: usize,
+    /// Set after a malformed body; the token stream reports the error.
+    disabled: bool,
+    chain: Vec<usize>,
+}
+
+impl FastSkip {
+    fn try_skip(&mut self, lexer: &mut Lexer<'_>, list_start: usize) -> Option<Position> {
+        if self.disabled || self.is_blocked(list_start, Lexer::position(lexer).offset) {
+            return None;
+        }
+        match lexer.skip_balanced_list_body(&mut self.chain) {
+            Ok(close_position) => Some(close_position),
+            Err(SkipStop::Blocked(at)) => {
+                self.blocked_at = at;
+                self.blocked_lists.clear();
+                self.blocked_lists.push(list_start);
+                self.blocked_lists.extend_from_slice(&self.chain);
+                None
+            }
+            Err(SkipStop::Malformed) => {
+                self.disabled = true;
+                None
+            }
+        }
+    }
+
+    fn is_blocked(&self, list_start: usize, offset: usize) -> bool {
+        offset <= self.blocked_at && self.blocked_lists.binary_search(&list_start).is_ok()
+    }
 }
 
 struct FormScanner<'selector, 'source> {
@@ -35,6 +84,18 @@ impl<'selector, 'source> FormScanner<'selector, 'source> {
             TokenKind::Right => self.close(token.position),
             _ => self.scalar(token),
         }
+    }
+
+    /// Start offset of the open list when nothing inside it can be selected.
+    fn skippable_list_start(&self) -> Option<usize> {
+        self.stack
+            .last()
+            .filter(|frame| {
+                !frame.awaiting_head
+                    && !frame.scan_children
+                    && frame.head.as_deref() != Some("teardrops")
+            })
+            .map(|frame| frame.start.offset)
     }
 
     fn open(&mut self, position: Position) -> Result<(), Error> {
@@ -209,4 +270,59 @@ fn update_frame_teardrop_state(frame: &mut Frame<Cow<'_, str>>, lexeme: &str) {
         TeardropBareField::AwaitingValue => TeardropBareField::AwaitingClose,
         state => state,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn top_level(source: &str) -> Result<Vec<FormSpan>, Error> {
+        scan_form_spans_unsorted(
+            source,
+            &Selector {
+                min_depth: Some(0),
+                max_depth: Some(1),
+                ..Selector::default()
+            },
+        )
+    }
+
+    #[test]
+    fn fast_skip_matches_the_token_stream() {
+        let cases = [
+            concat!(
+                "(kicad_pcb\r\n",
+                "  (zone\r\n",
+                "    (name \"a \\\" ) ( \\\\\r\n",
+                "      café\")\r\n",
+                "    # comment with unbalanced (((\r\n",
+                "    (filled_polygon (pts (xy 1 2) (xy 3 4))))\r\n",
+                "  (segment (start 0 0) (end 1 1))\r\n",
+                ")\r\n",
+            ),
+            r#"(kicad_pcb (zone (tag 1/4"hex)) (segment (name "real")))"#,
+            "(kicad_pcb (zone (tag a\u{b}\"b)) (segment (name \"x\")))",
+            "(kicad_pcb (pad (teardrops 1 2)) (net 0 \"\"))",
+            "(kicad_pcb (pad (\n  # comment\n  teardrops 1 2)) (net 0 \"\"))",
+            "(kicad_pcb (pad (\u{b}teardrops best_length_ratio 0.5) x)) (net 0))",
+            "(kicad_pcb (pad (\"\\x74eardrops\" best_length_ratio 0.5) x)) (net 0))",
+            "(kicad_pcb (pad (\"teardrops\" best_length_ratio 0.5) x)) (net 0))",
+            "(kicad_pcb (fp (a (b (teardrops best_length_ratio 0.5) c) d) e)) (net 0))",
+        ];
+        for source in cases {
+            let full: Vec<FormSpan> = scan_form_spans_unsorted(source, &Selector::default())
+                .expect("full scan should succeed")
+                .into_iter()
+                .filter(|span| span.depth <= 1)
+                .collect();
+            assert_eq!(top_level(source).expect("fast scan"), full, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn fast_skip_leaves_malformed_input_to_the_token_stream() {
+        let err = top_level("(kicad_pcb (zone \"unterminated))")
+            .expect_err("unterminated string must error");
+        assert_eq!(err.kind, ErrorKind::UnterminatedString);
+    }
 }

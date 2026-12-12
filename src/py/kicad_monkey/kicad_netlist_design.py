@@ -77,6 +77,7 @@ from .kicad_schematic_occurrence import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .kicad_design import KiCadDesign
     from .kicad_sch_sheet import SchSheet
     from .kicad_schematic import KiCadSchematic
 
@@ -2197,14 +2198,74 @@ def compile_design_netlist(
         subpart_first_id=subpart_first_id,
         subpart_id_separator=subpart_id_separator,
     )
+    return design_netlist_from_compiled(
+        compiled,
+        merge_design_nets(compiled),
+        project_vars,
+        diagnostics=diagnostics,
+    )
+
+
+def design_netlist_from_compiled(
+    compiled: list[CompiledSheet],
+    nets: list[KiCadNet],
+    project_vars: dict[str, str] | None = None,
+    *,
+    diagnostics: list | None = None,
+) -> KiCadNetlist:
+    """The netlist of a design already compiled by
+    :func:`compile_design_subgraphs` and merged by :func:`merge_design_nets`.
+    """
     if diagnostics is not None:
         diagnostics.extend(bus_alias_cycle_diagnostics(compiled))
     netlist = KiCadNetlist()
-    netlist.nets = merge_design_nets(compiled)
+    netlist.nets = nets
     netlist.components = collect_design_components(compiled, project_vars)
     netlist.libparts = collect_design_libparts(compiled)
     netlist.design_metadata.sheets = _design_sheet_records(compiled)
     return netlist
+
+
+def _design_subpart_settings(design: KiCadDesign) -> tuple[int, int]:
+    """The project's multi-unit suffix settings, ``(first_id, separator)``.
+
+    KiCad's defaults (``A``, no separator) apply when no project is loaded.
+    """
+    first_id = ord("A")
+    separator = 0
+    project = design.project
+    if project is None:
+        return first_id, separator
+    value = project.get_path("schematic.subpart_first_id")
+    if isinstance(value, int):
+        first_id = value
+    value = project.get_path("schematic.subpart_id_separator")
+    if isinstance(value, int):
+        separator = value
+    return first_id, separator
+
+
+def compile_design_connectivity(
+    design: KiCadDesign,
+) -> tuple[list[CompiledSheet], list[KiCadNet]]:
+    """Compile and merge the connectivity of ``design`` once, with its
+    project's bus aliases and subpart settings.
+
+    Returns the compiled sheets and the merged nets. The netlist and the
+    compiled schematic graph are both built from this one result.
+    """
+    top = design.top_schematic
+    if top is None:
+        raise ValueError("cannot compile a design that has no top schematic loaded")
+    first_id, separator = _design_subpart_settings(design)
+    project = design.project
+    compiled = compile_design_subgraphs(
+        top,
+        bus_aliases=project.bus_aliases if project is not None else None,
+        subpart_first_id=first_id,
+        subpart_id_separator=separator,
+    )
+    return compiled, merge_design_nets(compiled)
 
 
 def bus_alias_cycle_diagnostics(compiled: List[CompiledSheet]) -> list:
@@ -2260,6 +2321,8 @@ __all__ = [
     "compile_design_subgraphs",
     "merge_design_nets",
     "compile_design_netlist",
+    "compile_design_connectivity",
+    "design_netlist_from_compiled",
     "collect_design_components",
     "collect_design_libparts",
 ]

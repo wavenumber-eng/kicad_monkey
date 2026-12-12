@@ -1,13 +1,15 @@
+use crate::compiled_schematic_graph::graph_from_compiled;
+use crate::kicad_netlist::build_kicad_netlist_from_nets;
+use crate::schematic_design::build_schematic_compiled_design;
 use crate::{
     KiCadNetlist, KiCadNetlistJsonMetadata, PcbView, ProjectDocument, ProjectView,
     SchematicBundleIndex, SourceBundle, SourceBundleError, SourceBundleErrorKind,
-    build_compiled_schematic_graph, build_kicad_netlist, build_kicad_netlist_json,
+    build_kicad_netlist_json,
 };
 use kicad_monkey_contracts::generated::compiled_schematic_graph::CompiledSchematicGraphA0;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, Write};
 
 mod components;
 mod hierarchy;
@@ -33,6 +35,7 @@ pub struct KiCadDesignFacts<'index> {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct KiCadDesignFactsBuildProfile {
     pub project_parse_ns: u64,
+    pub schematic_compile_ns: u64,
     pub compiled_graph_ns: u64,
     pub netlist_ns: u64,
 }
@@ -99,12 +102,25 @@ fn build_kicad_design_facts_internal<'index>(
         })?;
     let project_parse_ns = elapsed_ns(project_started);
     let project_view = project.as_ref().map(ProjectDocument::view);
-    let graph_started = profile.then(std::time::Instant::now);
-    let graph = build_compiled_schematic_graph(index)?;
-    let compiled_graph_ns = elapsed_ns(graph_started);
-    let netlist_started = profile.then(std::time::Instant::now);
-    let netlist = build_kicad_netlist(index, project_view)?;
-    let netlist_ns = elapsed_ns(netlist_started);
+    // The graph and the netlist share one compiled design.
+    let compile_started = profile.then(std::time::Instant::now);
+    let compiled = build_schematic_compiled_design(index, 1, index.subpart_settings())?;
+    let schematic_compile_ns = elapsed_ns(compile_started);
+    let ((graph, compiled_graph_ns), (netlist, netlist_ns)) = crate::parallel::join(
+        || {
+            let started = profile.then(std::time::Instant::now);
+            let graph = graph_from_compiled(index, &compiled);
+            (graph, elapsed_ns(started))
+        },
+        || {
+            let started = profile.then(std::time::Instant::now);
+            let nets = compiled.netlist.nets.clone();
+            let netlist = build_kicad_netlist_from_nets(index, project_view, nets);
+            (netlist, elapsed_ns(started))
+        },
+    );
+    let graph = graph?;
+    let netlist = netlist?;
     Ok((
         KiCadDesignFacts {
             index,
@@ -114,6 +130,7 @@ fn build_kicad_design_facts_internal<'index>(
         },
         KiCadDesignFactsBuildProfile {
             project_parse_ns,
+            schematic_compile_ns,
             compiled_graph_ns,
             netlist_ns,
         },
@@ -131,7 +148,6 @@ pub struct KiCadDesignJsonBuildProfile {
     pub compiled_graph_value_ns: u64,
     pub pnp_ns: u64,
     pub classes_and_indexes_ns: u64,
-    pub output_limit_serialization_ns: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -208,10 +224,90 @@ pub fn build_kicad_design_json_profiled(
     build_kicad_design_json_internal(index, facts, paths, pcb, include_indexes, true)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the profiled builder preserves one ordered Design JSON assembly flow"
-)]
+struct NonGraphSections {
+    project: Value,
+    variants: Value,
+    options: Value,
+    sheets: Value,
+    components: Value,
+    hierarchy: Value,
+    nets: Value,
+    pnp: Option<Value>,
+    net_classes: Option<(Value, Value)>,
+    indexes: Option<Value>,
+    netlist_json_ns: u64,
+    project_variants_options_ns: u64,
+    sheets_ns: u64,
+    components_ns: u64,
+    hierarchy_and_nets_ns: u64,
+    pnp_ns: u64,
+    classes_and_indexes_ns: u64,
+}
+
+fn build_non_graph_sections(
+    index: &SchematicBundleIndex,
+    project: Option<ProjectView<'_>>,
+    netlist: &KiCadNetlist,
+    paths: &KiCadDesignJsonPaths,
+    pcb: Option<KiCadDesignPcb<'_>>,
+    include_indexes: bool,
+    profile: bool,
+) -> Result<NonGraphSections, KiCadDesignJsonError> {
+    let netlist_json_started = profile.then(std::time::Instant::now);
+    let mut netlist_json = build_kicad_netlist_json(netlist, KiCadNetlistJsonMetadata::default());
+    let netlist_json_ns = elapsed_ns(netlist_json_started);
+    let project_started = profile.then(std::time::Instant::now);
+    let project_val = project_json(project, paths)?;
+    let variants_val = variants::variants_json(index, project)?;
+    let options_val = options_json(project);
+    let project_variants_options_ns = elapsed_ns(project_started);
+    let sheets_started = profile.then(std::time::Instant::now);
+    let sheets_val = hierarchy::sheets_json(index, netlist, paths);
+    let sheets_ns = elapsed_ns(sheets_started);
+    let components_started = profile.then(std::time::Instant::now);
+    let components_val = components::components_json(netlist, &netlist_json);
+    let components_ns = elapsed_ns(components_started);
+    let hierarchy_started = profile.then(std::time::Instant::now);
+    let hierarchy_val = hierarchy::schematic_hierarchy_json(index, paths);
+    let nets_val = netlist_json["nets"].take();
+    let hierarchy_and_nets_ns = elapsed_ns(hierarchy_started);
+    let pnp_started = profile.then(std::time::Instant::now);
+    let pnp_val = match pcb {
+        Some(pcb) => pnp::pnp_json(pcb, netlist, &netlist_json)?,
+        None => None,
+    };
+    let pnp_ns = elapsed_ns(pnp_started);
+    let indexes_started = profile.then(std::time::Instant::now);
+    let net_classes = (!netlist.net_classes.is_empty()).then(|| {
+        (
+            netlist_json["net_classes"].take(),
+            indexes::net_name_to_classes(netlist),
+        )
+    });
+    drop(netlist_json);
+    let indexes_val = include_indexes.then(|| indexes::indexes_json(netlist));
+    let classes_and_indexes_ns = elapsed_ns(indexes_started);
+    Ok(NonGraphSections {
+        project: project_val,
+        variants: variants_val,
+        options: options_val,
+        sheets: sheets_val,
+        components: components_val,
+        hierarchy: hierarchy_val,
+        nets: nets_val,
+        pnp: pnp_val,
+        net_classes,
+        indexes: indexes_val,
+        netlist_json_ns,
+        project_variants_options_ns,
+        sheets_ns,
+        components_ns,
+        hierarchy_and_nets_ns,
+        pnp_ns,
+        classes_and_indexes_ns,
+    })
+}
+
 fn build_kicad_design_json_internal(
     index: &SchematicBundleIndex,
     facts: &KiCadDesignFacts<'_>,
@@ -227,85 +323,60 @@ fn build_kicad_design_json_internal(
     let netlist = facts.netlist();
     resource::preflight_design_json(index, project, netlist, graph, paths, pcb, include_indexes)?;
     let binding_and_preflight_ns = elapsed_ns(preflight_started);
-    let netlist_json_started = profile.then(std::time::Instant::now);
-    let netlist_json = build_kicad_netlist_json(netlist, KiCadNetlistJsonMetadata::default());
-    let netlist_json_ns = elapsed_ns(netlist_json_started);
+    let (sections, (graph_value, compiled_graph_value_ns)) = crate::parallel::join(
+        || {
+            build_non_graph_sections(
+                index,
+                project,
+                netlist,
+                paths,
+                pcb,
+                include_indexes,
+                profile,
+            )
+        },
+        || {
+            let graph_started = profile.then(std::time::Instant::now);
+            let encoded = serde_json::to_value(graph)
+                .map_err(|error| KiCadDesignJsonError::context("could not encode graph", error));
+            (encoded, elapsed_ns(graph_started))
+        },
+    );
+    let sections = sections?;
+    let graph_val = graph_value?;
     let mut result = serde_json::Map::new();
     result.insert("schema".to_owned(), json!(KICAD_DESIGN_JSON_SCHEMA));
     result.insert("generator".to_owned(), json!(KICAD_DESIGN_JSON_GENERATOR));
-    let project_started = profile.then(std::time::Instant::now);
-    result.insert("project".to_owned(), project_json(project, paths)?);
-    result.insert(
-        "variants".to_owned(),
-        variants::variants_json(index, project)?,
-    );
-    result.insert("options".to_owned(), options_json(project));
-    let project_variants_options_ns = elapsed_ns(project_started);
-    let sheets_started = profile.then(std::time::Instant::now);
-    result.insert(
-        "sheets".to_owned(),
-        hierarchy::sheets_json(index, netlist, paths),
-    );
-    let sheets_ns = elapsed_ns(sheets_started);
-    let components_started = profile.then(std::time::Instant::now);
-    result.insert(
-        "components".to_owned(),
-        components::components_json(netlist, &netlist_json),
-    );
-    let components_ns = elapsed_ns(components_started);
-    let hierarchy_started = profile.then(std::time::Instant::now);
-    result.insert(
-        "schematic_hierarchy".to_owned(),
-        hierarchy::schematic_hierarchy_json(index, paths),
-    );
-    result.insert("nets".to_owned(), netlist_json["nets"].clone());
-    let hierarchy_and_nets_ns = elapsed_ns(hierarchy_started);
-    let graph_started = profile.then(std::time::Instant::now);
-    result.insert(
-        "compiled_schematic_graph".to_owned(),
-        serde_json::to_value(graph)
-            .map_err(|error| KiCadDesignJsonError::context("could not encode graph", error))?,
-    );
-    let compiled_graph_value_ns = elapsed_ns(graph_started);
-    let pnp_started = profile.then(std::time::Instant::now);
-    if let Some(pcb) = pcb
-        && let Some(payload) = pnp::pnp_json(pcb, netlist, &netlist_json)?
-    {
+    result.insert("project".to_owned(), sections.project);
+    result.insert("variants".to_owned(), sections.variants);
+    result.insert("options".to_owned(), sections.options);
+    result.insert("sheets".to_owned(), sections.sheets);
+    result.insert("components".to_owned(), sections.components);
+    result.insert("schematic_hierarchy".to_owned(), sections.hierarchy);
+    result.insert("nets".to_owned(), sections.nets);
+    result.insert("compiled_schematic_graph".to_owned(), graph_val);
+    if let Some(payload) = sections.pnp {
         result.insert("pnp".to_owned(), payload);
     }
-    let pnp_ns = elapsed_ns(pnp_started);
-    let indexes_started = profile.then(std::time::Instant::now);
-    if !netlist.net_classes.is_empty() {
-        result.insert(
-            "net_classes".to_owned(),
-            netlist_json["net_classes"].clone(),
-        );
-        result.insert(
-            "net_name_to_classes".to_owned(),
-            indexes::net_name_to_classes(netlist),
-        );
+    if let Some((classes, by_name)) = sections.net_classes {
+        result.insert("net_classes".to_owned(), classes);
+        result.insert("net_name_to_classes".to_owned(), by_name);
     }
-    if include_indexes {
-        result.insert("indexes".to_owned(), indexes::indexes_json(netlist));
+    if let Some(indexes) = sections.indexes {
+        result.insert("indexes".to_owned(), indexes);
     }
-    let classes_and_indexes_ns = elapsed_ns(indexes_started);
-    let result = Value::Object(result);
-    let output_limit_started = profile.then(std::time::Instant::now);
-    enforce_output_limit(&result, usize::MAX)?;
-    let output_limit_serialization_ns = elapsed_ns(output_limit_started);
     Ok((
-        result,
+        Value::Object(result),
         KiCadDesignJsonBuildProfile {
             binding_and_preflight_ns,
-            netlist_json_ns,
-            project_variants_options_ns,
-            sheets_ns,
-            components_ns,
-            hierarchy_and_nets_ns,
+            netlist_json_ns: sections.netlist_json_ns,
+            project_variants_options_ns: sections.project_variants_options_ns,
+            sheets_ns: sections.sheets_ns,
+            components_ns: sections.components_ns,
+            hierarchy_and_nets_ns: sections.hierarchy_and_nets_ns,
             compiled_graph_value_ns,
-            pnp_ns,
-            classes_and_indexes_ns,
-            output_limit_serialization_ns,
+            pnp_ns: sections.pnp_ns,
+            classes_and_indexes_ns: sections.classes_and_indexes_ns,
         },
     ))
 }
@@ -321,43 +392,6 @@ fn validate_facts_binding(
         ));
     }
     Ok(())
-}
-
-fn enforce_output_limit(
-    value: &Value,
-    max_output_bytes: usize,
-) -> Result<(), KiCadDesignJsonError> {
-    let mut writer = LimitedWriter::new(max_output_bytes);
-    serde_json::to_writer(&mut writer, value).map_err(|error| {
-        KiCadDesignJsonError::context("KiCad design JSON output limit exceeded", error)
-    })
-}
-
-struct LimitedWriter {
-    written: usize,
-    limit: usize,
-}
-
-impl LimitedWriter {
-    const fn new(limit: usize) -> Self {
-        Self { written: 0, limit }
-    }
-}
-
-impl Write for LimitedWriter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        let next = self
-            .written
-            .checked_add(buffer.len())
-            .filter(|next| *next <= self.limit)
-            .ok_or_else(|| io::Error::other(format!("output exceeds {} bytes", self.limit)))?;
-        self.written = next;
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 fn project_json(
@@ -396,29 +430,4 @@ fn options_json(project: Option<ProjectView<'_>>) -> Value {
         "kicad_subpart_first_id": first_id,
         "kicad_subpart_id_separator": separator,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{LimitedWriter, enforce_output_limit};
-    use serde_json::json;
-    use std::io::Write;
-
-    #[test]
-    fn output_limit_accepts_exact_and_rejects_one_under() {
-        let value = json!({"items": [1, 2, 3]});
-        let encoded = serde_json::to_vec(&value).unwrap();
-        enforce_output_limit(&value, encoded.len()).expect("exact output limit");
-        let error = enforce_output_limit(&value, encoded.len() - 1).expect_err("one byte over");
-        assert!(error.to_string().contains("output exceeds"));
-    }
-
-    #[test]
-    fn limited_writer_rejects_counter_overflow() {
-        let mut writer = LimitedWriter {
-            written: usize::MAX,
-            limit: usize::MAX,
-        };
-        assert!(writer.write(&[0]).is_err());
-    }
 }

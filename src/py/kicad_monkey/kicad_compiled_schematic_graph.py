@@ -23,8 +23,7 @@ from .kicad_netlist_design import (
     _build_legacy_unit_lookup,
     _canonical_instance_path,
     _resolve_instance_unit,
-    compile_design_subgraphs,
-    merge_design_nets,
+    compile_design_connectivity,
 )
 from .kicad_netlist_model import KiCadDriverKind
 from .kicad_schematic_ids import schematic_sheet_pin_group_id
@@ -695,8 +694,17 @@ def _append_sheet_connectivity(
 
 def build_compiled_schematic_graph(
     design: "KiCadDesign",
+    *,
+    connectivity: tuple[list[CompiledSheet], list] | None = None,
 ) -> KiCadCompiledSchematicGraph:
-    """Compile the complete, variant-neutral schematic graph for ``design``."""
+    """Compile the complete, variant-neutral schematic graph for ``design``.
+
+    ``connectivity`` is the result of
+    :func:`~kicad_monkey.kicad_netlist_design.compile_design_connectivity`
+    for this design, when the caller shares one compile with the netlist
+    (see :meth:`KiCadDesign.to_netlist_and_graph`). Without it the design is
+    compiled here.
+    """
     top = design.top_schematic
     if top is None:
         return KiCadCompiledSchematicGraph()
@@ -712,16 +720,7 @@ def build_compiled_schematic_graph(
     )
     identity_allocator = SchCompiledSchematicGraphIdentityAllocator(design_scope=scope)
     graph = KiCadCompiledSchematicGraph()
-    subpart_first_id, subpart_id_separator = _design_subpart_settings(design)
-    project_model = design.project
-    compiled = compile_design_subgraphs(
-        top,
-        bus_aliases=project_model.bus_aliases if project_model is not None else None,
-        subpart_first_id=subpart_first_id,
-        subpart_id_separator=subpart_id_separator,
-        include_off_board=True,
-    )
-    merge_design_nets(compiled)
+    compiled, _nets = connectivity or compile_design_connectivity(design)
     legacy_refs = _build_legacy_instance_lookup(compiled)
     legacy_units = _build_legacy_unit_lookup(compiled)
 
@@ -899,21 +898,6 @@ def build_compiled_schematic_graph(
     )
     validate_compiled_schematic_graph(graph.to_json())
     return graph
-
-
-def _design_subpart_settings(design: "KiCadDesign") -> tuple[int, int]:
-    first_id = ord("A")
-    separator = 0
-    project = design.project
-    if project is None:
-        return first_id, separator
-    value = project.get_path("schematic.subpart_first_id")
-    if isinstance(value, int):
-        first_id = value
-    value = project.get_path("schematic.subpart_id_separator")
-    if isinstance(value, int):
-        separator = value
-    return first_id, separator
 
 
 def _add_hierarchy_bindings(

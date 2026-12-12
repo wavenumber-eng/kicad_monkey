@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
 
-from .kicad_compiled_schematic_graph import build_compiled_schematic_graph
 from .kicad_netlist_model import (
     KiCadNet,
     KiCadNetEndpoint,
@@ -78,9 +77,8 @@ def kicad_design_to_json(
     include_pcb: bool = True,
 ) -> dict:
     """Build a KiCad-native design payload."""
-    compiled_graph_payload = build_compiled_schematic_graph(design).to_json()
-
-    netlist = design.to_netlist()
+    netlist, compiled_graph = design.to_netlist_and_graph()
+    compiled_graph_payload = compiled_graph.to_json()
     component_svg_ids = _component_svg_ids(netlist)
     component_pin_counts = _component_pin_counts(netlist)
     components = [

@@ -1074,7 +1074,6 @@ def _write_design_review_bundle_staged(
 ) -> DesignReviewBundle:
     """Write a complete D0 bundle into an unpublished staging directory."""
     from kicad_monkey import KiCadDesign
-    from kicad_monkey.kicad_compiled_schematic_graph import build_compiled_schematic_graph
 
     output_dir.mkdir(parents=True, exist_ok=True)
     if ui is not None:
@@ -1095,11 +1094,10 @@ def _write_design_review_bundle_staged(
     _emit_progress(progress, "compiling schematic connectivity graph")
     if ui is not None:
         with ui.spinner("Compiling schematic connectivity graph..."):
-            netlist = design.to_netlist()
-            compilation_payload = build_compiled_schematic_graph(design).to_json()
+            netlist, compiled_graph = design.to_netlist_and_graph()
     else:
-        netlist = design.to_netlist()
-        compilation_payload = build_compiled_schematic_graph(design).to_json()
+        netlist, compiled_graph = design.to_netlist_and_graph()
+    compilation_payload = compiled_graph.to_json()
     compilation_path = output_dir / "compilation.json"
     _write_json(compilation_path, compilation_payload)
 

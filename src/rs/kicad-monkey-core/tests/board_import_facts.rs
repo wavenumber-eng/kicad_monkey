@@ -225,6 +225,17 @@ A" 90 (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))))"#;
         PcbView::parse("(kicad_pcb (gr_line", PcbLimits::default()).is_err(),
         "malformed required syntax remains strict"
     );
+    for route in [
+        "(segment (end 1 0) (width .2) (layer \"F.Cu\"))",
+        "(arc (mid 1 1) (end 2 0) (width .2) (layer \"F.Cu\"))",
+    ] {
+        let source = format!("(kicad_pcb (layers (0 \"F.Cu\" signal)) {route})");
+        let view = PcbView::parse(&source, PcbLimits::default()).unwrap();
+        assert!(
+            board_import_facts_from_view(&view, BoardPlotLimits::default()).is_err(),
+            "a malformed route stays strict when no flash needs routes: {route}"
+        );
+    }
 }
 
 #[test]

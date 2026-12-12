@@ -12,7 +12,6 @@ use super::{
 use crate::{
     ProjectNetSettings, ProjectView, SchematicBundleIndex, SchematicEffectiveSymbol,
     SchematicLibrarySymbol, SchematicOccurrence, SchematicPlacedSymbol, SourceBundleError,
-    build_schematic_scalar_design_nets,
 };
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,13 +20,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod libparts;
 use libparts::build_libparts;
 
-pub fn build_kicad_netlist(
+pub(crate) fn build_kicad_netlist_from_nets(
     index: &SchematicBundleIndex,
     project: Option<ProjectView<'_>>,
+    nets: Vec<crate::SchematicDesignNet>,
 ) -> Result<KiCadNetlist, SourceBundleError> {
     let mut budget = StringBudget::new(usize::MAX);
     let mut expansion_work = ExpansionWorkBudget::new(usize::MAX);
-    let scalar = build_schematic_scalar_design_nets(index, 1)?;
     let project_settings = project
         .map(|view| view.net_settings())
         .transpose()
@@ -39,7 +38,7 @@ pub fn build_kicad_netlist(
         .unwrap_or_default();
     let variable_index = project_variable_index(project_variables, &mut expansion_work)?;
     let mut netlist = KiCadNetlist {
-        nets: build_nets(index, scalar.nets, project_settings.as_ref(), &mut budget)?,
+        nets: build_nets(index, nets, project_settings.as_ref(), &mut budget)?,
         components: build_components(index, &variable_index, &mut budget, &mut expansion_work)?,
         libparts: build_libparts(index, &mut budget)?,
         libraries: Vec::new(),

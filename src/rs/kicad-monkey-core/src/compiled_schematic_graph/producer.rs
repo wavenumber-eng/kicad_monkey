@@ -28,7 +28,23 @@ const UUID_TEXT_BYTES: usize = 36;
 pub fn build_compiled_schematic_graph(
     index: &SchematicBundleIndex,
 ) -> Result<CompiledSchematicGraphA0, SourceBundleError> {
-    StructuralGraphBuilder::new(index)?.build()
+    let compiled = crate::schematic_design::build_schematic_compiled_design(
+        index,
+        1,
+        index.subpart_settings(),
+    )?;
+    graph_from_compiled(index, &compiled)
+}
+
+/// The graph alone, from a design compiled with code offset 1 and the index's
+/// subpart settings, as [`build_compiled_schematic_graph`] compiles it.
+pub(crate) fn graph_from_compiled(
+    index: &SchematicBundleIndex,
+    compiled: &crate::schematic_design::SchematicCompiledDesign,
+) -> Result<CompiledSchematicGraphA0, SourceBundleError> {
+    StructuralGraphBuilder::new(index)?
+        .build_from_compiled(compiled)
+        .map(|(graph, _, _)| graph)
 }
 
 pub(crate) fn build_graph_from_compiled(
@@ -117,16 +133,6 @@ impl<'a> StructuralGraphBuilder<'a> {
             contact_binding_by_terminal: HashMap::new(),
             diagnostics: Vec::new(),
         })
-    }
-
-    fn build(self) -> Result<CompiledSchematicGraphA0, SourceBundleError> {
-        let compiled = crate::schematic_design::build_schematic_compiled_design(
-            self.index,
-            1,
-            self.index.subpart_settings(),
-        )?;
-        self.build_from_compiled(&compiled)
-            .map(|(graph, _, _)| graph)
     }
 
     fn build_from_compiled(

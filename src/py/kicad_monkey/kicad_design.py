@@ -33,6 +33,7 @@ from .kicad_project import (
 from .kicad_schematic_occurrence import walk_schematic_occurrences
 
 if TYPE_CHECKING:
+    from .kicad_compiled_schematic_graph import KiCadCompiledSchematicGraph
     from .kicad_netlist_model import KiCadNet, KiCadNetlist, KiCadNetlistComponent
     from .kicad_pcb import KiCadPcb
     from .kicad_plotter_ir import KiCadPlotterDocument
@@ -804,7 +805,7 @@ class KiCadDesign:
         """Compile (and cache) the unified design netlist.
 
         Walks the entry-point schematic recursively via
-        :func:`compile_design_netlist`, returning a fully-populated
+        :func:`compile_design_connectivity`, returning a fully-populated
         :class:`KiCadNetlist` (nets / components / libparts /
         design_metadata.sheets). Subsequent calls return the cached
         instance — call :meth:`refresh_netlist` to discard the cache
@@ -822,6 +823,27 @@ class KiCadDesign:
         """Discard the cached netlist and recompile from scratch."""
         self._netlist = None
         return self.to_netlist()
+
+    def to_netlist_and_graph(
+        self,
+    ) -> tuple[KiCadNetlist, KiCadCompiledSchematicGraph]:
+        """The netlist and the compiled schematic graph from one
+        connectivity compile.
+
+        Same results as :meth:`to_netlist` (including its cache) and
+        :func:`~kicad_monkey.kicad_compiled_schematic_graph.build_compiled_schematic_graph`,
+        without compiling the design twice.
+        """
+        from .kicad_compiled_schematic_graph import build_compiled_schematic_graph
+        from .kicad_netlist_design import compile_design_connectivity
+
+        connectivity = (
+            compile_design_connectivity(self) if self.top_schematic is not None else None
+        )
+        if self._netlist is None:
+            self._netlist = self._compile_netlist(connectivity)
+        graph = build_compiled_schematic_graph(self, connectivity=connectivity)
+        return self._netlist, graph
 
     def to_kicad_netlist_sexpr(
         self,
@@ -959,38 +981,24 @@ class KiCadDesign:
                 return instance
         return None
 
-    def _compile_netlist(self) -> "KiCadNetlist":
-        from .kicad_netlist_design import compile_design_netlist
+    def _compile_netlist(self, connectivity: tuple | None = None) -> KiCadNetlist:
+        from .kicad_netlist_design import (
+            compile_design_connectivity,
+            design_netlist_from_compiled,
+        )
         from .kicad_netlist_project import apply_project_net_classes
 
-        top = self.top_schematic
-        if top is None:
+        if self.top_schematic is None:
             raise ValueError(
                 "cannot compile netlist: design has no top schematic loaded"
             )
 
-        # Multi-unit ref suffixing follows the project's schematic
-        # settings (subpart_first_id / subpart_id_separator). Defaults
-        # (``A``, no separator) match KiCad's own defaults when no
-        # ``.kicad_pro`` is loaded.
-        subpart_first_id = ord("A")
-        subpart_id_separator = 0
-        project = self.project
-        if project is not None:
-            v = project.get_path("schematic.subpart_first_id")
-            if isinstance(v, int):
-                subpart_first_id = v
-            v = project.get_path("schematic.subpart_id_separator")
-            if isinstance(v, int):
-                subpart_id_separator = v
-
+        # Multi-unit ref suffixing follows the project's schematic settings;
+        # see _design_subpart_settings.
+        compiled, nets = connectivity or compile_design_connectivity(self)
         diagnostics: list = []
-        netlist = compile_design_netlist(
-            top, self.text_variables,
-            bus_aliases=project.bus_aliases if project is not None else None,
-            subpart_first_id=subpart_first_id,
-            subpart_id_separator=subpart_id_separator,
-            diagnostics=diagnostics,
+        netlist = design_netlist_from_compiled(
+            compiled, nets, self.text_variables, diagnostics=diagnostics
         )
         self._compile_diagnostics = diagnostics
         # Project-side net classes are applied when a .kicad_pro is loaded.

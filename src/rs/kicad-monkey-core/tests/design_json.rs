@@ -66,7 +66,6 @@ fn profiled_facts_and_design_json_preserve_public_results() {
             .saturating_add(profile.compiled_graph_value_ns)
             .saturating_add(profile.pnp_ns)
             .saturating_add(profile.classes_and_indexes_ns)
-            .saturating_add(profile.output_limit_serialization_ns)
             > 0
     );
 }

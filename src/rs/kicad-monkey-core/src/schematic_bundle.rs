@@ -171,18 +171,12 @@ impl SchematicBundleIndex {
         profile: bool,
     ) -> Result<(Self, SchematicBundleIndexBuildProfile), SourceBundleError> {
         let definitions_started = profile.then(std::time::Instant::now);
+        let parsed = repairs::parse_schematic_sources(bundle);
         let mut repairs = IndexRepairs::default();
-        let mut definitions = Vec::new();
-        let mut definition_by_path = HashMap::new();
-        let root_path = bundle.root_schematic_path();
-        let root = repairs.parse_or_placeholder(bundle.root_schematic());
-        definition_by_path.insert(root.source_path.clone(), 0);
-        definitions.push(root);
-        for source in bundle.sources() {
-            if source.kind() != SourceKind::Schematic || source.path() == root_path {
-                continue;
-            }
-            let definition = repairs.parse_or_placeholder(source);
+        let mut definitions = Vec::with_capacity(parsed.len());
+        let mut definition_by_path = HashMap::with_capacity(parsed.len());
+        for (source, outcome) in parsed {
+            let definition = repairs.record_parsed(source.path(), outcome);
             definition_by_path.insert(definition.source_path.clone(), definitions.len());
             definitions.push(definition);
         }

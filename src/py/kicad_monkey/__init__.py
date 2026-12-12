@@ -682,6 +682,7 @@ __all__ = [
     "compile_design_subgraphs",
     "merge_design_nets",
     "compile_design_netlist",
+    "compile_design_connectivity",
     "collect_design_components",
     "collect_design_libparts",
     # KiCad-format netlist emit (lazy loaded)
@@ -1195,6 +1196,7 @@ _LAZY_EXPORT_MODULES: dict[str, str] = {
     'compile_design_subgraphs': 'kicad_netlist_design',
     'merge_design_nets': 'kicad_netlist_design',
     'compile_design_netlist': 'kicad_netlist_design',
+    'compile_design_connectivity': 'kicad_netlist_design',
     'collect_design_components': 'kicad_netlist_design',
     'collect_design_libparts': 'kicad_netlist_design',
     'KICAD_NETLIST_VERSION': 'kicad_netlist_kicadsexpr',

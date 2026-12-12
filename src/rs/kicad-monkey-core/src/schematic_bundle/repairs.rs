@@ -8,9 +8,43 @@
 //! stage reads the same source.
 
 use super::{SchematicDefinition, parse_schematic_definition_text};
-use crate::schematic_diagnostics::{KiCadDiagnostic, KiCadDiagnosticCode, effective_uuid_text};
+use crate::schematic_diagnostics::{
+    KiCadDiagnostic, KiCadDiagnosticCode, RepeatedUuid, effective_uuid_text,
+};
 use crate::source_bundle::{SourceBundle, SourceBundleError, SourceFile};
+use kicad_monkey_contracts::generated::source_bundle_manifest::SourceKind;
 use std::collections::HashMap;
+
+/// Outcome of parsing one schematic source file before merging into
+/// [`IndexRepairs`].
+pub(super) type ParsedSourceOutcome =
+    Result<(SchematicDefinition, Option<(String, Vec<RepeatedUuid>)>), SourceBundleError>;
+
+/// Parse every schematic in the bundle, root first and then in bundle order,
+/// on up to four threads.
+pub(super) fn parse_schematic_sources(
+    bundle: &SourceBundle,
+) -> Vec<(&SourceFile, ParsedSourceOutcome)> {
+    let root_path = bundle.root_schematic_path();
+    let sources =
+        std::iter::once(bundle.root_schematic())
+            .chain(bundle.sources().filter(|source| {
+                source.kind() == SourceKind::Schematic && source.path() != root_path
+            }))
+            .collect::<Vec<_>>();
+    let parsed = crate::parallel::map_in_order(&sources, 4, |source| parse_source_file(source));
+    sources.into_iter().zip(parsed).collect()
+}
+
+/// Pure, thread-safe parse of one schematic source file.
+fn parse_source_file(source: &SourceFile) -> ParsedSourceOutcome {
+    let path = source.path();
+    source.text().and_then(|text| {
+        let effective = effective_uuid_text(text);
+        let parse_text = effective.as_ref().map_or(text, |(owned, _)| owned.as_str());
+        parse_schematic_definition_text(parse_text, path).map(|definition| (definition, effective))
+    })
+}
 
 /// Text of an empty page: KiCad gives a new screen the default A4 page.
 pub(super) const EMPTY_SCHEMATIC: &str = "(kicad_sch (paper \"A4\"))";
@@ -28,15 +62,13 @@ pub(super) struct IndexRepairs {
 }
 
 impl IndexRepairs {
-    /// Parse one file; a failure gives an empty page and is remembered.
-    pub(super) fn parse_or_placeholder(&mut self, source: &SourceFile) -> SchematicDefinition {
-        let path = source.path();
-        let parsed = source.text().and_then(|text| {
-            let effective = effective_uuid_text(text);
-            let parse_text = effective.as_ref().map_or(text, |(owned, _)| owned.as_str());
-            parse_schematic_definition_text(parse_text, path)
-                .map(|definition| (definition, effective))
-        });
+    /// Record a parsed source outcome in deterministic order; a failure gives
+    /// an empty page and is remembered.
+    pub(super) fn record_parsed(
+        &mut self,
+        path: &str,
+        parsed: ParsedSourceOutcome,
+    ) -> SchematicDefinition {
         match parsed {
             Ok((definition, effective)) => {
                 if let Some((text, repeats)) = effective {

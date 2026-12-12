@@ -137,7 +137,7 @@ pub fn board_import_facts_from_view<'source>(
     let metadata = view.metadata()?;
     ensure_javascript_safe_integer(metadata.version)?;
     let mut budget = BudgetTracker::new(limits);
-    let resolver = BoardLayerFlashResolver::from_view(view)?;
+    let resolver = BoardLayerFlashResolver::from_view(view)?.with_checked_routes(view)?;
     let pads = pad_facts(view, &resolver, limits, &mut budget)?;
     let vias = via_facts(view, &resolver, &mut budget)?;
     let mut graphics = Vec::new();
