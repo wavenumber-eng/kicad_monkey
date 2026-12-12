@@ -353,15 +353,17 @@ fn rewrite_symbol_name(symbol: &mut Sexp, new_name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn disambiguate_name(
-    raw_name: &str,
-    stripped: &str,
-    used: &HashMap<String, [u8; 32]>,
-) -> String {
+fn disambiguate_name(raw_name: &str, stripped: &str, used: &HashMap<String, [u8; 32]>) -> String {
     let base = if let Some((lib, _)) = raw_name.split_once(':') {
         let clean_lib: String = lib
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "_-".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         format!("{clean_lib}_{stripped}")
     } else {
@@ -436,12 +438,20 @@ mod tests {
         assert!(r.kicad_sym.contains("(symbol \"R\""));
         assert!(!r.kicad_sym.contains("Device:R"));
 
-        let r_small = extracted.symbols.iter().find(|s| s.name == "R_Small").unwrap();
+        let r_small = extracted
+            .symbols
+            .iter()
+            .find(|s| s.name == "R_Small")
+            .unwrap();
         assert!(!r_small.kicad_sym.contains("(extends"));
         assert!(r_small.kicad_sym.contains("\"R_Small_0_1\""));
         assert!(r_small.kicad_sym.contains("\"R_Small_1_1\""));
 
-        let custom_r = extracted.symbols.iter().find(|s| s.name == "Custom_R").unwrap();
+        let custom_r = extracted
+            .symbols
+            .iter()
+            .find(|s| s.name == "Custom_R")
+            .unwrap();
         assert!(custom_r.kicad_sym.contains("\"Custom_R_1_1\""));
         assert!(!extracted.warnings.is_empty());
     }
@@ -473,8 +483,14 @@ mod tests {
         let limit = 1400;
         let extracted = extract_schematic_library_symbols(&sch, limit).unwrap();
         let total_bytes: usize = extracted.symbols.iter().map(|s| s.kicad_sym.len()).sum();
-        assert!(total_bytes <= limit, "total bytes {total_bytes} exceeded {limit}");
-        assert!(extracted.symbols.len() < 21, "expected truncation before all 21 symbols");
+        assert!(
+            total_bytes <= limit,
+            "total bytes {total_bytes} exceeded {limit}"
+        );
+        assert!(
+            extracted.symbols.len() < 21,
+            "expected truncation before all 21 symbols"
+        );
         assert!(
             extracted
                 .warnings

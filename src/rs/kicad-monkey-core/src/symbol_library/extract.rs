@@ -43,7 +43,10 @@ impl SymbolLibraryView<'_> {
     }
 
     /// Return resolved `(key, value)` property pairs for one symbol (merging any `extends` ancestors).
-    pub fn symbol_property_values(&self, symbol_name: &str) -> Result<Vec<(String, String)>, Error> {
+    pub fn symbol_property_values(
+        &self,
+        symbol_name: &str,
+    ) -> Result<Vec<(String, String)>, Error> {
         let chain = self.resolve_extends_chain(symbol_name)?;
         let mut ordered: Vec<(String, String)> = Vec::new();
         for index in chain {
@@ -69,9 +72,8 @@ impl SymbolLibraryView<'_> {
         }
         let positive = units.into_iter().filter(|unit| *unit > 0).count();
         let count = positive.max(1);
-        u32::try_from(count).map_err(|_| {
-            Error::build(ErrorKind::ResourceLimit, "Symbol unit count exceeds u32")
-        })
+        u32::try_from(count)
+            .map_err(|_| Error::build(ErrorKind::ResourceLimit, "Symbol unit count exceeds u32"))
     }
 
     fn resolve_extends_chain<'b>(
@@ -205,7 +207,9 @@ fn merge_property(base_items: &mut Vec<Sexp>, prop: &Sexp) -> Result<(), Error> 
     let key = scalar_text(&prop_items[1])?;
     for existing in base_items.iter_mut().skip(2) {
         if let Sexp::List(existing_items) = existing
-            && existing_items.first().is_some_and(|h| h.is_atom("property"))
+            && existing_items
+                .first()
+                .is_some_and(|h| h.is_atom("property"))
             && existing_items.len() >= 2
             && scalar_text(&existing_items[1]).is_ok_and(|k| k == key)
         {
@@ -219,7 +223,9 @@ fn merge_property(base_items: &mut Vec<Sexp>, prop: &Sexp) -> Result<(), Error> 
 
 fn merge_subsymbol(base_items: &mut Vec<Sexp>, subsymbol: &Sexp) {
     let sub_name = match subsymbol {
-        Sexp::List(items) if items.len() >= 2 => scalar_text(&items[1]).ok().map(rename::slash_name),
+        Sexp::List(items) if items.len() >= 2 => {
+            scalar_text(&items[1]).ok().map(rename::slash_name)
+        }
         _ => None,
     };
     if let Some(name) = sub_name {
@@ -294,7 +300,10 @@ fn list_head(sexp: &Sexp) -> Option<&str> {
 fn scalar_text(sexp: &Sexp) -> Result<&str, Error> {
     match sexp {
         Sexp::Atom(text) | Sexp::Quoted(text) => Ok(text.as_str()),
-        _ => Err(source_error("Expected string or atom value", Position::START)),
+        _ => Err(source_error(
+            "Expected string or atom value",
+            Position::START,
+        )),
     }
 }
 
